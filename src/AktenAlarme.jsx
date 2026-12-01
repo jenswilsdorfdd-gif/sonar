@@ -4,7 +4,8 @@ import Icon from './Icon';
 import {
   HEADCOUNT_THRESHOLDS,
   RECURRING_COMPLIANCE_DEADLINES,
-  calculateKSchGFTE
+  calculateKSchGFTE,
+  resolveDynamicComplianceDeadline
 } from './config/sonarComplianceRules';
 
 export default function AktenAlarme({
@@ -113,33 +114,42 @@ export default function AktenAlarme({
     const headcountTotal = Number(cp.headcount_total || 0);
     const richtwertKschg = calculateKSchGFTE(cp.headcount_parttime_20, cp.headcount_parttime_30, cp.headcount_fulltime);
 
-    // 1. Jahresfristen aus RECURRING_COMPLIANCE_DEADLINES prüfen (Anzeige wenn <= 30 Tage entfernt)
+    const safeProfileForDeadline = {
+      ...cp,
+      has_tax_advisor: cp.has_tax_advisor !== undefined ? Boolean(cp.has_tax_advisor) : true,
+      tax_advisor_prepares_annual: cp.tax_advisor_prepares_annual !== undefined ? Boolean(cp.tax_advisor_prepares_annual) : true
+    };
+
+    // 1. Jahres- & Steuerberater-Fristen prüfen (im dringenden Akten-Alarm nur wenn <= 30 Tage bis zur echten Abgabefrist!)
     RECURRING_COMPLIANCE_DEADLINES.forEach(dl => {
-      if (dl.cycle !== 'YEARLY') return;
+      if (dl.cycle === 'MONTHLY') return;
       if (dl.appliesTo && !dl.appliesTo.includes(rechtsform)) return;
       if (headcountTotal < Number(dl.minHeadcount || 0)) return;
       if (dl.id === 'ticker_ksk_meldung' && !cp.uses_external_creatives) return;
       if (dl.id === 'ticker_lucid_verpackg' && !cp.ships_physical_goods) return;
 
-      let targetDate = new Date(actYear, Number(dl.month || 1) - 1, Number(dl.day || 1));
-      if (targetDate < todayMidnight) {
-        targetDate = new Date(actYear + 1, Number(dl.month || 1) - 1, Number(dl.day || 1));
-      }
-      const isoStr = targetDate.toISOString().split('T')[0];
-      const tage = berechneTageBis(isoStr);
+      const resolved = resolveDynamicComplianceDeadline(dl, safeProfileForDeadline, todayMidnight);
+      const isoStr = resolved.isoDate;
+      const tage = resolved.daysLeft;
 
       if (tage !== null && tage <= 30) {
-        const akteThema = `Compliance-Pflicht: ${dl.title}`;
+        const akteThema = `Compliance-Pflicht: ${resolved.title}`;
+        const legacyThema = `Compliance-Pflicht: ${dl.title}`;
         const alreadyExists = akten.some(
-          a => a.status !== 'Erledigt' && a.thema === akteThema && a.mandant_name === m.firmenname
+          a =>
+            a.unsere_firma === m.firmenname &&
+            (a.thema === akteThema || a.thema === legacyThema) &&
+            (a.status !== 'Erledigt' ||
+              (a.akten_historie || []).some(h => h.wiedervorlage === isoStr || h.frist_extern === isoStr))
         );
         if (!alreadyExists) {
           complianceAlarme.push({
-            key: `dl_${m.id}_${dl.id}`,
+            key: `dl_${m.id}_${dl.id}_${isoStr}`,
             firma: m.firmenname,
-            title: dl.title,
-            legalBasis: dl.legalBasis,
-            warningText: dl.warningText,
+            ansprechpartner: m.ansprechpartner || null,
+            title: resolved.title,
+            legalBasis: resolved.legalBasis,
+            warningText: resolved.warningText,
             datum: isoStr,
             tageUebrig: tage
           });
@@ -153,7 +163,7 @@ export default function AktenAlarme({
       if (kschgRule) {
         const akteThema = `Compliance-Pflicht: ${kschgRule.title}`;
         const alreadyExists = akten.some(
-          a => a.status !== 'Erledigt' && a.thema === akteThema && a.mandant_name === m.firmenname
+          a => a.status !== 'Erledigt' && a.thema === akteThema && a.unsere_firma === m.firmenname
         );
         if (!alreadyExists) {
           complianceAlarme.push({
@@ -188,9 +198,10 @@ export default function AktenAlarme({
         .insert([{
           user_id: uid,
           unser_zeichen: unserZeichen,
-          mandant_name: item.firma,
+          unsere_firma: item.firma,
+          unser_ansprechpartner: item.ansprechpartner || null,
           gegner_name: 'Interne Organ-Compliance / Behördenfrist',
-          aktenzeichen_gegner: item.legalBasis,
+          aktenzeichen: item.legalBasis,
           thema: akteThema,
           status: 'Offen'
         }])
@@ -199,17 +210,19 @@ export default function AktenAlarme({
 
       if (akteErr || !newAkte) throw new Error(akteErr?.message || 'Fehler beim Anlegen der Akte.');
 
-      await supabase.from('akten_historie').insert([{
+      const { error: histErr } = await supabase.from('akten_historie').insert([{
         user_id: uid,
         akte_id: newAkte.id,
         datum: new Date().toISOString().split('T')[0],
-        typ: 'Eingang',
+        typ: 'Intern',
         kanal: 'Compliance-Radar',
         aktion: item.title,
-        frist_extern: item.datum,
+        frist_extern: null,
         wiedervorlage: item.datum,
-        brief_entwurf: `GESETZLICHE GRUNDLAGE: ${item.legalBasis}\n\nHAFTUNGS- & PFLICHTHINWEIS:\n${item.warningText}`
+        brief_entwurf: `GESETZLICHE GRUNDLAGE: ${item.legalBasis}\n\nPFLICHT- & FRISTHINWEIS:\n${item.warningText}`
       }]);
+
+      if (histErr) throw new Error(histErr.message);
 
       if (typeof ladeDaten === 'function') await ladeDaten();
       if (typeof showToast === 'function') {
