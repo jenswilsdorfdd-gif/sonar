@@ -229,6 +229,24 @@ export default function AktenAlarme({
     return null;
   }
 
+  const totalAlarmCount = fristenWarnungen.length + ustRadar.length + complianceAlarme.length;
+
+  // Prüft, ob mindestens ein Vorgang / eine Frist heute der letzte Tag ist (tageUebrig === 0) oder bereits überfällig ist (tageUebrig < 0)
+  const verfristungsCount =
+    fristenWarnungen.filter((w) => w.tageUebrig <= 0).length +
+    ustRadar.filter((r) => r.tageUebrig <= 0).length +
+    complianceAlarme.filter((c) => c.tageUebrig <= 0).length;
+
+  const hasAcuteVerfristung = verfristungsCount > 0;
+  const hasDueToday =
+    fristenWarnungen.some((w) => w.tageUebrig === 0) ||
+    ustRadar.some((r) => r.tageUebrig === 0) ||
+    complianceAlarme.some((c) => c.tageUebrig === 0);
+
+  // Knallrot-Modus (#dc2626 + weiße Schrift) für den Header/Container bei drohender Verfristung (heute letzter Tag oder überfällig)
+  const containerBg = hasAcuteVerfristung && !isAlarmsOpen ? '#dc2626' : theme.warningBg;
+  const containerBorder = hasAcuteVerfristung ? '2px solid #dc2626' : `1px solid ${theme.warningBorder}`;
+
   return (
     <>
       <style>{`
@@ -265,22 +283,105 @@ export default function AktenAlarme({
         }
       `}</style>
       
-      <div style={{ ...panelStyle, background: theme.warningBg, border: `1px solid ${theme.warningBorder}` }}>
-        <h4 onClick={() => setIsAlarmsOpen(!isAlarmsOpen)} style={{ color: theme.warningText, margin: isAlarmsOpen ? '0 0 15px 0' : '0', textAlign: 'left', fontSize: '18px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', cursor: 'pointer', userSelect: 'none' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}><Icon name="alert" size={20} /> Dringende Alarme, Compliance-Radar & Fällige Wiedervorlagen ({fristenWarnungen.length + ustRadar.length + complianceAlarme.length})</div>
-          <div style={{ color: theme.warningBorder }}><Icon name={isAlarmsOpen ? 'down' : 'right'} size={20} /></div>
-        </h4>
+      <div
+        style={{
+          ...panelStyle,
+          background: containerBg,
+          border: containerBorder,
+          padding: isAlarmsOpen ? '16px 20px 20px 20px' : '14px 20px',
+          boxShadow: hasAcuteVerfristung ? '0 4px 18px rgba(220, 38, 38, 0.35)' : 'none',
+          transition: 'all 0.2s ease'
+        }}
+      >
+        <div
+          onClick={() => setIsAlarmsOpen(!isAlarmsOpen)}
+          style={{
+            background: hasAcuteVerfristung && isAlarmsOpen ? '#dc2626' : 'transparent',
+            color: hasAcuteVerfristung ? '#ffffff' : theme.warningText,
+            padding: hasAcuteVerfristung && isAlarmsOpen ? '12px 16px' : '0',
+            borderRadius: hasAcuteVerfristung && isAlarmsOpen ? '8px' : '0',
+            margin: isAlarmsOpen ? '0 0 15px 0' : '0',
+            textAlign: 'left',
+            fontSize: '16px',
+            fontWeight: 800,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '10px',
+            cursor: 'pointer',
+            userSelect: 'none'
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <Icon name="alert" size={20} />
+            <span>
+              Dringende Alarme, Compliance-Radar &amp; Fällige Wiedervorlagen ({totalAlarmCount})
+            </span>
+            {hasAcuteVerfristung && (
+              <span
+                style={{
+                  backgroundColor: '#ffffff',
+                  color: '#dc2626',
+                  padding: '3px 10px',
+                  borderRadius: '6px',
+                  fontSize: '11.5px',
+                  fontWeight: 900,
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.5px',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                {hasDueToday
+                  ? `ACHTUNG VERFRISTUNG – HEUTE LETZTER TAG (${verfristungsCount})!`
+                  : `ACHTUNG VERFRISTUNG (${verfristungsCount} FÄLLIG / ÜBERFÄLLIG)!`}
+              </span>
+            )}
+          </div>
+          <div style={{ color: hasAcuteVerfristung ? '#ffffff' : theme.warningBorder, display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 'bold' }}>
+            <span>{isAlarmsOpen ? 'Zuklappen' : 'Anzeigen'}</span>
+            <Icon name={isAlarmsOpen ? 'down' : 'right'} size={20} />
+          </div>
+        </div>
         {isAlarmsOpen && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', textAlign: 'left' }}>
             {fristenWarnungen.map(w => {
-              const isOverdue = w.tageUebrig < 0; const isDueToday = w.tageUebrig === 0; const actionBg = isOverdue ? theme.warningBorder : theme.accent; const actionColor = isOverdue ? '#ffffff' : btnTextColor;
+              const isOverdue = w.tageUebrig < 0;
+              const isDueToday = w.tageUebrig === 0;
+              const isCritical = isOverdue || isDueToday;
+              const actionBg = isCritical ? '#dc2626' : theme.accent;
+              const actionColor = isCritical ? '#ffffff' : btnTextColor;
               return (
-                <div key={`warn-${w.id}`} onClick={() => handleAlarmKlick(w.akte_id)} style={{ background: theme.cardItemBg, padding: '14px 18px', borderRadius: '8px', border: `1px solid ${theme.border}`, borderLeft: `5px solid ${theme.warningBorder}`, boxShadow: isDarkMode ? 'none' : '0 2px 4px rgba(0,0,0,0.05)', cursor: 'pointer', transition: 'all 0.2s ease', display: 'flex', flexDirection: 'column', gap: '8px' }} title="Klicken, um diese Akte unten zu fokussieren!">
+                <div
+                  key={`warn-${w.id}`}
+                  onClick={() => handleAlarmKlick(w.akte_id)}
+                  style={{
+                    background: theme.cardItemBg,
+                    padding: '14px 18px',
+                    borderRadius: '8px',
+                    border: isCritical ? '2px solid #dc2626' : `1px solid ${theme.border}`,
+                    borderLeft: isCritical ? '6px solid #dc2626' : `5px solid ${theme.warningBorder}`,
+                    boxShadow: isDarkMode ? 'none' : '0 2px 4px rgba(0,0,0,0.05)',
+                    cursor: 'pointer',
+                    transition: 'all 0.2s ease',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '8px'
+                  }}
+                  title="Klicken, um diese Akte unten zu fokussieren!"
+                >
                   
                   <div className="alarm-card-header">
-                    <strong style={{ color: theme.warningBorder, fontSize: '15px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <Icon name="folder" size={14} /> [{w.unser_zeichen || '---'}] {w.akte_gegner}
-                    </strong>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', minWidth: 0 }}>
+                      <strong style={{ color: isCritical ? '#ef4444' : theme.warningBorder, fontSize: '15px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <Icon name="folder" size={14} /> [{w.unser_zeichen || '---'}] {w.akte_gegner}
+                      </strong>
+                      {isCritical && (
+                        <span style={{ backgroundColor: '#dc2626', color: '#ffffff', padding: '2px 8px', borderRadius: '4px', fontSize: '11px', fontWeight: 900, textTransform: 'uppercase', whiteSpace: 'nowrap' }}>
+                          {isDueToday ? 'ACHTUNG VERFRISTUNG – HEUTE LETZTER TAG!' : `VERFRISTET / ÜBERFÄLLIG (${Math.abs(w.tageUebrig)} T.)`}
+                        </span>
+                      )}
+                    </div>
                     <div className="alarm-btn-group" onClick={(e) => e.stopPropagation()}>
                       <button onClick={() => ladeVorgangInMaske(w.ganze_akte, w)} style={{ background: theme.accent, color: btnTextColor, border: 'none', padding: '6px 12px', borderRadius: '4px', cursor: 'pointer', fontSize: '12px', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '4px' }} title="Diesen Vorgang oben in die Maske laden"><Icon name="folder" size={12} /> In Maske laden</button>
                       <button onClick={() => setOpenMenuId(openMenuId === w.id ? null : w.id)} style={{ background: actionBg, color: actionColor, border: 'none', padding: '6px 12px', borderRadius: '4px', cursor: 'pointer', fontSize: '12px', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '4px', transition: 'all 0.2s ease' }}><Icon name="settings" size={12} /> Aktionen {openMenuId === w.id ? '▲' : '▼'}</button>
