@@ -460,15 +460,28 @@ export const RECURRING_COMPLIANCE_DEADLINES = [
     warningText: 'Wiederkehrende Prüfung aller Leitern/Tritte (mind. 1x jährlich), ortsveränderlichen Elektrogeräte (Handwerk/Baustelle 6–12 Monate, Büro 24 Monate), Lagerregale (DIN EN 15635) sowie halbjährliche Führerscheinkontrolle dokumentieren!'
   },
   {
+    id: 'ticker_steuererklaerung_ja',
+    cycle: 'DYNAMIC_TAX_JA',
+    month: 7,
+    day: 31,
+    maxLeadDays: 90,
+    title: 'Jahresabschluss & Betriebliche Steuererklärungen (§ 149 AO)',
+    minHeadcount: 0,
+    appliesTo: ['Einzelunternehmen', 'e.K.', 'GbR', 'eGbR', 'OHG', 'KG', 'GmbH & Co. KG', 'UG', 'GmbH', 'AG'],
+    legalBasis: '§ 149 Abs. 2 bis 4 AO i. V. m. § 108 Abs. 3 AO',
+    warningText: 'Ohne Steuerberater bis 31.07. des Folgejahres abzugeben; mit Steuerberater erst bis Ende Februar des übernächsten Jahres fällig (Erinnerung erscheint maximal 3 Monate vor Abgabe).'
+  },
+  {
     id: 'ticker_ja_feststellung',
     cycle: 'YEARLY',
-    month: 8,
-    day: 31,
+    month: 11,
+    day: 30,
+    maxLeadDays: 90,
     title: 'Gesellschafterbeschluss: Feststellung Jahresabschluss & Entlastung (§ 42a, § 46 GmbHG)',
     minHeadcount: 0,
     appliesTo: ['GmbH & Co. KG', 'UG', 'GmbH', 'AG'],
     legalBasis: '§ 42a Abs. 2 GmbHG, § 46 Nr. 1 und Nr. 5 GmbHG, § 5a Abs. 3 GmbHG',
-    warningText: 'Jahresabschluss feststellen (Frist 8 bzw. 11 Monate), bei UG zwingend 25 % gesetzliche Rücklage (§ 5a Abs. 3 GmbHG) bilden und Entlastungsbeschluss für die Geschäftsführung (§ 46 Nr. 5 GmbHG) im Tresor sichern!'
+    warningText: 'Vorjahresabschluss per Gesellschafterbeschluss feststellen (bei Kleinst-/Kleingesellschaften bis 11 Monate nach Geschäftsjahresende), bei UG 25 % Rücklage beachten und Entlastung im Tresor ablegen.'
   },
   {
     id: 'ticker_arbeitsschutz_dguv_unterweisung',
@@ -492,14 +505,15 @@ export const RECURRING_COMPLIANCE_DEADLINES = [
   },
   {
     id: 'ticker_bundesanzeiger_offenlegung',
-    cycle: 'YEARLY',
+    cycle: 'DYNAMIC_DISCLOSURE',
     month: 12,
     day: 31,
-    title: 'Unternehmensregister: Gesetzliche 12-Monats-Frist für Vorjahresabschluss (§ 325 HGB – bis 31.12.)',
+    maxLeadDays: 90,
+    title: 'Unternehmensregister: Hinterlegung / Offenlegung Jahresabschluss (§ 325 HGB)',
     minHeadcount: 0,
     appliesTo: ['GmbH & Co. KG', 'UG', 'GmbH', 'AG'],
-    legalBasis: '§ 325 Abs. 1a, §§ 326, 329, 335 HGB',
-    warningText: 'Betrifft den Jahresabschluss des VORJAHRES (12-Monats-Frist ab Bilanzstichtag, also spätestens bis 31.12. des Folgejahres – nicht den laufenden Abschluss desselben Jahres!). Bei mandatierten/steuerberatungsbegleiteten Abschlüssen mit nachgelagerter Erstellung/Feststellung § 329 Abs. 1 HGB und die tatsächliche Einreichung beim Unternehmensregister prüfen; ein BfJ-Ordnungsgeldverfahren (§ 335 HGB) greift erst nach Fristablauf (frühestens ab dem Folgetag nach dem 31.12.) bei ausstehender Einreichung.'
+    legalBasis: '§§ 325, 326, 335 HGB',
+    warningText: 'Elektronische Einreichung des fertiggestellten Jahresabschlusses beim Unternehmensregister (Erinnerung erscheint maximal 3 Monate vor dem jeweiligen Abgabetermin).'
   }
 ];
 
@@ -685,3 +699,208 @@ ________________________________________          ______________________________
 <Vorname Nachname Organ> (<Organ_Titel>)          <Unterschrift sämtlicher Gesellschafter / Inhaber>`
   }
 ];
+
+// ============================================================================
+// 5. DYNAMISCHE FRISTBERECHNUNG NACH STEUERBERATER-MANDAT (§ 149 AO & § 325 HGB)
+// ============================================================================
+
+// Verschiebt Fristende von Samstag/Sonntag nach § 108 Abs. 3 AO / § 193 BGB auf den nächsten Werktag
+export function shiftWeekendToMonday(dateObj) {
+  const d = new Date(dateObj.getTime());
+  d.setHours(0, 0, 0, 0);
+  while (d.getDay() === 0 || d.getDay() === 6) {
+    d.setDate(d.getDate() + 1);
+  }
+  return d;
+}
+
+export function formatDateIsoLocal(dateObj) {
+  const yyyy = dateObj.getFullYear();
+  const mm = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const dd = String(dateObj.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+export function formatDateDeLocal(dateObj) {
+  const yyyy = dateObj.getFullYear();
+  const mm = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const dd = String(dateObj.getDate()).padStart(2, '0');
+  return `${dd}.${mm}.${yyyy}`;
+}
+
+/**
+ * Berechnet für eine Regel aus RECURRING_COMPLIANCE_DEADLINES das exakte nächste Fälligkeitsdatum,
+ * den dynamischen Klartext-Titel und den kurzen Hinweistext abhängig vom Steuerberater-Status:
+ * - Mit Steuerberater + Jahresabschluss-Auftrag (`hasTaxAdvisor && preparesAnnual`):
+ *   Abgabe Jahresabschluss & Steuererklärungen für Jahr J ist erst Ende Februar im übernächsten Jahr (J + 2) nach § 149 Abs. 3 AO!
+ *   Beispiel am 01.12.2026: Offenes Abschlussjahr 2025 -> Frist Ende Februar 2027 (01.03.2027, noch ~90 Tage);
+ *   Abschlussjahr 2026 ist erst Ende Februar 2028 fällig!
+ * - Ohne Steuerberater (Selbstbucher / Eigenerstellung):
+ *   Steuererklärungen für Jahr J bis 31.07. des Folgejahres (J + 1) nach § 149 Abs. 2 AO;
+ *   Register-Hinterlegung für Jahr J bis 31.12. des Folgejahres (J + 1) nach § 325 Abs. 1a HGB.
+ */
+export function resolveDynamicComplianceDeadline(deadlineRule, complianceProfile = {}, refDate = new Date()) {
+  const today = new Date(refDate.getTime());
+  today.setHours(0, 0, 0, 0);
+  const currentYear = today.getFullYear();
+  const currentMonth = today.getMonth();
+
+  const hasStbAnnual = Boolean(
+    complianceProfile?.has_tax_advisor &&
+    (complianceProfile?.tax_advisor_prepares_annual !== false)
+  );
+  const stbLabel = complianceProfile?.tax_advisor_name
+    ? `Steuerberater (${complianceProfile.tax_advisor_name})`
+    : 'Steuerberater';
+
+  // 1. Monatliche Fristen
+  if (deadlineRule.cycle === 'MONTHLY') {
+    const dayOfMonth = deadlineRule.id === 'ticker_ustva_lst' ? 10 : 24;
+    let nextDate = new Date(currentYear, currentMonth, dayOfMonth);
+    if (nextDate < today) {
+      nextDate = new Date(currentYear, currentMonth + 1, dayOfMonth);
+    }
+    const daysLeft = Math.ceil((nextDate.getTime() - today.getTime()) / 86400000);
+    return {
+      ...deadlineRule,
+      isoDate: formatDateIsoLocal(nextDate),
+      formattedDate: formatDateDeLocal(nextDate),
+      daysLeft,
+      maxLeadDays: 30
+    };
+  }
+
+  // 2. Dynamische Steuererklärungs- & Jahresabschluss-Frist (§ 149 AO)
+  if (deadlineRule.cycle === 'DYNAMIC_TAX_JA') {
+    if (hasStbAnnual) {
+      // Mit Steuerberater: Abschluss für Jahr Y ist Ende Februar des Jahres Y + 2 fällig (§ 149 Abs. 3 AO)
+      // Prüfe zuerst Vor-Vorjahr (currentYear - 2 -> Februar currentYear), sonst Vorjahr (currentYear - 1 -> Februar currentYear + 1)
+      let targetTaxYear = currentYear - 2;
+      let dueRaw = new Date(targetTaxYear + 2, 2, 0); // Letzter Tag Februar (Tag 0 im März)
+      let dueDate = shiftWeekendToMonday(dueRaw);
+
+      if (dueDate < today) {
+        targetTaxYear = currentYear - 1;
+        dueRaw = new Date(targetTaxYear + 2, 2, 0);
+        dueDate = shiftWeekendToMonday(dueRaw);
+      }
+
+      const daysLeft = Math.ceil((dueDate.getTime() - today.getTime()) / 86400000);
+      return {
+        ...deadlineRule,
+        title: `Jahresabschluss & Steuererklärungen ${targetTaxYear} über ${stbLabel} (§ 149 Abs. 3 AO)`,
+        legalBasis: '§ 149 Abs. 3 AO i. V. m. § 108 Abs. 3 AO',
+        warningText: `Mit Steuerberater erst im übernächsten Jahr bis ${formatDateDeLocal(dueDate)} abzugeben (für das Geschäftsjahr ${targetTaxYear}).`,
+        isoDate: formatDateIsoLocal(dueDate),
+        formattedDate: formatDateDeLocal(dueDate),
+        daysLeft,
+        maxLeadDays: 90
+      };
+    } else {
+      // Ohne Steuerberater (Eigenerstellung): Abschluss/Steuererklärung für Jahr Y bis 31.07. im Jahr Y + 1 (§ 149 Abs. 2 AO)
+      let targetTaxYear = currentYear - 1;
+      let dueDate = shiftWeekendToMonday(new Date(targetTaxYear + 1, 6, 31)); // 31.07.
+
+      if (dueDate < today) {
+        targetTaxYear = currentYear;
+        dueDate = shiftWeekendToMonday(new Date(targetTaxYear + 1, 6, 31));
+      }
+
+      const daysLeft = Math.ceil((dueDate.getTime() - today.getTime()) / 86400000);
+      return {
+        ...deadlineRule,
+        title: `Steuererklärungen & Abschluss ${targetTaxYear} – Eigenerstellung ohne Steuerberater (§ 149 Abs. 2 AO)`,
+        legalBasis: '§ 149 Abs. 2 AO i. V. m. § 108 Abs. 3 AO',
+        warningText: `Ohne Steuerberater gesetzlich binnen 7 Monaten nach Jahresende bis ${formatDateDeLocal(dueDate)} beim Finanzamt einzureichen.`,
+        isoDate: formatDateIsoLocal(dueDate),
+        formattedDate: formatDateDeLocal(dueDate),
+        daysLeft,
+        maxLeadDays: 90
+      };
+    }
+  }
+
+  // 3. Dynamische Offenlegungs-/Hinterlegungsfrist beim Unternehmensregister (§ 325 HGB / Steuerberater-Koppelung)
+  if (deadlineRule.cycle === 'DYNAMIC_DISCLOSURE') {
+    if (hasStbAnnual) {
+      // Wenn der Steuerberater den Jahresabschluss erstellt, orientiert sich der Praxis-Einreichungstermin
+      // an der steuerberatenen Abschlussfertigstellung im übernächsten Jahr (Ende Februar Y + 2)
+      let targetTaxYear = currentYear - 2;
+      let dueDate = shiftWeekendToMonday(new Date(targetTaxYear + 2, 2, 0));
+
+      if (dueDate < today) {
+        targetTaxYear = currentYear - 1;
+        dueDate = shiftWeekendToMonday(new Date(targetTaxYear + 2, 2, 0));
+      }
+
+      const daysLeft = Math.ceil((dueDate.getTime() - today.getTime()) / 86400000);
+      return {
+        ...deadlineRule,
+        title: `Unternehmensregister: Einreichung Jahresabschluss ${targetTaxYear} durch ${stbLabel}`,
+        legalBasis: '§§ 325, 326 HGB i. V. m. § 149 Abs. 3 AO',
+        warningText: `Jahresabschluss ${targetTaxYear} nach Fertigstellung durch den Steuerberater elektronisch beim Unternehmensregister hinterlegen/offenlegen (Fristlauf gekoppelt an den Steuerberater-Termin ${formatDateDeLocal(dueDate)}; formale HGB-Regelfrist ist 12 Monate).`,
+        isoDate: formatDateIsoLocal(dueDate),
+        formattedDate: formatDateDeLocal(dueDate),
+        daysLeft,
+        maxLeadDays: 90
+      };
+    } else {
+      // Ohne Steuerberater: Gesetzliche 12-Monats-Frist bis 31.12. des Folgejahres (Y + 1)
+      let targetTaxYear = currentYear - 1;
+      let dueDate = new Date(targetTaxYear + 1, 11, 31); // 31.12.
+
+      if (dueDate < today) {
+        targetTaxYear = currentYear;
+        dueDate = new Date(targetTaxYear + 1, 11, 31);
+      }
+
+      const daysLeft = Math.ceil((dueDate.getTime() - today.getTime()) / 86400000);
+      return {
+        ...deadlineRule,
+        title: `Unternehmensregister: Offenlegung / Hinterlegung Jahresabschluss ${targetTaxYear} (§ 325 HGB)`,
+        legalBasis: '§§ 325 Abs. 1a, 326 HGB',
+        warningText: `Ohne Steuerberater ist der Jahresabschluss ${targetTaxYear} spätestens bis zum ${formatDateDeLocal(dueDate)} beim Unternehmensregister einzureichen.`,
+        isoDate: formatDateIsoLocal(dueDate),
+        formattedDate: formatDateDeLocal(dueDate),
+        daysLeft,
+        maxLeadDays: 90
+      };
+    }
+  }
+
+  // 4. Reguläre feste Jahresfristen (YEARLY)
+  // Falls Gesellschafterbeschluss Feststellung JA + Steuerberater aktiv -> ebenfalls an Vorjahres-/Steuerberater-Rhythmus koppeln, damit nichts verfrüht nervt
+  if (deadlineRule.id === 'ticker_ja_feststellung' && hasStbAnnual) {
+    let targetTaxYear = currentYear - 2;
+    let dueDate = shiftWeekendToMonday(new Date(targetTaxYear + 2, 1, 15)); // 15.02. vor Abgabe Ende Februar
+    if (dueDate < today) {
+      targetTaxYear = currentYear - 1;
+      dueDate = shiftWeekendToMonday(new Date(targetTaxYear + 2, 1, 15));
+    }
+    const daysLeft = Math.ceil((dueDate.getTime() - today.getTime()) / 86400000);
+    return {
+      ...deadlineRule,
+      title: `Gesellschafterbeschluss: Feststellung Jahresabschluss ${targetTaxYear} & Entlastung (§ 46 GmbHG)`,
+      warningText: `Sobald der Steuerberater den Abschluss ${targetTaxYear} vorlegt: Feststellungs- und Entlastungsbeschluss unterzeichnen (bei UG 25 % Rücklage beachten) und im Tresor ablegen.`,
+      isoDate: formatDateIsoLocal(dueDate),
+      formattedDate: formatDateDeLocal(dueDate),
+      daysLeft,
+      maxLeadDays: 90
+    };
+  }
+
+  const targetMonthIdx = Number(deadlineRule.month || 1) - 1;
+  const targetDay = Number(deadlineRule.day || 1);
+  let nextDate = new Date(currentYear, targetMonthIdx, targetDay);
+  if (nextDate < today) {
+    nextDate = new Date(currentYear + 1, targetMonthIdx, targetDay);
+  }
+  const daysLeft = Math.ceil((nextDate.getTime() - today.getTime()) / 86400000);
+  return {
+    ...deadlineRule,
+    isoDate: formatDateIsoLocal(nextDate),
+    formattedDate: formatDateDeLocal(nextDate),
+    daysLeft,
+    maxLeadDays: Number(deadlineRule.maxLeadDays || 90)
+  };
+}
