@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { supabase } from './supabaseClient';
 import Icon from './Icon';
 import { syncToGithub, extractFilename, cleanVal } from './utils';
@@ -41,6 +41,16 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
   const [uploadingMandantId, setUploadingMandantId] = useState(null);
   const [editMandantId, setEditMandantId] = useState(null);
   const [expandedId, setExpandedId] = useState(null);
+
+  // Kompakte Startansicht: Formular & Bestandsliste standardmäßig eingeklappt
+  const [isFormOpen, setIsFormOpen] = useState(false);
+  const [isListOpen, setIsListOpen] = useState(false);
+
+  useEffect(() => {
+    if (suchbegriff && suchbegriff.trim() !== '') {
+      setIsListOpen(true);
+    }
+  }, [suchbegriff]);
 
   // Welches fehlende Pflichtdokument im Formular bzw. in der Mandantenliste gerade per Klick aufgeklappt ist
   const [selectedMissingDocId, setSelectedMissingDocId] = useState(null);
@@ -332,6 +342,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
   });
 
   const ladeInFormularMandant = (m) => {
+    setIsFormOpen(true);
     setEditMandantId(m.id);
     setM_firmenname(cleanVal(m.firmenname) || '');
     setM_ansprechpartner(cleanVal(m.ansprechpartner) || '');
@@ -387,7 +398,8 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const resetMandantForm = () => {
+  const resetMandantForm = (closeForm = true) => {
+    if (closeForm) setIsFormOpen(false);
     setEditMandantId(null);
     setM_firmenname('');
     setM_ansprechpartner('');
@@ -810,11 +822,71 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
         }
       `}</style>
 
-      <h2 style={{ margin: '0 0 20px 0', color: theme.textMain, textAlign: 'left', display: 'flex', alignItems: 'center', gap: '10px', fontSize: '20px' }}>
-        <Icon name="building" size={24} style={{ color: theme.tresorAccent }} />
-        {editMandantId ? 'Firma / Person im Tresor bearbeiten' : 'Neuer Mandant / Firma im Tresor'}
-      </h2>
+      {/* --- KLICKBARE KOPFLEISTE: NEUES UNTERNEHMEN / BEARBEITUNGSMASKE (STANDARDMÄSSIG EINGEKLAPPT) --- */}
+      <div
+        onClick={() => {
+          if (isFormOpen) {
+            resetMandantForm(true);
+          } else {
+            setIsFormOpen(true);
+          }
+        }}
+        style={{
+          background: theme.cardBg,
+          border: `1px solid ${isFormOpen ? theme.tresorAccent : theme.border}`,
+          borderRadius: '12px',
+          padding: '14px 20px',
+          marginBottom: isFormOpen ? '14px' : '16px',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '10px',
+          cursor: 'pointer',
+          userSelect: 'none',
+          transition: 'all 0.2s ease'
+        }}
+      >
+        <h2 style={{ margin: 0, color: theme.textMain, textAlign: 'left', display: 'flex', alignItems: 'center', gap: '10px', fontSize: '17px', fontWeight: 800 }}>
+          <Icon name="building" size={20} style={{ color: theme.tresorAccent }} />
+          <span>
+            {editMandantId
+              ? `Firma / Person im Tresor bearbeiten${m_firmenname ? `: ${m_firmenname}` : ''}`
+              : 'Neue Firma / Person im Tresor anlegen'}
+          </span>
+        </h2>
 
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (isFormOpen) {
+              resetMandantForm(true);
+            } else {
+              setIsFormOpen(true);
+            }
+          }}
+          style={{
+            background: isFormOpen ? theme.tresorAccent : 'transparent',
+            color: isFormOpen ? btnTextColor : theme.tresorAccent,
+            border: `1px solid ${theme.tresorAccent}`,
+            borderRadius: '6px',
+            padding: '6px 12px',
+            fontSize: '12px',
+            fontWeight: 'bold',
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px',
+            transition: 'all 0.2s ease'
+          }}
+        >
+          <span>{isFormOpen ? 'Zuklappen' : '+ Neu anlegen / Öffnen'}</span>
+          <Icon name={isFormOpen ? 'down' : 'right'} size={16} />
+        </button>
+      </div>
+
+      {isFormOpen && (
       <form onSubmit={speichereMandant} style={{ ...panelStyle, marginBottom: '20px' }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: '22px', textAlign: 'left' }}>
           
@@ -1507,31 +1579,77 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
           >
             {laedt ? 'Speichere...' : editMandantId ? <><Icon name="check" size={16} /> Änderungen speichern</> : '+ Mandant im Tresor ablegen'}
           </button>
-          {editMandantId && (
-            <button
-              type="button"
-              onClick={resetMandantForm}
-              style={{
-                padding: '14px',
-                background: 'transparent',
-                color: theme.textMain,
-                border: `1px solid ${theme.border}`,
-                borderRadius: '6px',
-                cursor: 'pointer',
-                fontWeight: 'bold',
-                flex: '1 1 auto'
-              }}
-            >
-              Abbrechen
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => resetMandantForm(true)}
+            style={{
+              padding: '14px',
+              background: 'transparent',
+              color: theme.textMain,
+              border: `1px solid ${theme.border}`,
+              borderRadius: '6px',
+              cursor: 'pointer',
+              fontWeight: 'bold',
+              flex: '1 1 auto'
+            }}
+          >
+            {editMandantId ? 'Abbrechen & schließen' : 'Eingabemaske schließen'}
+          </button>
         </div>
       </form>
+      )}
 
-      <h3 style={{ margin: '30px 0 15px 0', color: theme.textMain, textAlign: 'left', display: 'flex', alignItems: 'center', gap: '10px' }}>
-        <Icon name="archive" size={20} style={{ color: theme.tresorAccent }} /> Gespeicherte Mandanten & Firmen
-      </h3>
+      {/* --- KLICKBARE KOPFLEISTE: GESPEICHERTE FIRMEN & EINTRÄGE (STANDARDMÄSSIG EINGEKLAPPT) --- */}
+      <div
+        onClick={() => setIsListOpen(!isListOpen)}
+        style={{
+          background: theme.cardBg,
+          border: `1px solid ${isListOpen ? theme.tresorAccent : theme.border}`,
+          borderRadius: '12px',
+          padding: '14px 20px',
+          marginBottom: isListOpen ? '14px' : '0',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '10px',
+          cursor: 'pointer',
+          userSelect: 'none',
+          transition: 'all 0.2s ease'
+        }}
+      >
+        <h3 style={{ margin: 0, color: theme.textMain, textAlign: 'left', display: 'flex', alignItems: 'center', gap: '10px', fontSize: '17px', fontWeight: 800 }}>
+          <Icon name="archive" size={20} style={{ color: theme.tresorAccent }} />
+          <span>Gespeicherte Firmen &amp; Einträge ({gefilterteMandanten.length})</span>
+        </h3>
 
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setIsListOpen(!isListOpen);
+          }}
+          style={{
+            background: isListOpen ? theme.tresorAccent : 'transparent',
+            color: isListOpen ? btnTextColor : theme.tresorAccent,
+            border: `1px solid ${theme.tresorAccent}`,
+            borderRadius: '6px',
+            padding: '6px 12px',
+            fontSize: '12px',
+            fontWeight: 'bold',
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px',
+            transition: 'all 0.2s ease'
+          }}
+        >
+          <span>{isListOpen ? 'Zuklappen' : 'Anzeigen'}</span>
+          <Icon name={isListOpen ? 'down' : 'right'} size={16} />
+        </button>
+      </div>
+
+      {isListOpen && (
       <div
         data-help="tresor_liste_overview"
         style={{ borderRadius: '12px', border: `1px solid ${theme.border}`, overflow: 'hidden', background: theme.cardBg, width: '100%', boxSizing: 'border-box' }}
@@ -1923,6 +2041,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
           })}
         </div>
       </div>
+      )}
     </div>
   );
 }
