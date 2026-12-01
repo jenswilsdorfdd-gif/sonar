@@ -67,6 +67,14 @@ export default function SupportCenterModal({
   const [busyAction, setBusyAction] = useState(false);
   const [busyAccessId, setBusyAccessId] = useState(null);
 
+  // 1-Klick-Wartungs-/Update-Hinweis für Login-Seite & Cockpit (public.system_settings)
+  const DEFAULT_MAINTENANCE_MSG =
+    'Achtung: Aktuell führen wir im Hintergrund System-Updates durch – es kann heute kurzzeitig zu leichten Einschränkungen kommen.';
+  const [maintenanceActive, setMaintenanceActive] = useState(false);
+  const [maintenanceMessage, setMaintenanceMessage] = useState(DEFAULT_MAINTENANCE_MSG);
+  const [maintenanceUpdatedAt, setMaintenanceUpdatedAt] = useState(null);
+  const [busyMaintenance, setBusyMaintenance] = useState(false);
+
   const escapeHtml = (str) =>
     String(str || '')
       .replace(/&/g, '&amp;')
@@ -100,7 +108,7 @@ export default function SupportCenterModal({
 
     try {
       if (isOwner) {
-        const [accRes, tickRes] = await Promise.all([
+        const [accRes, tickRes, sysRes] = await Promise.all([
           supabase
             .from('demo_access_requests')
             .select('*')
@@ -110,8 +118,21 @@ export default function SupportCenterModal({
             .from('support_tickets')
             .select('*')
             .order('updated_at', { ascending: false })
-            .limit(100)
+            .limit(100),
+          supabase
+            .from('system_settings')
+            .select('*')
+            .eq('id', 'global')
+            .maybeSingle()
         ]);
+
+        if (!sysRes.error && sysRes.data) {
+          setMaintenanceActive(Boolean(sysRes.data.maintenance_active));
+          if (sysRes.data.maintenance_message) {
+            setMaintenanceMessage(sysRes.data.maintenance_message);
+          }
+          setMaintenanceUpdatedAt(sysRes.data.updated_at || null);
+        }
 
         const accList = !accRes.error && Array.isArray(accRes.data) ? accRes.data : [];
         const tickList = !tickRes.error && Array.isArray(tickRes.data) ? tickRes.data : [];
@@ -392,7 +413,7 @@ export default function SupportCenterModal({
       const mailText = [
         salutation,
         '',
-        'Ihr persönlicher Zugang für das KI-gestützte Kanzlei-, Behördenabwehr- & Compliance-System SMART SONAR COCKPIT ist ab sofort aktiv.',
+        'Ihr persönlicher Zugang für das KI-gestützte Unternehmens-, Dokumenten- & Compliance-System SMART SONAR COCKPIT ist ab sofort aktiv.',
         '',
         'IHRE PERSÖNLICHEN ZUGANGSDATEN (REITER „MANDANTEN-LOGIN“):',
         `• Cockpit-Link: ${cockpitUrl}`,
@@ -414,7 +435,7 @@ export default function SupportCenterModal({
       const mailHtml = `
         <div style="font-family: system-ui, -apple-system, Arial, sans-serif; font-size: 14px; line-height: 1.6; color: #0f172a; max-width: 620px;">
           <p>${escapeHtml(salutation)}</p>
-          <p>Ihr persönlicher Zugang für unser KI-gestütztes Kanzlei-, Behördenabwehr- &amp; Compliance-System <strong>SMART SONAR COCKPIT</strong> ist ab sofort eingerichtet!</p>
+          <p>Ihr persönlicher Zugang für unser KI-gestütztes Unternehmens-, Dokumenten- &amp; Compliance-System <strong>SMART SONAR COCKPIT</strong> ist ab sofort eingerichtet!</p>
           <div style="padding: 14px 18px; background: #f8fafc; border: 1px solid #cbd5e1; border-left: 4px solid #0284c7; border-radius: 8px; margin: 16px 0;">
             <div style="font-weight: bold; color: #0f172a; margin-bottom: 8px;">Ihre Anmeldedaten (Reiter „Mandanten-Login“):</div>
             <div><strong>E-Mail-Adresse:</strong> ${escapeHtml(cleanEmail)}</div>
@@ -847,6 +868,51 @@ export default function SupportCenterModal({
     }
   };
 
+  // --- ADMIN AKTION: WARTUNGSHINWEIS 1-KLICK AKTIVIEREN / DEAKTIVIEREN / TEXT SPEICHERN ---
+  const handleSaveMaintenanceSettings = async (nextActiveState, customMsgOverride = null) => {
+    if (!isOwner || busyMaintenance) return;
+    const cleanMsg = String(customMsgOverride !== null ? customMsgOverride : maintenanceMessage).trim() || DEFAULT_MAINTENANCE_MSG;
+    setBusyMaintenance(true);
+    try {
+      const nowIso = new Date().toISOString();
+      const { error } = await supabase
+        .from('system_settings')
+        .upsert(
+          [
+            {
+              id: 'global',
+              maintenance_active: Boolean(nextActiveState),
+              maintenance_message: cleanMsg,
+              updated_at: nowIso,
+              updated_by: userId
+            }
+          ],
+          { onConflict: 'id' }
+        );
+
+      if (error) throw new Error(error.message);
+
+      setMaintenanceActive(Boolean(nextActiveState));
+      setMaintenanceMessage(cleanMsg);
+      setMaintenanceUpdatedAt(nowIso);
+
+      if (typeof showToast === 'function') {
+        showToast(
+          nextActiveState
+            ? 'Wartungs-/Update-Hinweis ist jetzt LIVE auf der Login-Seite und im Cockpit geschaltet!'
+            : 'Wartungs-/Update-Hinweis wurde wieder ausgeschaltet.',
+          nextActiveState ? 'warning' : 'success'
+        );
+      }
+    } catch (err) {
+      if (typeof showToast === 'function') {
+        showToast('Fehler beim Speichern des Wartungshinweises: ' + (err.message || err), 'error');
+      }
+    } finally {
+      setBusyMaintenance(false);
+    }
+  };
+
   if (!isOpen) return null;
 
   const pendingAccessList = accessRequests.filter((r) => r.status === 'pending');
@@ -1024,6 +1090,51 @@ export default function SupportCenterModal({
                     {unreadTicketsOwnerCount}
                   </span>
                 )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAdminTab('maintenance')}
+                style={{
+                  padding: '8px 14px',
+                  borderRadius: '8px',
+                  fontSize: '12.5px',
+                  fontWeight: 'bold',
+                  cursor: 'pointer',
+                  border:
+                    adminTab === 'maintenance'
+                      ? `1px solid ${maintenanceActive ? '#f59e0b' : theme.accent}`
+                      : maintenanceActive
+                      ? '1px solid #f59e0b'
+                      : `1px solid ${theme.border}`,
+                  background:
+                    adminTab === 'maintenance'
+                      ? (maintenanceActive ? '#f59e0b' : theme.accent)
+                      : theme.cardBg,
+                  color:
+                    adminTab === 'maintenance'
+                      ? (maintenanceActive ? '#020617' : (isDarkMode ? '#020617' : '#ffffff'))
+                      : (maintenanceActive ? '#f59e0b' : theme.textMain),
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '8px'
+                }}
+              >
+                <Icon name="alert" size={15} />
+                <span>Wartungshinweis</span>
+                <span
+                  style={{
+                    background: maintenanceActive ? '#dc2626' : 'rgba(148, 163, 184, 0.25)',
+                    color: maintenanceActive ? '#ffffff' : theme.textMuted,
+                    borderRadius: '999px',
+                    padding: '1px 7px',
+                    fontSize: '10.5px',
+                    fontWeight: 900,
+                    textTransform: 'uppercase'
+                  }}
+                >
+                  {maintenanceActive ? 'AN' : 'AUS'}
+                </span>
               </button>
             </div>
           ) : (
@@ -1275,7 +1386,21 @@ export default function SupportCenterModal({
                             </div>
                             <div style={{ fontSize: '13px', color: theme.accent, fontWeight: 'bold', wordBreak: 'break-all' }}>
                               {req.email}
+                              {req.telefon ? ` • Tel.: ${req.telefon}` : ''}
                             </div>
+                            {req.webseite && (
+                              <div style={{ fontSize: '12px', color: theme.textMain }}>
+                                Webseite:{' '}
+                                <a
+                                  href={String(req.webseite).startsWith('http') ? req.webseite : `https://${req.webseite}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  style={{ color: theme.accent, textDecoration: 'underline' }}
+                                >
+                                  {req.webseite}
+                                </a>
+                              </div>
+                            )}
                             <div style={{ fontSize: '11.5px', color: theme.textMuted }}>
                               Angefragt am: {formatTs(req.created_at)}
                             </div>
@@ -1420,9 +1545,24 @@ export default function SupportCenterModal({
                               {isApproved ? 'Freigegeben' : 'Gesperrt'}
                             </span>
                             <strong style={{ color: theme.textMain }}>{item.email}</strong>
-                            {(item.name || item.firma) && (
+                            {(item.name || item.firma || item.telefon || item.webseite) && (
                               <span style={{ color: theme.textMuted }}>
-                                ({[item.name, item.firma].filter(Boolean).join(' • ')})
+                                ({[item.name, item.firma, item.telefon ? `Tel: ${item.telefon}` : null, item.webseite].filter(Boolean).join(' • ')})
+                              </span>
+                            )}
+                            {item.disclaimer_accepted_at && (
+                              <span
+                                style={{
+                                  padding: '1px 6px',
+                                  borderRadius: '4px',
+                                  fontSize: '10px',
+                                  fontWeight: 'bold',
+                                  background: 'rgba(16, 185, 129, 0.14)',
+                                  color: '#10b981'
+                                }}
+                                title={`Erst-Login-Bedingungen bestätigt am ${formatTs(item.disclaimer_accepted_at)}`}
+                              >
+                                ✓ Bedingungen bestätigt
                               </span>
                             )}
                           </div>
@@ -1534,6 +1674,112 @@ export default function SupportCenterModal({
                   })}
                 </div>
               )}
+            </div>
+          )}
+
+          {isOwner && adminTab === 'maintenance' && (
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '16px',
+                padding: '18px',
+                borderRadius: '12px',
+                background: theme.inputBg,
+                border: maintenanceActive ? '2px solid #f59e0b' : `1px solid ${theme.border}`
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+                <div>
+                  <strong style={{ fontSize: '15px', color: theme.textMain, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <Icon name="alert" size={18} style={{ color: maintenanceActive ? '#f59e0b' : theme.textMuted }} />
+                    Globaler Wartungs- &amp; Update-Hinweis (Login-Seite &amp; Cockpit)
+                  </strong>
+                  <div style={{ fontSize: '12.5px', color: theme.textMuted, marginTop: '4px' }}>
+                    Wenn aktiv, sehen Tester und Kunden diesen Hinweis sofort vorne auf der Anmeldeseite sowie oben im Cockpit.
+                    {maintenanceUpdatedAt ? ` (Zuletzt geändert: ${formatTs(maintenanceUpdatedAt)})` : ''}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={busyMaintenance}
+                  onClick={() => handleSaveMaintenanceSettings(!maintenanceActive)}
+                  style={{
+                    background: maintenanceActive ? '#dc2626' : '#10b981',
+                    color: maintenanceActive ? '#ffffff' : '#020617',
+                    border: 'none',
+                    borderRadius: '8px',
+                    padding: '10px 18px',
+                    fontSize: '13px',
+                    fontWeight: 900,
+                    cursor: busyMaintenance ? 'wait' : 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '8px'
+                  }}
+                >
+                  <Icon name={maintenanceActive ? 'x' : 'check'} size={15} />
+                  <span>
+                    {busyMaintenance
+                      ? 'Schalte um...'
+                      : maintenanceActive
+                      ? 'Wartungshinweis jetzt AUSSCHALTEN'
+                      : 'Wartungshinweis jetzt EINSCHALTEN'}
+                  </span>
+                </button>
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 'bold', color: theme.textMuted, marginBottom: '6px', textTransform: 'uppercase' }}>
+                  Angezeigter Hinweistext für Nutzer &amp; Interessenten:
+                </label>
+                <textarea
+                  rows={3}
+                  value={maintenanceMessage}
+                  onChange={(e) => setMaintenanceMessage(e.target.value)}
+                  placeholder={DEFAULT_MAINTENANCE_MSG}
+                  style={{ ...inputStyle, resize: 'vertical', lineHeight: '1.5' }}
+                />
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                <button
+                  type="button"
+                  disabled={busyMaintenance}
+                  onClick={() => setMaintenanceMessage(DEFAULT_MAINTENANCE_MSG)}
+                  style={{
+                    background: 'transparent',
+                    border: `1px solid ${theme.border}`,
+                    color: theme.textMuted,
+                    borderRadius: '8px',
+                    padding: '8px 12px',
+                    fontSize: '12px',
+                    fontWeight: 'bold',
+                    cursor: 'pointer'
+                  }}
+                >
+                  Standardtext wiederherstellen
+                </button>
+
+                <button
+                  type="button"
+                  disabled={busyMaintenance}
+                  onClick={() => handleSaveMaintenanceSettings(maintenanceActive)}
+                  style={{
+                    background: theme.accent,
+                    color: isDarkMode ? '#020617' : '#ffffff',
+                    border: 'none',
+                    borderRadius: '8px',
+                    padding: '9px 16px',
+                    fontSize: '12.5px',
+                    fontWeight: 'bold',
+                    cursor: busyMaintenance ? 'wait' : 'pointer'
+                  }}
+                >
+                  {busyMaintenance ? 'Speichere...' : 'Text speichern'}
+                </button>
+              </div>
             </div>
           )}
 
