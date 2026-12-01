@@ -97,7 +97,8 @@ export default function AktenCockpit({
   const [fokussierterHistId, setFokussierterHistId] = useState(null);
 
   const [openMenuId, setOpenMenuId] = useState(null);
-  const [isAlarmsOpen, setIsAlarmsOpen] = useState(true);
+  const [isAlarmsOpen, setIsAlarmsOpen] = useState(false);
+  const [isAktenListeOpen, setIsAktenListeOpen] = useState(false);
 
   const [isWarRoomOpen, setIsWarRoomOpen] = useState(false);
   const [activeWarRoomDossier, setActiveWarRoomDossier] = useState(null);
@@ -227,6 +228,13 @@ export default function AktenCockpit({
     }
     prevLaedtRef.current = laedt;
   }, [laedt, hasActiveFormPayload, showTriageModal, showUploadReminder]);
+
+  // Öffnet die Akten-Übersicht automatisch, wenn oben ein Suchbegriff eingegeben oder eine Akte gezielt fokussiert wird
+  useEffect(() => {
+    if ((suchbegriff && suchbegriff.trim() !== '') || fokussierteAkteId || duplikatNummerFilter) {
+      setIsAktenListeOpen(true);
+    }
+  }, [suchbegriff, fokussierteAkteId, duplikatNummerFilter]);
 
   useEffect(() => {
     if (modus === 'neu' && unsereFirma && gegnerName) {
@@ -442,11 +450,13 @@ export default function AktenCockpit({
   };
 
   const openMaskeWithAlarm = (...args) => {
-    setIsFormOpen(true);
+    setIsAktenListeOpen(true);
     handleAlarmKlick(...args);
-    setTimeout(() => {
-      formWrapperRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }, 60);
+  };
+
+  const handleSpringeZuAkteAusgang = (...args) => {
+    setIsAktenListeOpen(true);
+    springeZuAkteAusgang(...args);
   };
 
   // Klappt die Eingabemaske zu und leert eventuelle Zwischenstände
@@ -641,7 +651,7 @@ export default function AktenCockpit({
         anzeigeAusgaenge={anzeigeAusgaenge}
         expandedVersandId={expandedVersandId}
         setExpandedVersandId={setExpandedVersandId}
-        springeZuAkteAusgang={springeZuAkteAusgang}
+        springeZuAkteAusgang={handleSpringeZuAkteAusgang}
       />
 
       <FallakteModal
@@ -961,7 +971,7 @@ export default function AktenCockpit({
 
       {/* --- AKTEN-ÜBERSICHT & SHOWCASE-MUSTERAKTEN --- */}
       <div data-help="akten_liste_overview" style={{ width: '100%' }}>
-        {relevanteDuplikatNummern.length > 0 && (
+        {(isAktenListeOpen || isFormOpen || Boolean(duplikatNummerFilter)) && relevanteDuplikatNummern.length > 0 && (
           <div
             style={{
               marginTop: '8px',
@@ -1063,6 +1073,8 @@ export default function AktenCockpit({
           handleNachtragUploadAkte={handleNachtragUploadAkte}
           uploadingHistId={uploadingHistId}
           formatDatum={formatDatum}
+          isAktenListeOpen={isAktenListeOpen}
+          setIsAktenListeOpen={setIsAktenListeOpen}
         />
       </div>
 
