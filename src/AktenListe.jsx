@@ -33,7 +33,9 @@ export default function AktenListe({
   loescheDateiAusHistorie,
   handleNachtragUploadAkte,
   uploadingHistId,
-  formatDatum
+  formatDatum,
+  isAktenListeOpen = false,
+  setIsAktenListeOpen
 }) {
   return (
     <>
@@ -42,31 +44,65 @@ export default function AktenListe({
         .tooltip-container:hover .tooltip-content { display: block !important; }
       `}</style>
 
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', marginTop: '40px', flexWrap: 'wrap', gap: '10px' }}>
-        <h2 style={{ margin: '0', color: theme.textMain, display: 'flex', alignItems: 'center', gap: '10px', fontSize: '20px' }}>
-          <Icon name="folder" size={24} /> Akten-Übersicht
+      <div
+        onClick={() => typeof setIsAktenListeOpen === 'function' && setIsAktenListeOpen(!isAktenListeOpen)}
+        style={{
+          background: theme.cardBg,
+          border: `1px solid ${theme.border}`,
+          borderRadius: '12px',
+          padding: '14px 20px',
+          marginTop: '6px',
+          marginBottom: isAktenListeOpen ? '14px' : '0',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '10px',
+          cursor: 'pointer',
+          userSelect: 'none',
+          transition: 'all 0.2s ease'
+        }}
+      >
+        <h2 style={{ margin: '0', color: theme.textMain, display: 'flex', alignItems: 'center', gap: '10px', fontSize: '17px', fontWeight: 800 }}>
+          <Icon name="folder" size={20} style={{ color: theme.accent }} />
+          <span>Akten-Übersicht ({gefilterteAkten.length})</span>
         </h2>
-        <button
-          onClick={() => setZeigeErledigte(!zeigeErledigte)}
-          style={{
-            background: zeigeErledigte ? '#f59e0b' : theme.accent,
-            color: zeigeErledigte ? '#000000' : btnTextColor,
-            border: 'none',
-            borderRadius: '6px',
-            padding: '6px 12px',
-            fontSize: '12px',
-            cursor: 'pointer',
-            fontWeight: 'bold',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '6px'
-          }}
-        >
-          <Icon name="folder" size={14} /> {zeigeErledigte ? 'Erledigte ausblenden' : 'Erledigte einblenden'}
-        </button>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+          {isAktenListeOpen && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setZeigeErledigte(!zeigeErledigte);
+              }}
+              style={{
+                background: zeigeErledigte ? '#f59e0b' : theme.accent,
+                color: zeigeErledigte ? '#000000' : btnTextColor,
+                border: 'none',
+                borderRadius: '6px',
+                padding: '6px 12px',
+                fontSize: '12px',
+                cursor: 'pointer',
+                fontWeight: 'bold',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px'
+              }}
+            >
+              <Icon name="folder" size={14} /> {zeigeErledigte ? 'Erledigte ausblenden' : 'Erledigte einblenden'}
+            </button>
+          )}
+
+          <div style={{ color: theme.accent, display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 'bold' }}>
+            <span>{isAktenListeOpen ? 'Zuklappen' : 'Anzeigen'}</span>
+            <Icon name={isAktenListeOpen ? 'down' : 'right'} size={20} />
+          </div>
+        </div>
       </div>
 
-      {/* AKTEN-ÜBERSICHT WRAPPER */}
+      {/* AKTEN-ÜBERSICHT WRAPPER (NUR GEÖFFNET, WENN AKTIV AUFGEKLAPPT) */}
+      {isAktenListeOpen && (
       <div style={{ borderRadius: '12px', border: `1px solid ${theme.border}`, overflow: 'hidden', textAlign: 'left', background: theme.cardBg, width: '100%', boxSizing: 'border-box' }}>
 
         {/* DESKTOP HEADER - EXAKTE 1:1 KOPIE DER ZEILE FÜR PERFEKTE BÜNDIGKEIT */}
@@ -598,6 +634,7 @@ export default function AktenListe({
           );
         })}
       </div>
+      )}
     </>
   );
 }
