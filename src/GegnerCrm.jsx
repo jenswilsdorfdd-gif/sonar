@@ -1,11 +1,21 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { supabase } from './supabaseClient';
 import Icon from './Icon';
 
 export default function GegnerCrm({ session, theme, gegnerListe, ladeDaten, showToast, suchbegriff }) {
   const [laedt, setLaedt] = useState(false);
   const [editGegnerId, setEditGegnerId] = useState(null);
-  const [expandedId, setExpandedId] = useState(null); 
+  const [expandedId, setExpandedId] = useState(null);
+
+  // Kompakte Startansicht: Formular & Bestandsliste standardmäßig eingeklappt
+  const [isFormOpen, setIsFormOpen] = useState(false);
+  const [isListOpen, setIsListOpen] = useState(false);
+
+  useEffect(() => {
+    if (suchbegriff && suchbegriff.trim() !== '') {
+      setIsListOpen(true);
+    }
+  }, [suchbegriff]); 
   
   const [g_name, setG_name] = useState('');
   const [g_adresse, setG_adresse] = useState('');
@@ -57,14 +67,19 @@ export default function GegnerCrm({ session, theme, gegnerListe, ladeDaten, show
       await supabase.from('gegner').insert([payload]);
       showToast('Neue Behörde im CRM angelegt!', 'success');
     }
-    setEditGegnerId(null); 
-    setG_name(''); 
-    setG_adresse(''); 
-    setG_fax(''); 
-    setG_email(''); 
-    setG_ansprechpartnerListe([{ abteilung: '', name: '', telefon: '', email: '' }]); 
+    resetGegnerForm(true);
     ladeDaten(); 
     setLaedt(false);
+  };
+
+  const resetGegnerForm = (closeForm = true) => {
+    if (closeForm) setIsFormOpen(false);
+    setEditGegnerId(null);
+    setG_name('');
+    setG_adresse('');
+    setG_fax('');
+    setG_email('');
+    setG_ansprechpartnerListe([{ abteilung: '', name: '', telefon: '', email: '' }]);
   };
 
   const loescheGegner = async (id) => {
@@ -75,6 +90,7 @@ export default function GegnerCrm({ session, theme, gegnerListe, ladeDaten, show
   };
 
   const ladeInFormularGegner = (g) => {
+    setIsFormOpen(true);
     setEditGegnerId(g.id);
     setG_name(g.name || '');
     setG_adresse(g.adresse || '');
@@ -199,10 +215,71 @@ export default function GegnerCrm({ session, theme, gegnerListe, ladeDaten, show
         }
       `}</style>
 
-      <h2 style={{ margin: '0 0 20px 0', color: theme.textMain, textAlign: 'left', display: 'flex', alignItems: 'center', gap: '10px', fontSize: '20px' }}>
-        <Icon name="shield" size={24} /> {editGegnerId ? 'Behörde / Gegner bearbeiten' : 'Behörden & Gegner CRM'}
-      </h2>
+      {/* --- KLICKBARE KOPFLEISTE: NEUER KONTAKT / GEGNER-MASKE (STANDARDMÄSSIG EINGEKLAPPT) --- */}
+      <div
+        onClick={() => {
+          if (isFormOpen) {
+            resetGegnerForm(true);
+          } else {
+            setIsFormOpen(true);
+          }
+        }}
+        style={{
+          background: theme.cardBg,
+          border: `1px solid ${isFormOpen ? theme.gegnerAccent : theme.border}`,
+          borderRadius: '12px',
+          padding: '14px 20px',
+          marginBottom: isFormOpen ? '14px' : '16px',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '10px',
+          cursor: 'pointer',
+          userSelect: 'none',
+          transition: 'all 0.2s ease'
+        }}
+      >
+        <h2 style={{ margin: 0, color: theme.textMain, textAlign: 'left', display: 'flex', alignItems: 'center', gap: '10px', fontSize: '17px', fontWeight: 800 }}>
+          <Icon name="shield" size={20} style={{ color: theme.gegnerAccent }} />
+          <span>
+            {editGegnerId
+              ? `Kontakt / Behörde bearbeiten${g_name ? `: ${g_name}` : ''}`
+              : 'Neue Gegenpartei / Behörde im CRM anlegen'}
+          </span>
+        </h2>
 
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (isFormOpen) {
+              resetGegnerForm(true);
+            } else {
+              setIsFormOpen(true);
+            }
+          }}
+          style={{
+            background: isFormOpen ? theme.gegnerAccent : 'transparent',
+            color: isFormOpen ? '#ffffff' : theme.gegnerAccent,
+            border: `1px solid ${theme.gegnerAccent}`,
+            borderRadius: '6px',
+            padding: '6px 12px',
+            fontSize: '12px',
+            fontWeight: 'bold',
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px',
+            transition: 'all 0.2s ease'
+          }}
+        >
+          <span>{isFormOpen ? 'Zuklappen' : '+ Neu anlegen / Öffnen'}</span>
+          <Icon name={isFormOpen ? 'down' : 'right'} size={16} />
+        </button>
+      </div>
+
+      {isFormOpen && (
       <form onSubmit={speichereGegner} style={{ ...panelStyle, marginBottom: '20px' }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', textAlign: 'left' }}>
 
@@ -255,19 +332,81 @@ export default function GegnerCrm({ session, theme, gegnerListe, ladeDaten, show
           <button type="submit" disabled={laedt} style={{ padding: '14px', background: theme.gegnerAccent, color: '#fff', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold', fontSize: '15px', flex: '1 1 auto', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}>
             {laedt ? 'Speichere...' : (editGegnerId ? <><Icon name="check" size={16} /> Änderungen der Behörde speichern</> : '+ Behörde / Gegner im CRM speichern')}
           </button>
-          {editGegnerId && (
-            <button type="button" onClick={() => { setEditGegnerId(null); setG_name(''); setG_adresse(''); setG_fax(''); setG_email(''); setG_ansprechpartnerListe([{ abteilung: '', name: '', telefon: '', email: '' }]); setExpandedId(null); }} style={{ padding: '14px', background: 'transparent', color: theme.textMain, border: `1px solid ${theme.border}`, borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold', flex: '1 1 auto' }}>
-              Abbrechen
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => {
+              resetGegnerForm(true);
+              setExpandedId(null);
+            }}
+            style={{
+              padding: '14px',
+              background: 'transparent',
+              color: theme.textMain,
+              border: `1px solid ${theme.border}`,
+              borderRadius: '6px',
+              cursor: 'pointer',
+              fontWeight: 'bold',
+              flex: '1 1 auto'
+            }}
+          >
+            {editGegnerId ? 'Abbrechen & schließen' : 'Eingabemaske schließen'}
+          </button>
         </div>
       </form>
+      )}
 
-      <h3 style={{ margin: '30px 0 15px 0', color: theme.textMain, textAlign: 'left', display: 'flex', alignItems: 'center', gap: '10px' }}>
-        <Icon name="shield" size={20} /> Gespeicherte Behörden & Gegner
-      </h3>
+      {/* --- KLICKBARE KOPFLEISTE: GESPEICHERTE GEGENPARTEIEN & BEHÖRDEN (STANDARDMÄSSIG EINGEKLAPPT) --- */}
+      <div
+        onClick={() => setIsListOpen(!isListOpen)}
+        style={{
+          background: theme.cardBg,
+          border: `1px solid ${isListOpen ? theme.gegnerAccent : theme.border}`,
+          borderRadius: '12px',
+          padding: '14px 20px',
+          marginBottom: isListOpen ? '14px' : '0',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '10px',
+          cursor: 'pointer',
+          userSelect: 'none',
+          transition: 'all 0.2s ease'
+        }}
+      >
+        <h3 style={{ margin: 0, color: theme.textMain, textAlign: 'left', display: 'flex', alignItems: 'center', gap: '10px', fontSize: '17px', fontWeight: 800 }}>
+          <Icon name="shield" size={20} style={{ color: theme.gegnerAccent }} />
+          <span>Gespeicherte Gegenparteien &amp; Behörden ({gefilterteGegner.length})</span>
+        </h3>
+
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setIsListOpen(!isListOpen);
+          }}
+          style={{
+            background: isListOpen ? theme.gegnerAccent : 'transparent',
+            color: isListOpen ? '#ffffff' : theme.gegnerAccent,
+            border: `1px solid ${theme.gegnerAccent}`,
+            borderRadius: '6px',
+            padding: '6px 12px',
+            fontSize: '12px',
+            fontWeight: 'bold',
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px',
+            transition: 'all 0.2s ease'
+          }}
+        >
+          <span>{isListOpen ? 'Zuklappen' : 'Anzeigen'}</span>
+          <Icon name={isListOpen ? 'down' : 'right'} size={16} />
+        </button>
+      </div>
 
       {/* GESPEICHERTE BEHÖRDEN */}
+      {isListOpen && (
       <div
         data-help="gegner_liste_overview"
         style={{ borderRadius: '12px', border: `1px solid ${theme.border}`, overflow: 'hidden', background: theme.cardBg, width: '100%', boxSizing: 'border-box' }}
@@ -396,6 +535,7 @@ export default function GegnerCrm({ session, theme, gegnerListe, ladeDaten, show
           })}
         </div>
       </div>
+      )}
     </div>
   );
 }
