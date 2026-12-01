@@ -19,9 +19,16 @@ export default function Dashboard({ session }) {
   const isDemoUser = Boolean(session?.user?.id && !hasFullAccess);
   const legalOperator = getActiveLegalOperator();
 
-  // --- ZWEITE SICHERHEITS-SCHRANKE FÜR REINE DEMO-ZUGÄNGE ---
+  // --- ZWEITE SICHERHEITS-SCHRANKE & ERST-LOGIN-HAFTUNGSAUSSCHLUSS FÜR REINE DEMO-ZUGÄNGE ---
   const [approvalChecking, setApprovalChecking] = useState(Boolean(isDemoUser));
   const [approvalDenied, setApprovalDenied] = useState(false);
+  const [disclaimerRequired, setDisclaimerRequired] = useState(false);
+  const [disclaimerChecked, setDisclaimerChecked] = useState(false);
+  const [disclaimerSaving, setDisclaimerSaving] = useState(false);
+
+  // --- GLOBALER WARTUNGS- & UPDATE-HINWEIS (ECHTZEIT AUS PUBLIC.SYSTEM_SETTINGS) ---
+  const [maintenanceActive, setMaintenanceActive] = useState(false);
+  const [maintenanceMessage, setMaintenanceMessage] = useState('');
 
   // --- GLOBALES ROUTING & THEME ---
   const [activeTab, setActiveTab] = useState('akten');
@@ -74,6 +81,15 @@ export default function Dashboard({ session }) {
           return;
         }
         setApprovalDenied(false);
+
+        // Prüft zusätzlich, ob der einmalige Erst-Login-Datenschutz-/Haftungsausschluss bereits bestätigt wurde
+        const { data: discData, error: discErr } = await supabase.rpc('get_my_demo_disclaimer_status');
+        if (!discErr && discData && discData.accepted === false) {
+          setDisclaimerRequired(true);
+          setDisclaimerChecked(false);
+        } else {
+          setDisclaimerRequired(false);
+        }
       } catch (err) {
         console.warn('Hinweis bei Demo-Freigabeprüfung:', err);
       } finally {
@@ -83,6 +99,58 @@ export default function Dashboard({ session }) {
 
     checkDemoGate();
   }, [session?.user?.id, session?.user?.email]);
+
+  // Überwacht live den globalen Wartungshinweis aus public.system_settings
+  useEffect(() => {
+    let isMounted = true;
+
+    const loadMaintenance = async () => {
+      try {
+        const { data, error } = await supabase
+          .from('system_settings')
+          .select('maintenance_active, maintenance_message')
+          .eq('id', 'global')
+          .maybeSingle();
+
+        if (!error && data && isMounted) {
+          setMaintenanceActive(Boolean(data.maintenance_active));
+          setMaintenanceMessage(
+            data.maintenance_message ||
+              'Achtung: Aktuell führen wir im Hintergrund System-Updates durch – es kann heute kurzzeitig zu leichten Einschränkungen kommen.'
+          );
+        }
+      } catch (_e) {
+        // Stilles Ignorieren
+      }
+    };
+
+    loadMaintenance();
+
+    const channel = supabase
+      .channel('sonar_dashboard_maintenance_watch')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'system_settings' },
+        (payload) => {
+          if (!isMounted) return;
+          const nextRow = payload?.new;
+          if (nextRow) {
+            setMaintenanceActive(Boolean(nextRow.maintenance_active));
+            if (nextRow.maintenance_message) {
+              setMaintenanceMessage(nextRow.maintenance_message);
+            }
+          } else {
+            loadMaintenance();
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      isMounted = false;
+      supabase.removeChannel(channel);
+    };
+  }, []);
 
   // Setzt eine Body-Klasse für die dezente Hover-Markierung im Desktop-2/3-Modus
   useEffect(() => {
@@ -446,6 +514,87 @@ export default function Dashboard({ session }) {
     );
   }
 
+  const handleAcceptDemoDisclaimer = async () => {
+    if (!disclaimerChecked || disclaimerSaving) return;
+    setDisclaimerSaving(true);
+    try {
+      const { error } = await supabase.rpc('accept_my_demo_disclaimer');
+      if (error) throw new Error(error.message);
+      setDisclaimerRequired(false);
+    } catch (err) {
+      console.error('Fehler beim Speichern der Nutzungsbestätigung:', err);
+      alert('Bestätigung konnte nicht gespeichert werden: ' + (err.message || err));
+    } finally {
+      setDisclaimerSaving(false);
+    }
+  };
+
+  if (isDemoUser && disclaimerRequired) {
+    return (
+      <div style={{ minHeight: '100vh', background: '#020617', color: '#ffffff', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px', fontFamily: 'system-ui, -apple-system, sans-serif' }}>
+        <div style={{ maxWidth: '620px', width: '100%', background: '#0f172a', border: '2px solid #f59e0b', borderRadius: '16px', padding: isMobile ? '22px 18px' : '32px 30px', boxShadow: '0 24px 60px rgba(0,0,0,0.75)', textAlign: 'left', display: 'flex', flexDirection: 'column', gap: '18px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', color: '#fbbf24', fontWeight: 900, fontSize: '16px', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+            <Icon name="alert" size={22} />
+            <span>Verbindliche Nutzungs-, Datenschutz- &amp; Testbedingungen (Erst-Login)</span>
+          </div>
+
+          <div style={{ fontSize: '13.5px', color: '#e2e8f0', lineHeight: '1.6', display: 'flex', flexDirection: 'column', gap: '10px', background: '#020617', padding: '16px', borderRadius: '10px', border: '1px solid #1e293b' }}>
+            <div>
+              <strong>1. Kein Upload ungeschwärzter Echtdaten Dritter:</strong> Im kostenfreien Test- und Demonstrationsbetrieb dürfen ausschließlich anonymisierte/geschwärzte Musterdokumente oder eigene Testdaten verwendet werden. Das Hochladen fremder personenbezogener Echtdaten, besonderer Kategorien nach Art. 9 DSGVO oder dem Berufs-/Steuergeheimnis (§ 203 StGB, § 30 AO) unterliegender Mandantendaten ohne ausdrückliche Rechtsgrundlage ist untersagt.
+            </div>
+            <div>
+              <strong>2. Technisches Assistenzsystem (Keine Rechts- oder Steuerberatung):</strong> Sämtliche Auswertungen, Strategie-Optionen und Entwürfe sind unverbindliche KI-Textmuster zur internen Vorbereitung (§§ 2, 3 RDG / StBerG) und ersetzen keine Prüfung durch die Geschäftsführung oder einen zugelassenen Berufsträger.
+            </div>
+            <div>
+              <strong>3. Eigenverantwortliche Endkontrolle &amp; Datenschutz-Reset:</strong> Vor jeder Verwendung sind alle Angaben eigenverantwortlich zu prüfen. Über den Button „Demo zurücksetzen“ oben im Cockpit können Sie eigene Testdaten jederzeit rückstandslos löschen.
+            </div>
+          </div>
+
+          <label style={{ display: 'flex', alignItems: 'flex-start', gap: '12px', padding: '12px 14px', borderRadius: '10px', background: disclaimerChecked ? 'rgba(16, 185, 129, 0.12)' : 'rgba(245, 158, 11, 0.1)', border: disclaimerChecked ? '1px solid #10b981' : '1px solid #f59e0b', cursor: 'pointer', fontSize: '13px', fontWeight: 'bold', lineHeight: '1.5', color: '#ffffff' }}>
+            <input
+              type="checkbox"
+              checked={disclaimerChecked}
+              onChange={(e) => setDisclaimerChecked(e.target.checked)}
+              style={{ marginTop: '3px', width: '18px', height: '18px', accentColor: '#10b981', cursor: 'pointer', flexShrink: 0 }}
+            />
+            <span>
+              Ich habe die obenstehenden Datenschutz-, Geheimhaltungs- und Haftungsbedingungen gelesen, akzeptiere diese verbindlich und bestätige, im Testbetrieb keine ungeschwärzten geschützten Echtdaten Dritter hochzuladen.
+            </span>
+          </label>
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={handleLogout}
+              style={{ background: 'transparent', border: '1px solid #334155', color: '#94a3b8', padding: '11px 16px', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold', fontSize: '13px' }}
+            >
+              Abbrechen &amp; abmelden
+            </button>
+
+            <button
+              type="button"
+              disabled={!disclaimerChecked || disclaimerSaving}
+              onClick={handleAcceptDemoDisclaimer}
+              style={{
+                background: disclaimerChecked ? '#10b981' : '#1e293b',
+                color: disclaimerChecked ? '#020617' : '#64748b',
+                border: 'none',
+                padding: '12px 22px',
+                borderRadius: '8px',
+                cursor: disclaimerChecked && !disclaimerSaving ? 'pointer' : 'not-allowed',
+                fontWeight: 900,
+                fontSize: '13.5px',
+                flex: isMobile ? '1 1 100%' : '0 0 auto'
+              }}
+            >
+              {disclaimerSaving ? 'Speichere Bestätigung...' : 'Verbindlich bestätigen & Cockpit starten'}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const desktopSplitActive = isHelpOpen && !isCompactViewport;
 
   return (
@@ -650,6 +799,52 @@ export default function Dashboard({ session }) {
             </button>
           </div>
         </div>
+
+        {/* --- GLOBALER WARTUNGS- & UPDATE-HINWEIS IM COCKPIT (WENN IM SUPPORT-CENTER AKTIVIERT) --- */}
+        {maintenanceActive && (
+          <div
+            style={{
+              marginBottom: '18px',
+              padding: '12px 16px',
+              borderRadius: '10px',
+              background: isDarkMode ? 'rgba(245, 158, 11, 0.14)' : '#fffbeb',
+              border: '1.5px solid #f59e0b',
+              color: isDarkMode ? '#fde68a' : '#92400e',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '10px',
+              fontSize: '13px',
+              fontWeight: 700,
+              textAlign: 'left'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: '1 1 280px' }}>
+              <Icon name="alert" size={18} style={{ color: '#f59e0b', flexShrink: 0 }} />
+              <span>{maintenanceMessage}</span>
+            </div>
+            {hasFullAccess && (
+              <button
+                type="button"
+                onClick={() => setIsSupportOpen(true)}
+                style={{
+                  background: 'transparent',
+                  border: '1px solid #f59e0b',
+                  color: isDarkMode ? '#fbbf24' : '#b45309',
+                  borderRadius: '6px',
+                  padding: '4px 10px',
+                  fontSize: '11.5px',
+                  fontWeight: 'bold',
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                Im Support-Center verwalten
+              </button>
+            )}
+          </div>
+        )}
 
         {/* --- TAB NAVIGATION (AKTEN – WIR – GEGNER – COMPLIANCE – WISSEN) --- */}
         <div
