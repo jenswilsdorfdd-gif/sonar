@@ -11,6 +11,11 @@ import {
 import { useAktenScannerImport } from './hooks/useAktenScannerImport';
 import { useAktenActions } from './hooks/useAktenActions';
 import { isPrimaryOwnerSession, isFullAccessSession, PRIMARY_OWNER_USER_ID } from './config/authRoles';
+import {
+  HEADCOUNT_THRESHOLDS,
+  RECURRING_COMPLIANCE_DEADLINES,
+  calculateKSchGFTE
+} from './config/sonarComplianceRules';
 import MegaLegalModal from './MegaLegalModal';
 import FallakteModal from './FallakteModal';
 import AktenAlarme from './AktenAlarme';
@@ -626,6 +631,154 @@ export default function AktenCockpit({
     );
   });
 
+  // Kompakte Alarm-Zählung für den kleinen "Dringende Termine"-Hinweis in der offenen Akten-Maske
+  const alarmHeaderStats = (() => {
+    const berechneTageBis = (datumStr) => {
+      if (!datumStr) return null;
+      let rawDate = String(datumStr).trim();
+      if (rawDate.length === 8 && rawDate.endsWith('206')) {
+        rawDate = rawDate.replace('206', '2026');
+      }
+      const heute = new Date();
+      heute.setHours(0, 0, 0, 0);
+      const frist = new Date(rawDate);
+      if (frist.getFullYear() < 2000) frist.setFullYear(2026);
+      frist.setHours(0, 0, 0, 0);
+      return Math.ceil((frist - heute) / (1000 * 60 * 60 * 24));
+    };
+
+    let total = 0;
+    let acute = 0;
+
+    akten
+      .filter((a) => a.status !== 'Erledigt')
+      .forEach((akte) => {
+        (akte.akten_historie || []).forEach((dok) => {
+          if (!dok.wiedervorlage && !dok.frist_extern) return;
+          let zielDatum = null;
+          let sollAlarm = false;
+          if (dok.wiedervorlage) {
+            const wvTage = berechneTageBis(dok.wiedervorlage);
+            if (wvTage !== null && wvTage <= 0) {
+              zielDatum = dok.wiedervorlage;
+              sollAlarm = true;
+            }
+          }
+          if (!sollAlarm && dok.frist_extern) {
+            const fTage = berechneTageBis(dok.frist_extern);
+            if (fTage !== null && fTage <= 7) {
+              zielDatum = dok.frist_extern;
+              sollAlarm = true;
+            }
+          }
+          if (sollAlarm && zielDatum) {
+            const t = berechneTageBis(zielDatum);
+            total += 1;
+            if (t !== null && t <= 0) acute += 1;
+          }
+        });
+      });
+
+    const heuteDate = new Date();
+    const actYear = heuteDate.getFullYear();
+    const actMonth = heuteDate.getMonth();
+    const todayMidnight = new Date();
+    todayMidnight.setHours(0, 0, 0, 0);
+
+    mandanten.forEach((m) => {
+      const cp = m && typeof m.compliance_profile === 'object' && m.compliance_profile !== null ? m.compliance_profile : {};
+      const rechtsform = cp.rechtsform || 'GmbH';
+      if (rechtsform === 'Privat' || cp.compliance_disabled) return;
+
+      if (m.ust_intervall && m.ust_intervall !== 'Jährlich') {
+        let nextFristDate = null;
+        if (m.ust_intervall === 'Monatlich') {
+          const shift = m.dauerfrist ? 2 : 1;
+          let targetMonth = actMonth + shift;
+          let targetYear = actYear;
+          if (targetMonth > 11) {
+            targetMonth -= 12;
+            targetYear++;
+          }
+          nextFristDate = new Date(targetYear, targetMonth, 10);
+          if (heuteDate.getDate() <= 10) {
+            const currentShift = m.dauerfrist ? 1 : 0;
+            let checkM = actMonth + currentShift;
+            let checkY = actYear;
+            if (checkM > 11) {
+              checkM -= 12;
+              checkY++;
+            }
+            nextFristDate = new Date(checkY, checkM, 10);
+          }
+        } else if (m.ust_intervall === 'Vierteljährlich') {
+          const monate = m.dauerfrist ? [4, 7, 10, 1] : [3, 6, 9, 0];
+          for (let i = 0; i < 4; i++) {
+            const testMonth = monate[i];
+            let testYear = actYear;
+            if (m.dauerfrist && testMonth === 1) testYear++;
+            if (!m.dauerfrist && testMonth === 0) testYear++;
+            const testDate = new Date(testYear, testMonth, 10);
+            if (testDate >= heuteDate || (testDate.getMonth() === actMonth && heuteDate.getDate() <= 10)) {
+              nextFristDate = testDate;
+              break;
+            }
+          }
+        }
+        if (nextFristDate) {
+          const tage = berechneTageBis(nextFristDate.toISOString().split('T')[0]);
+          if (tage !== null && tage <= 7) {
+            total += 1;
+            if (tage <= 0) acute += 1;
+          }
+        }
+      }
+
+      const headcountTotal = Number(cp.headcount_total || 0);
+      const richtwertKschg = calculateKSchGFTE(cp.headcount_parttime_20, cp.headcount_parttime_30, cp.headcount_fulltime);
+
+      RECURRING_COMPLIANCE_DEADLINES.forEach((dl) => {
+        if (dl.cycle !== 'YEARLY') return;
+        if (dl.appliesTo && !dl.appliesTo.includes(rechtsform)) return;
+        if (headcountTotal < Number(dl.minHeadcount || 0)) return;
+        if (dl.id === 'ticker_ksk_meldung' && !cp.uses_external_creatives) return;
+        if (dl.id === 'ticker_lucid_verpackg' && !cp.ships_physical_goods) return;
+
+        let targetDate = new Date(actYear, Number(dl.month || 1) - 1, Number(dl.day || 1));
+        if (targetDate < todayMidnight) {
+          targetDate = new Date(actYear + 1, Number(dl.month || 1) - 1, Number(dl.day || 1));
+        }
+        const isoStr = targetDate.toISOString().split('T')[0];
+        const tage = berechneTageBis(isoStr);
+        if (tage !== null && tage <= 30) {
+          const akteThema = `Compliance-Pflicht: ${dl.title}`;
+          const alreadyExists = akten.some(
+            (a) => a.status !== 'Erledigt' && a.thema === akteThema && a.mandant_name === m.firmenname
+          );
+          if (!alreadyExists) {
+            total += 1;
+            if (tage <= 0) acute += 1;
+          }
+        }
+      });
+
+      if (richtwertKschg > 10.0) {
+        const kschgRule = HEADCOUNT_THRESHOLDS.find((t) => t.metric === 'fte_kschg');
+        if (kschgRule) {
+          const akteThema = `Compliance-Pflicht: ${kschgRule.title}`;
+          const alreadyExists = akten.some(
+            (a) => a.status !== 'Erledigt' && a.thema === akteThema && a.mandant_name === m.firmenname
+          );
+          if (!alreadyExists) {
+            total += 1;
+          }
+        }
+      }
+    });
+
+    return { total, acute };
+  })();
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', minWidth: 0 }}>
       <AktenModals
@@ -730,7 +883,13 @@ export default function AktenCockpit({
               }}
             >
               <Icon name={isFormOpen ? 'x' : 'folder'} size={14} />
-              <span>{isFormOpen ? 'Akten-Maske schließen' : '+ Vorgang / Akte manuell öffnen'}</span>
+              <span>
+                {isFormOpen
+                  ? 'Akten-Maske schließen'
+                  : hasActiveFormPayload
+                    ? 'Vorgang weiterbearbeiten'
+                    : '+ Vorgang / Akte manuell öffnen'}
+              </span>
             </button>
           </div>
         </div>
@@ -823,30 +982,7 @@ export default function AktenCockpit({
         )}
       </div>
 
-      {/* --- FRISTEN-, WIEDERVORLAGE- & UST-RADAR --- */}
-      <div data-help="akten_alarme_panel" style={{ width: '100%' }}>
-        <AktenAlarme
-          theme={theme}
-          isDarkMode={isDarkMode}
-          btnTextColor={btnTextColor}
-          akten={akten}
-          mandanten={mandanten}
-          isAlarmsOpen={isAlarmsOpen}
-          setIsAlarmsOpen={setIsAlarmsOpen}
-          openMenuId={openMenuId}
-          setOpenMenuId={setOpenMenuId}
-          handleAlarmKlick={openMaskeWithAlarm}
-          ladeVorgangInMaske={openMaskeWithVorgang}
-          handleInlineEdit={handleInlineEdit}
-          handleTerminVerschieben={handleTerminVerschieben}
-          handleNachhaken={openMaskeWithNachhaken}
-          formatDatum={formatDatum}
-          ladeDaten={ladeDaten}
-          showToast={showToast}
-        />
-      </div>
-
-      {/* --- AKTEN-ERFASSUNGS- & VERSANDFORMULAR (NUR GEÖFFNET, WENN AKTIV GELADEN ODER MANUELL GEÖFFNET) --- */}
+      {/* --- AKTEN-ERFASSUNGS- & VERSANDFORMULAR (DIREKT UNTER DEM UPLOAD; BLENDET ALARME WÄHREND DER BEARBEITUNG AUS) --- */}
       {isFormOpen && (
         <div ref={formWrapperRef} style={{ display: 'flex', flexDirection: 'column', gap: '8px', width: '100%' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0 4px', flexWrap: 'wrap', gap: '8px' }}>
@@ -855,22 +991,56 @@ export default function AktenCockpit({
                 ? `Aktive Akten-Bearbeitung: [${activeAkteObj.unser_zeichen || '---'}] ${activeAkteObj.gegner_name || ''}`
                 : 'Akten- & Vorgangsbearbeitung geöffnet'}
             </span>
-            <button
-              type="button"
-              onClick={handleCloseFormMaske}
-              style={{
-                background: 'transparent',
-                color: theme.textMuted,
-                border: `1px solid ${theme.border}`,
-                borderRadius: '6px',
-                padding: '4px 10px',
-                fontSize: '12px',
-                fontWeight: 'bold',
-                cursor: 'pointer'
-              }}
-            >
-              ✕ Eingabemaske zuklappen
-            </button>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              {alarmHeaderStats.total > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsFormOpen(false);
+                    setIsAlarmsOpen(true);
+                  }}
+                  title="Akten-Maske kurz ausblenden und dringende Termine / Alarme anzeigen"
+                  style={{
+                    background: alarmHeaderStats.acute > 0 ? '#dc2626' : 'transparent',
+                    color: alarmHeaderStats.acute > 0 ? '#ffffff' : theme.warningBorder,
+                    border: alarmHeaderStats.acute > 0 ? '1px solid #dc2626' : `1px solid ${theme.warningBorder}`,
+                    borderRadius: '999px',
+                    padding: '4px 11px',
+                    fontSize: '11.5px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px'
+                  }}
+                >
+                  <Icon name="alert" size={13} />
+                  <span>
+                    {alarmHeaderStats.acute > 0
+                      ? `ACHTUNG: Dringende Termine (${alarmHeaderStats.total})`
+                      : `Dringende Termine (${alarmHeaderStats.total})`}
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleCloseFormMaske}
+                style={{
+                  background: 'transparent',
+                  color: theme.textMuted,
+                  border: `1px solid ${theme.border}`,
+                  borderRadius: '6px',
+                  padding: '4px 10px',
+                  fontSize: '12px',
+                  fontWeight: 'bold',
+                  cursor: 'pointer'
+                }}
+              >
+                ✕ Eingabemaske zuklappen
+              </button>
+            </div>
           </div>
           <AktenFormular
         theme={theme}
@@ -966,6 +1136,31 @@ export default function AktenCockpit({
         ladeDaten={ladeDaten}
         showToast={showToast}
       />
+        </div>
+      )}
+
+      {/* --- FRISTEN-, WIEDERVORLAGE- & UST-RADAR (WÄHREND GEÖFFNETER AKTEN-MASKE KOMPLETT AUSGEBLENDET) --- */}
+      {!isFormOpen && (
+        <div data-help="akten_alarme_panel" style={{ width: '100%' }}>
+          <AktenAlarme
+            theme={theme}
+            isDarkMode={isDarkMode}
+            btnTextColor={btnTextColor}
+            akten={akten}
+            mandanten={mandanten}
+            isAlarmsOpen={isAlarmsOpen}
+            setIsAlarmsOpen={setIsAlarmsOpen}
+            openMenuId={openMenuId}
+            setOpenMenuId={setOpenMenuId}
+            handleAlarmKlick={openMaskeWithAlarm}
+            ladeVorgangInMaske={openMaskeWithVorgang}
+            handleInlineEdit={handleInlineEdit}
+            handleTerminVerschieben={handleTerminVerschieben}
+            handleNachhaken={openMaskeWithNachhaken}
+            formatDatum={formatDatum}
+            ladeDaten={ladeDaten}
+            showToast={showToast}
+          />
         </div>
       )}
 
