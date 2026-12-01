@@ -457,14 +457,8 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
       }
 
       if (checkErr || checkData?.error) {
-        setLiveStage(3);
-        setLoadingPhaseText("Station 3/4: Formale Delta-Zusammenführung wird durchgeführt...");
-        await sleep(300);
-        setLiveStage(4);
-        setLoadingPhaseText("Station 4/4: Endabnahme durch den Revisionssenat erteilt!");
-        auditProtocolLines.push(`Runde ${round} – Endabnahme durch den Revisionssenat abgeschlossen.`);
-        await sleep(300);
-        break;
+        const reason = checkData?.error || checkErr?.message || "Fehler bei der Gegenprüfung durch Spiegel-Kanzlei Omega.";
+        throw new Error(`Station 2 (Spiegel-Kanzlei Omega, Runde ${round}) fehlgeschlagen: ${reason}`);
       }
 
       const audit = checkData?.audit || {
@@ -527,6 +521,10 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
         auditProtocolLines.push(`Endabnahme durch den Revisionssenat nach Runde ${round}: Alle Punkte der Spiegel-Kanzlei Omega per Delta-Patch eingearbeitet und freigegeben.`);
         await sleep(350);
       }
+    }
+
+    if (!currentDraft || currentDraft.trim().length < 30) {
+      throw new Error("Nach der Prüfung durch Spiegel-Kanzlei Omega liegt kein vollständiger Schriftsatz-Text vor.");
     }
 
     setApprovedCleanDraft(currentDraft);
@@ -916,14 +914,25 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
       if (error) throw new Error(error.message || "Fehler beim Aufruf der Edge Function.");
       if (data?.error) throw new Error(data.error);
 
-      let reply = data?.reply || "Keine Antwort vom Board erhalten.";
+      const rawReply = typeof data?.reply === "string" ? data.reply.trim() : "";
+      if (!rawReply || rawReply === "Keine Antwort vom Board erhalten.") {
+        throw new Error(
+          `Kein Schriftsatz-Text von Kanzlei Alpha / Edge Function erhalten (Provider: ${data?.provider_used || "unbekannt"}). Bitte erneut ausführen oder Engine prüfen.`
+        );
+      }
 
-      if (runFullJudgePipeline && reply) {
+      let reply = rawReply;
+
+      if (runFullJudgePipeline) {
         const auditedReply = await runAutomatedRedTeamLoop(reply, historyForApi, fullAccessFlag, runId, effectiveRawText);
         if (runId !== abortRunRef.current || !auditedReply) return;
         reply = auditedReply;
       } else {
-        setApprovedCleanDraft(extractCleanLetterBody(reply));
+        const cleanBody = extractCleanLetterBody(reply);
+        if (!cleanBody || cleanBody.trim().length < 30) {
+          throw new Error("Leerer oder unvollständiger Schriftsatz-Entwurf erhalten.");
+        }
+        setApprovedCleanDraft(cleanBody);
         setLiveStage(5);
         setIsJudgeApproved(true);
       }
