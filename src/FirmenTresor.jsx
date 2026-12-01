@@ -26,6 +26,13 @@ const DEFAULT_COMPLIANCE_PROFILE = {
   headcount_parttime_20: 0,
   headcount_parttime_30: 0,
   headcount_fulltime: 0,
+  has_tax_advisor: true,
+  tax_advisor_name: '',
+  tax_advisor_contact: '',
+  tax_advisor_phone: '',
+  tax_advisor_email: '',
+  tax_advisor_address: '',
+  tax_advisor_prepares_annual: true,
   uses_external_creatives: false,
   ships_physical_goods: false,
   is_hazardous_branch: false,
@@ -91,6 +98,14 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
   const [m_headcount_parttime_20, setM_headcount_parttime_20] = useState(0);
   const [m_headcount_parttime_30, setM_headcount_parttime_30] = useState(0);
   const [m_headcount_fulltime, setM_headcount_fulltime] = useState(0);
+  const [m_has_tax_advisor, setM_has_tax_advisor] = useState(false);
+  const [m_tax_advisor_name, setM_tax_advisor_name] = useState('');
+  const [m_tax_advisor_contact, setM_tax_advisor_contact] = useState('');
+  const [m_tax_advisor_phone, setM_tax_advisor_phone] = useState('');
+  const [m_tax_advisor_email, setM_tax_advisor_email] = useState('');
+  const [m_tax_advisor_address, setM_tax_advisor_address] = useState('');
+  const [m_tax_advisor_prepares_annual, setM_tax_advisor_prepares_annual] = useState(true);
+  const [m_sync_tax_advisor_crm, setM_sync_tax_advisor_crm] = useState(true);
   const [m_uses_external_creatives, setM_uses_external_creatives] = useState(false);
   const [m_ships_physical_goods, setM_ships_physical_goods] = useState(false);
   const [m_is_hazardous_branch, setM_is_hazardous_branch] = useState(false);
@@ -203,6 +218,13 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
       headcount_parttime_20: Number(raw.headcount_parttime_20 || 0),
       headcount_parttime_30: Number(raw.headcount_parttime_30 || 0),
       headcount_fulltime: Number(raw.headcount_fulltime || 0),
+      has_tax_advisor: raw.has_tax_advisor !== undefined ? Boolean(raw.has_tax_advisor) : true,
+      tax_advisor_name: cleanVal(raw.tax_advisor_name) || '',
+      tax_advisor_contact: cleanVal(raw.tax_advisor_contact) || '',
+      tax_advisor_phone: cleanVal(raw.tax_advisor_phone) || '',
+      tax_advisor_email: cleanVal(raw.tax_advisor_email) || '',
+      tax_advisor_address: cleanVal(raw.tax_advisor_address) || '',
+      tax_advisor_prepares_annual: raw.tax_advisor_prepares_annual !== undefined ? Boolean(raw.tax_advisor_prepares_annual) : true,
       uses_external_creatives: Boolean(raw.uses_external_creatives),
       ships_physical_goods: Boolean(raw.ships_physical_goods),
       is_hazardous_branch: Boolean(raw.is_hazardous_branch),
@@ -372,6 +394,14 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
     setM_headcount_parttime_20(cp.headcount_parttime_20);
     setM_headcount_parttime_30(cp.headcount_parttime_30);
     setM_headcount_fulltime(cp.headcount_fulltime);
+    setM_has_tax_advisor(cp.has_tax_advisor);
+    setM_tax_advisor_name(cp.tax_advisor_name || '');
+    setM_tax_advisor_contact(cp.tax_advisor_contact || '');
+    setM_tax_advisor_phone(cp.tax_advisor_phone || '');
+    setM_tax_advisor_email(cp.tax_advisor_email || '');
+    setM_tax_advisor_address(cp.tax_advisor_address || '');
+    setM_tax_advisor_prepares_annual(cp.tax_advisor_prepares_annual);
+    setM_sync_tax_advisor_crm(true);
     setM_uses_external_creatives(cp.uses_external_creatives);
     setM_ships_physical_goods(cp.ships_physical_goods);
     setM_is_hazardous_branch(cp.is_hazardous_branch);
@@ -429,6 +459,14 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
     setM_headcount_parttime_20(0);
     setM_headcount_parttime_30(0);
     setM_headcount_fulltime(0);
+    setM_has_tax_advisor(false);
+    setM_tax_advisor_name('');
+    setM_tax_advisor_contact('');
+    setM_tax_advisor_phone('');
+    setM_tax_advisor_email('');
+    setM_tax_advisor_address('');
+    setM_tax_advisor_prepares_annual(true);
+    setM_sync_tax_advisor_crm(true);
     setM_uses_external_creatives(false);
     setM_ships_physical_goods(false);
     setM_is_hazardous_branch(false);
@@ -574,6 +612,13 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
       headcount_parttime_20: Number(m_headcount_parttime_20 || 0),
       headcount_parttime_30: Number(m_headcount_parttime_30 || 0),
       headcount_fulltime: Number(m_headcount_fulltime || 0),
+      has_tax_advisor: Boolean(m_has_tax_advisor),
+      tax_advisor_name: m_has_tax_advisor ? m_tax_advisor_name.trim() : '',
+      tax_advisor_contact: m_has_tax_advisor ? m_tax_advisor_contact.trim() : '',
+      tax_advisor_phone: m_has_tax_advisor ? m_tax_advisor_phone.trim() : '',
+      tax_advisor_email: m_has_tax_advisor ? m_tax_advisor_email.trim() : '',
+      tax_advisor_address: m_has_tax_advisor ? m_tax_advisor_address.trim() : '',
+      tax_advisor_prepares_annual: Boolean(m_has_tax_advisor && m_tax_advisor_prepares_annual),
       uses_external_creatives: Boolean(m_uses_external_creatives),
       ships_physical_goods: Boolean(m_ships_physical_goods),
       is_hazardous_branch: Boolean(m_is_hazardous_branch),
@@ -609,6 +654,46 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
     } else {
       await supabase.from('mandanten').insert([payload]);
       showToast('Neuer Mandant im Firmen-Tresor angelegt.', 'success');
+    }
+
+    // Optional: Steuerberater-Kanzlei direkt gleichzeitig im Kontakte-/Gegner-CRM hinterlegen (Duplikat-sicher)
+    if (m_has_tax_advisor && m_sync_tax_advisor_crm && m_tax_advisor_name.trim()) {
+      try {
+        const cleanStbName = m_tax_advisor_name.trim();
+        const { data: existingCrm } = await supabase
+          .from('gegner')
+          .select('id, name')
+          .eq('user_id', session.user.id);
+
+        const alreadyInCrm = (existingCrm || []).some(
+          (g) => String(g.name || '').trim().toLowerCase() === cleanStbName.toLowerCase()
+        );
+
+        if (!alreadyInCrm) {
+          const contactNote = [
+            {
+              abteilung: m_tax_advisor_prepares_annual
+                ? 'Steuerberatung & Jahresabschluss'
+                : 'Steuerberatung',
+              name: m_tax_advisor_contact.trim(),
+              telefon: m_tax_advisor_phone.trim(),
+              email: m_tax_advisor_email.trim()
+            }
+          ];
+          await supabase.from('gegner').insert([
+            {
+              user_id: session.user.id,
+              name: cleanStbName,
+              adresse: m_tax_advisor_address.trim() || null,
+              fax: null,
+              email: m_tax_advisor_email.trim() || null,
+              notizen: JSON.stringify(contactNote)
+            }
+          ]);
+        }
+      } catch (crmErr) {
+        console.warn('Hinweis bei Steuerberater-CRM-Anlage:', crmErr);
+      }
     }
     resetMandantForm();
     ladeDaten();
@@ -960,14 +1045,181 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
             </div>
           </div>
 
-          {/* 2. STEUER-, REGISTER- & GEWERBETECHNISCHE NUMMERN + WZ-2008 */}
+          {/* 2. STEUERBERATER-ABFRAGE (WIE IN ELSTER) & STEUER-/REGISTERNUMMERN */}
           <div
             data-help="tresor_steuern_wz_2"
             style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: '20px' }}
           >
             <div style={{ gridColumn: '1 / -1', marginTop: '4px' }}>
-              <h4 style={h4StyleTresor}>2. Steuer-, Register- & Gewerbe-Identifikationsnummern</h4>
+              <h4 style={h4StyleTresor}>2. Steuerliche Vertretung (ELSTER-Abfrage), Register- &amp; Steuernummern</h4>
             </div>
+
+            {/* PROMINENTE ELSTER-WEICHE VORNE: HABEN SIE EINEN STEUERBERATER? */}
+            {m_rechtsform !== 'Privat' && (
+              <div
+                style={{
+                  gridColumn: '1 / -1',
+                  padding: '16px 18px',
+                  borderRadius: '10px',
+                  background: theme.inputBg,
+                  border: `1px solid ${m_has_tax_advisor ? theme.tresorAccent : theme.border}`,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '14px'
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+                  <div>
+                    <div style={{ fontSize: '14px', fontWeight: 800, color: theme.textMain }}>
+                      Haben Sie einen Steuerberater / steuerlichen Berater? (Mitwirkungsangabe wie in ELSTER)
+                    </div>
+                    <div style={{ fontSize: '12px', color: theme.textMuted, marginTop: '2px' }}>
+                      Steuert automatisch die gesetzlichen Abgabe- und Erinnerungsfristen für Steuererklärungen (§ 149 AO) und Jahresabschluss-Hinterlegung (§ 325 HGB).
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'inline-flex', borderRadius: '8px', overflow: 'hidden', border: `1px solid ${theme.tresorAccent}` }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setM_has_tax_advisor(true);
+                        setM_tax_advisor_prepares_annual(true);
+                      }}
+                      style={{
+                        padding: '8px 16px',
+                        border: 'none',
+                        cursor: 'pointer',
+                        fontSize: '12.5px',
+                        fontWeight: 'bold',
+                        background: m_has_tax_advisor ? theme.tresorAccent : 'transparent',
+                        color: m_has_tax_advisor ? btnTextColor : theme.textMain
+                      }}
+                    >
+                      Ja, Steuerberater vorhanden
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setM_has_tax_advisor(false);
+                        setM_tax_advisor_prepares_annual(false);
+                      }}
+                      style={{
+                        padding: '8px 16px',
+                        border: 'none',
+                        borderLeft: `1px solid ${theme.tresorAccent}`,
+                        cursor: 'pointer',
+                        fontSize: '12.5px',
+                        fontWeight: 'bold',
+                        background: !m_has_tax_advisor ? theme.tresorAccent : 'transparent',
+                        color: !m_has_tax_advisor ? btnTextColor : theme.textMain
+                      }}
+                    >
+                      Nein, wir machen das selbst
+                    </button>
+                  </div>
+                </div>
+
+                {m_has_tax_advisor ? (
+                  <>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: '12px' }}>
+                      <div>
+                        <label style={labelStyle}>Steuerberater / Kanzleiname</label>
+                        <input
+                          type="text"
+                          value={m_tax_advisor_name}
+                          onChange={(e) => setM_tax_advisor_name(e.target.value)}
+                          placeholder="z.B. Muster Steuerberatungsgesellschaft mbH"
+                          style={inputStyle}
+                        />
+                      </div>
+                      <div>
+                        <label style={labelStyle}>Ansprechpartner / Bearbeiter</label>
+                        <input
+                          type="text"
+                          value={m_tax_advisor_contact}
+                          onChange={(e) => setM_tax_advisor_contact(e.target.value)}
+                          placeholder="z.B. StB Herr Mustermann"
+                          style={inputStyle}
+                        />
+                      </div>
+                      <div>
+                        <label style={labelStyle}>Telefon Kanzlei</label>
+                        <input
+                          type="text"
+                          value={m_tax_advisor_phone}
+                          onChange={(e) => setM_tax_advisor_phone(e.target.value)}
+                          placeholder="z.B. 0351 / 123456"
+                          style={inputStyle}
+                        />
+                      </div>
+                      <div>
+                        <label style={labelStyle}>E-Mail Kanzlei</label>
+                        <input
+                          type="email"
+                          value={m_tax_advisor_email}
+                          onChange={(e) => setM_tax_advisor_email(e.target.value)}
+                          placeholder="kanzlei@steuerberater.de"
+                          style={inputStyle}
+                        />
+                      </div>
+                      <div style={{ gridColumn: '1 / -1' }}>
+                        <label style={labelStyle}>Anschrift der Steuerkanzlei (optional)</label>
+                        <input
+                          type="text"
+                          value={m_tax_advisor_address}
+                          onChange={(e) => setM_tax_advisor_address(e.target.value)}
+                          placeholder="Straße Hausnr., PLZ Ort"
+                          style={inputStyle}
+                        />
+                      </div>
+                    </div>
+
+                    <div
+                      style={{
+                        padding: '12px 14px',
+                        borderRadius: '8px',
+                        background: theme.cardBg,
+                        border: `1px solid ${m_tax_advisor_prepares_annual ? theme.tresorAccent : theme.warningBorder}`,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '10px'
+                      }}
+                    >
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '13.5px', fontWeight: 800, color: theme.textMain, cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={m_tax_advisor_prepares_annual}
+                          onChange={(e) => setM_tax_advisor_prepares_annual(e.target.checked)}
+                          style={{ width: '17px', height: '17px', accentColor: theme.tresorAccent, cursor: 'pointer' }}
+                        />
+                        <span>Macht dieser Steuerberater auch Ihre Jahresabschlüsse &amp; betrieblichen Steuererklärungen?</span>
+                      </label>
+
+                      <div style={{ fontSize: '12px', color: m_tax_advisor_prepares_annual ? theme.tresorAccent : theme.warningBorder, fontWeight: 'bold' }}>
+                        {m_tax_advisor_prepares_annual
+                          ? '✓ Gesetzliche Beratungsfrist aktiv (§ 149 Abs. 3 AO): Jahresabschluss & Steuererklärungen sind erst bis Ende Februar des übernächsten Jahres fällig (Wiedervorlage erscheint maximal 3 Monate vor Abgabe).'
+                          : '⚠ Ohne Jahresabschluss-Mandat beim Steuerberater gilt die verkürzte Eigenfrist: Steuererklärungen bis 31.07. des Folgejahres (§ 149 Abs. 2 AO) und Register-Einreichung bis 31.12. des Folgejahres (§ 325 HGB).'}
+                      </div>
+
+                      {m_tax_advisor_name.trim() !== '' && (
+                        <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', color: theme.textMuted, cursor: 'pointer', paddingTop: '4px', borderTop: `1px dashed ${theme.border}` }}>
+                          <input
+                            type="checkbox"
+                            checked={m_sync_tax_advisor_crm}
+                            onChange={(e) => setM_sync_tax_advisor_crm(e.target.checked)}
+                          />
+                          <span>Steuerberater-Kanzlei beim Speichern gleichzeitig mit Kontaktdaten im Reiter GEGNER / Kontakte anlegen</span>
+                        </label>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <div style={{ fontSize: '12px', color: theme.textMuted, padding: '10px 12px', borderRadius: '8px', background: theme.cardBg, border: `1px solid ${theme.border}` }}>
+                    <strong style={{ color: theme.textMain }}>Eigenerstellung ohne Steuerberater:</strong> Gesetzliche Abgabefrist für betriebliche Steuererklärungen ist der <strong>31.07. des Folgejahres</strong> (§ 149 Abs. 2 AO), Hinterlegung/Offenlegung des Jahresabschlusses im Unternehmensregister bis <strong>31.12. des Folgejahres</strong> (§ 325 Abs. 1a HGB). Erinnerungen erscheinen maximal 3 Monate vor Fristablauf.
+                  </div>
+                )}
+              </div>
+            )}
 
             <div>
               <label style={labelStyle}>Steuernummer (Finanzamt)</label>
@@ -1828,6 +2080,16 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                         <div style={{ marginTop: '4px', fontSize: '11px', color: theme.textMain, fontWeight: 'bold' }}>
                           USt-Turnus: <span style={{ color: theme.tresorAccent }}>{m.ust_intervall || 'Vierteljährlich'} {m.dauerfrist ? '(DFV)' : ''}</span>
                         </div>
+                        {cp.rechtsform !== 'Privat' && (
+                          <div style={{ fontSize: '11px', color: theme.textMain }}>
+                            <span style={{ color: theme.textMuted }}>Steuerberater:</span>{' '}
+                            <strong>
+                              {cp.has_tax_advisor
+                                ? `${cp.tax_advisor_name || 'Ja'}${cp.tax_advisor_prepares_annual ? ' (inkl. Jahresabschluss)' : ' (ohne JA)'}`
+                                : 'Nein (Eigenerstellung)'}
+                            </strong>
+                          </div>
+                        )}
                         {!cp.compliance_disabled && cp.rechtsform !== 'Privat' && (
                           <div style={{ fontSize: '11px', color: rowRichtwert > 10 ? theme.warningBorder : theme.tresorAccent, fontWeight: 'bold' }}>
                             Kündigungsschutz-Richtwert (§ 23 KSchG): {rowRichtwert.toFixed(2)} / 10,00
