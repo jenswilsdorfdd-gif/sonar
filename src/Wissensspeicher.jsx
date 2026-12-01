@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from './supabaseClient';
 import Icon from './Icon';
 import { syncToGithub } from './utils';
@@ -35,14 +35,30 @@ export default function Wissensspeicher({ theme, wissenEintraege, mandanten, geg
   const [rssLaedt, setRssLaedt] = useState(false);
   const [selectedGericht, setSelectedGericht] = useState('');
 
-  // --- RESPONSIVE STATE FÜR MOBILE CARD-ANSICHT ---
+  // --- RESPONSIVE STATE FÜR MOBILE / KOMPAKTE CARD-ANSICHT (INKL. 4:3, SPLIT-VIEW & DEVTOOLS) ---
   const [isMobile, setIsMobile] = useState(false);
+  const rootContainerRef = useRef(null);
 
   useEffect(() => {
-    const handleResize = () => setIsMobile(window.innerWidth <= 768);
-    handleResize();
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
+    const evaluateCompactLayout = () => {
+      const winWidth = typeof window !== 'undefined' ? window.innerWidth : 1200;
+      const boxWidth = rootContainerRef.current ? rootContainerRef.current.getBoundingClientRect().width : winWidth;
+      setIsMobile(winWidth <= 980 || boxWidth <= 760);
+    };
+
+    evaluateCompactLayout();
+    window.addEventListener('resize', evaluateCompactLayout);
+
+    let observer = null;
+    if (typeof ResizeObserver !== 'undefined' && rootContainerRef.current) {
+      observer = new ResizeObserver(() => evaluateCompactLayout());
+      observer.observe(rootContainerRef.current);
+    }
+
+    return () => {
+      window.removeEventListener('resize', evaluateCompactLayout);
+      if (observer) observer.disconnect();
+    };
   }, []);
 
   useEffect(() => {
@@ -349,7 +365,7 @@ export default function Wissensspeicher({ theme, wissenEintraege, mandanten, geg
   const sichtbareListe = aktiveListe.slice(0, visibleLimit);
 
   return (
-    <div>
+    <div ref={rootContainerRef} style={{ width: '100%', minWidth: 0, boxSizing: 'border-box' }}>
       <h2 style={{ margin: '0 0 18px 0', color: theme.textMain, textAlign: 'left', display: 'flex', alignItems: 'center', gap: '10px', fontSize: '20px' }}>
         <Icon name="brain" size={24} style={{ color: theme.wissenAccent }} />
         <span>{isPrimaryOwnerUser ? 'Wissensspeicher, Quellen-Monitor & Dokumente' : 'Wissensspeicher & Dokumente'}</span>
@@ -616,13 +632,18 @@ export default function Wissensspeicher({ theme, wissenEintraege, mandanten, geg
         <div style={{ borderRadius: '8px', border: `1px solid ${theme.border}`, background: theme.cardBg, overflow: 'hidden' }}>
 
           {!isMobile ? (
-            <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', minWidth: '500px', borderCollapse: 'collapse', fontSize: '13px', textAlign: 'left' }}>
+            <div style={{ width: '100%', maxWidth: '100%', overflowX: 'hidden', boxSizing: 'border-box' }}>
+              <table style={{ width: '100%', tableLayout: 'fixed', borderCollapse: 'collapse', fontSize: '13px', textAlign: 'left' }}>
+                <colgroup>
+                  <col style={{ width: 'calc(100% - 290px)' }} />
+                  <col style={{ width: '200px' }} />
+                  <col style={{ width: '90px' }} />
+                </colgroup>
                 <thead>
                   <tr style={{ background: theme.border, color: theme.textMain }}>
-                    <th style={{ padding: '12px 15px' }}>Dokument / Datei</th>
-                    <th style={{ padding: '12px 15px' }}>Zugeordnete Firma</th>
-                    <th style={{ padding: '12px 15px', textAlign: 'center', width: '80px' }}>Aktion</th>
+                    <th style={{ padding: '12px 14px' }}>Dokument / Datei</th>
+                    <th style={{ padding: '12px 12px' }}>Zugeordnete Firma</th>
+                    <th style={{ padding: '12px 10px', textAlign: 'center', whiteSpace: 'nowrap' }}>Aktion</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -631,31 +652,70 @@ export default function Wissensspeicher({ theme, wissenEintraege, mandanten, geg
                       const darfLoeschen = isPrimaryOwnerUser || !isGlobalCourtEntry(w);
                       return (
                         <tr key={w.id} style={{ borderBottom: `1px solid ${theme.border}`, transition: 'background 0.2s' }}>
-                          <td style={{ padding: '12px 15px' }}>
+                          <td style={{ padding: '12px 14px', minWidth: 0, overflow: 'hidden', verticalAlign: 'top' }}>
                             {w.dokument_url ? (
-                              <a href={w.dokument_url} target="_blank" rel="noreferrer" style={{ color: theme.wissenAccent, textDecoration: 'none', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                <Icon name="file" size={14} /> {w.datei_name}
+                              <a
+                                href={w.dokument_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                title={w.datei_name}
+                                style={{
+                                  color: theme.wissenAccent,
+                                  textDecoration: 'none',
+                                  fontWeight: 'bold',
+                                  display: 'flex',
+                                  alignItems: 'flex-start',
+                                  gap: '6px',
+                                  maxWidth: '100%'
+                                }}
+                              >
+                                <span style={{ flexShrink: 0, marginTop: '2px', display: 'inline-flex' }}>
+                                  <Icon name="file" size={14} />
+                                </span>
+                                <span style={{ minWidth: 0, overflowWrap: 'anywhere', wordBreak: 'break-word', lineHeight: '1.35' }}>
+                                  {w.datei_name}
+                                </span>
                               </a>
                             ) : (
                               <button
                                 type="button"
                                 onClick={() => oeffneTextVorschau(w)}
-                                style={{ background: 'transparent', border: 'none', padding: 0, cursor: 'pointer', fontWeight: 'bold', color: theme.wissenAccent, display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px', textAlign: 'left' }}
                                 title="Kompletten Volltext im neuen Tab anzeigen"
+                                style={{
+                                  background: 'transparent',
+                                  border: 'none',
+                                  padding: 0,
+                                  cursor: 'pointer',
+                                  fontWeight: 'bold',
+                                  color: theme.wissenAccent,
+                                  display: 'flex',
+                                  alignItems: 'flex-start',
+                                  gap: '6px',
+                                  fontSize: '13px',
+                                  textAlign: 'left',
+                                  maxWidth: '100%'
+                                }}
                               >
-                                <Icon name="file" size={14} /> {w.datei_name}
+                                <span style={{ flexShrink: 0, marginTop: '2px', display: 'inline-flex' }}>
+                                  <Icon name="file" size={14} />
+                                </span>
+                                <span style={{ minWidth: 0, overflowWrap: 'anywhere', wordBreak: 'break-word', lineHeight: '1.35' }}>
+                                  {w.datei_name}
+                                </span>
                               </button>
                             )}
                             {w.inhalt_text && (
-                              <div style={{ fontSize: '11px', color: theme.textMuted, marginTop: '4px' }}>
+                              <div style={{ fontSize: '11px', color: theme.textMuted, marginTop: '4px', overflowWrap: 'anywhere', wordBreak: 'break-word', lineHeight: '1.4' }}>
                                 {w.inhalt_text.length > 110 ? w.inhalt_text.substring(0, 110) + '...' : w.inhalt_text}
                               </div>
                             )}
                           </td>
-                          <td style={{ padding: '12px 15px', color: theme.textMain }}>{w.firma || 'Allgemein'}</td>
-                          <td style={{ padding: '12px 15px', textAlign: 'center' }}>
+                          <td style={{ padding: '12px 12px', color: theme.textMain, verticalAlign: 'top', overflowWrap: 'break-word', wordBreak: 'break-word' }}>
+                            {w.firma || 'Allgemein'}
+                          </td>
+                          <td style={{ padding: '12px 10px', textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
                             {darfLoeschen ? (
-                              <button onClick={() => loescheWissenEintrag(w)} style={{ background: 'transparent', border: 'none', color: theme.warningBorder, cursor: 'pointer', padding: '4px' }} title="Eintrag löschen">
+                              <button onClick={() => loescheWissenEintrag(w)} style={{ background: 'transparent', border: 'none', color: theme.warningBorder, cursor: 'pointer', padding: '4px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }} title="Eintrag löschen">
                                 <Icon name="trash" size={16} />
                               </button>
                             ) : (
