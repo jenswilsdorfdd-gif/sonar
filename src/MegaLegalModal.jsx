@@ -358,15 +358,17 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
           let docTwinText = "";
 
           if (h.dokument_url) {
+            const hasSubstantiveBrief = Boolean(h.brief_entwurf && String(h.brief_entwurf).trim().length >= 200);
             const urls = h.dokument_url.split(',');
             for (const rawUrl of urls) {
               const cleanUrl = rawUrl.trim();
               if (!cleanUrl) continue;
 
+              const lowerUrl = cleanUrl.toLowerCase();
               let targetMdUrl = null;
-              if (cleanUrl.toLowerCase().endsWith('.md')) {
+              if (lowerUrl.endsWith('.md')) {
                 targetMdUrl = cleanUrl;
-              } else if (cleanUrl.toLowerCase().endsWith('.pdf')) {
+              } else if (lowerUrl.endsWith('.pdf') && !hasSubstantiveBrief) {
                 targetMdUrl = cleanUrl.replace(/\.[^/.]+$/, "") + ".md";
               }
 
