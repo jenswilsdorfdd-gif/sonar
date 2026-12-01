@@ -94,10 +94,32 @@ export default function AktenListe({
             </button>
           )}
 
-          <div style={{ color: theme.accent, display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 'bold' }}>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (typeof setIsAktenListeOpen === 'function') {
+                setIsAktenListeOpen(!isAktenListeOpen);
+              }
+            }}
+            style={{
+              background: isAktenListeOpen ? theme.accent : 'transparent',
+              color: isAktenListeOpen ? btnTextColor : theme.accent,
+              border: `1px solid ${theme.accent}`,
+              borderRadius: '6px',
+              padding: '6px 12px',
+              fontSize: '12px',
+              fontWeight: 'bold',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              transition: 'all 0.2s ease'
+            }}
+          >
             <span>{isAktenListeOpen ? 'Zuklappen' : 'Anzeigen'}</span>
-            <Icon name={isAktenListeOpen ? 'down' : 'right'} size={20} />
-          </div>
+            <Icon name={isAktenListeOpen ? 'down' : 'right'} size={16} />
+          </button>
         </div>
       </div>
 
