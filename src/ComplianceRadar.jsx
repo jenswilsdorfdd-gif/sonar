@@ -47,6 +47,18 @@ export default function ComplianceRadar({
   const [savingPulse, setSavingPulse] = useState(false);
   const [creatingWiedervorlageId, setCreatingWiedervorlageId] = useState(null);
 
+  // Sektionen 1 bis 4 starten standardmäßig eingeklappt; der obere Radar & Boardroom-Kopf bleibt offen
+  const [openSections, setOpenSections] = useState({
+    sec1: false,
+    sec2: false,
+    sec3: false,
+    sec4: false
+  });
+
+  const toggleSection = (key) => {
+    setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
   const isDarkMode = theme?.bg === '#020617';
   const pageAccent = theme?.complianceAccent || '#f59e0b';
   const btnTextColor = isDarkMode ? '#000000' : '#ffffff';
@@ -82,6 +94,21 @@ export default function ComplianceRadar({
     boxSizing: 'border-box',
     textAlign: 'left'
   };
+
+  const getSectionToggleBtnStyle = (isOpen) => ({
+    background: isOpen ? pageAccent : 'transparent',
+    color: isOpen ? btnTextColor : pageAccent,
+    border: `1px solid ${pageAccent}`,
+    borderRadius: '6px',
+    padding: '6px 12px',
+    fontSize: '12px',
+    fontWeight: 'bold',
+    cursor: 'pointer',
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '6px',
+    transition: 'all 0.2s ease'
+  });
 
   const outlineAccentBtnStyle = {
     background: 'transparent',
@@ -819,61 +846,117 @@ export default function ComplianceRadar({
       {/* HAUPTINHALTE NUR WENN COMPLIANCE NICHT DEAKTIVIERT IST */}
       {activeMandant && !activeProfile.compliance_disabled && activeProfile.rechtsform !== 'Privat' && (
         <>
-          {/* --- SEKTION 1: BRANCHENSPEZIFISCHE BETRIEBS- & PRÜFPFLICHTEN --- */}
+          {/* --- SEKTION 1: BRANCHENSPEZIFISCHE BETRIEBS- & PRÜFPFLICHTEN (EINGEKLAPPT AM START) --- */}
           {activeBranchObj && activeBranchObj.specificObligations && activeBranchObj.specificObligations.length > 0 && (
-            <div data-help="compliance_branchen_1" style={panelStyle}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '12px' }}>
-                <div>
-                  <h3 style={{ margin: 0, color: theme.textMain, fontSize: '17px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <Icon name="shield" size={18} style={{ color: pageAccent }} />
-                    1. Branchen- & Betriebssicherheits-Pflichten ({activeBranchObj.label})
-                  </h3>
-                  <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: theme.textMuted }}>
-                    Zuständige Berufsgenossenschaft: {activeBranchObj.bgName} | {activeBranchObj.isSchwarzArbG ? 'Branche unterliegt § 2a SchwarzArbG (Sofortmeldepflicht & Ausweismitführungspflicht)' : 'Reguläre Gewerbeaufsicht'}
-                  </p>
-                </div>
+            <div data-help="compliance_branchen_1" style={{ ...panelStyle, padding: openSections.sec1 ? '20px' : '14px 20px' }}>
+              <div
+                onClick={() => toggleSection('sec1')}
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: '10px',
+                  cursor: 'pointer',
+                  userSelect: 'none'
+                }}
+              >
+                <h3 style={{ margin: 0, color: theme.textMain, fontSize: '16px', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <Icon name="shield" size={18} style={{ color: pageAccent }} />
+                  <span>1. Branchen- &amp; Betriebssicherheits-Pflichten ({activeBranchObj.specificObligations.length})</span>
+                </h3>
 
                 <button
                   type="button"
-                  disabled={creatingWiedervorlageId === `${activeMandant.id}_Branchenpflichten (${activeBranchObj.code})`}
-                  onClick={() =>
-                    handleCreateComplianceWiedervorlage(
-                      `Branchenpflichten (${activeBranchObj.code})`,
-                      '§ 14 BetrSichV, DGUV Vorschrift 3, ArbSchG',
-                      activeBranchObj.specificObligations.join('\n• '),
-                      null
-                    )
-                  }
-                  style={outlineAccentBtnStyle}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleSection('sec1');
+                  }}
+                  style={getSectionToggleBtnStyle(openSections.sec1)}
                 >
-                  + Branchen-Prüfliste als Wiedervorlage-Akte anlegen
+                  <span>{openSections.sec1 ? 'Zuklappen' : 'Anzeigen'}</span>
+                  <Icon name={openSections.sec1 ? 'down' : 'right'} size={16} />
                 </button>
               </div>
 
-              <div style={{ padding: '14px 16px', borderRadius: '8px', background: theme.inputBg, border: `1px solid ${theme.border}` }}>
-                <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '13px', color: theme.textMain, lineHeight: '1.6' }}>
-                  {activeBranchObj.specificObligations.map((ob, idx) => (
-                    <li key={idx} style={{ marginBottom: '6px' }}>
-                      {ob}
-                    </li>
-                  ))}
-                </ul>
-              </div>
+              {openSections.sec1 && (
+                <div style={{ marginTop: '14px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                    <p style={{ margin: 0, fontSize: '12px', color: theme.textMuted }}>
+                      {activeBranchObj.label} • BG: {activeBranchObj.bgName} | {activeBranchObj.isSchwarzArbG ? 'Branche unterliegt § 2a SchwarzArbG' : 'Reguläre Gewerbeaufsicht'}
+                    </p>
+
+                    <button
+                      type="button"
+                      disabled={creatingWiedervorlageId === `${activeMandant.id}_Branchenpflichten (${activeBranchObj.code})`}
+                      onClick={() =>
+                        handleCreateComplianceWiedervorlage(
+                          `Branchenpflichten (${activeBranchObj.code})`,
+                          '§ 14 BetrSichV, DGUV Vorschrift 3, ArbSchG',
+                          activeBranchObj.specificObligations.join('\n• '),
+                          null
+                        )
+                      }
+                      style={outlineAccentBtnStyle}
+                    >
+                      + Branchen-Prüfliste als Wiedervorlage-Akte anlegen
+                    </button>
+                  </div>
+
+                  <div style={{ padding: '14px 16px', borderRadius: '8px', background: theme.inputBg, border: `1px solid ${theme.border}` }}>
+                    <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '13px', color: theme.textMain, lineHeight: '1.6' }}>
+                      {activeBranchObj.specificObligations.map((ob, idx) => (
+                        <li key={idx} style={{ marginBottom: '6px' }}>
+                          {ob}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
-          {/* --- SEKTION 2: MITARBEITER-SCHWELLENWERT-MATRIX --- */}
-          <div data-help="compliance_schwellen_2" style={panelStyle}>
-            <h3 style={{ margin: '0 0 6px 0', color: theme.textMain, fontSize: '17px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <Icon name="alert" size={18} style={{ color: pageAccent }} />
-              2. Gesetzliche Mitarbeiter-Schwellenwerte (Arbeitgeber- & Organpflichten)
-            </h3>
-            <p style={{ margin: '0 0 16px 0', fontSize: '12px', color: theme.textMuted }}>
-              Zeigt alle gesetzlichen Schwellenwerte von 1 bis 50+ Mitarbeitern für „{activeMandant.firmenname}“.
-            </p>
+          {/* --- SEKTION 2: MITARBEITER-SCHWELLENWERT-MATRIX (EINGEKLAPPT AM START) --- */}
+          <div data-help="compliance_schwellen_2" style={{ ...panelStyle, padding: openSections.sec2 ? '20px' : '14px 20px' }}>
+            <div
+              onClick={() => toggleSection('sec2')}
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '10px',
+                cursor: 'pointer',
+                userSelect: 'none'
+              }}
+            >
+              <h3 style={{ margin: 0, color: theme.textMain, fontSize: '16px', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Icon name="alert" size={18} style={{ color: pageAccent }} />
+                <span>2. Gesetzliche Mitarbeiter-Schwellenwerte ({HEADCOUNT_THRESHOLDS.length})</span>
+              </h3>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              {HEADCOUNT_THRESHOLDS.map((th, idx) => {
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleSection('sec2');
+                }}
+                style={getSectionToggleBtnStyle(openSections.sec2)}
+              >
+                <span>{openSections.sec2 ? 'Zuklappen' : 'Anzeigen'}</span>
+                <Icon name={openSections.sec2 ? 'down' : 'right'} size={16} />
+              </button>
+            </div>
+
+            {openSections.sec2 && (
+              <div style={{ marginTop: '14px' }}>
+                <p style={{ margin: '0 0 16px 0', fontSize: '12px', color: theme.textMuted }}>
+                  Zeigt alle gesetzlichen Schwellenwerte von 1 bis 50+ Mitarbeitern für „{activeMandant.firmenname}“.
+                </p>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  {HEADCOUNT_THRESHOLDS.map((th, idx) => {
                 const currentVal = th.metric === 'fte_kschg' ? activeKSchGRichtwert : Number(activeProfile.headcount_total || 0);
                 const isTriggered = currentVal >= th.threshold;
 
@@ -940,21 +1023,51 @@ export default function ComplianceRadar({
                   </div>
                 );
               })}
-            </div>
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* --- SEKTION 3: UNTERJÄHRIGER BEHÖRDEN-, ABGABEN- & FRISTEN-TICKER --- */}
-          <div data-help="compliance_ticker_3" style={panelStyle}>
-            <h3 style={{ margin: '0 0 6px 0', color: theme.textMain, fontSize: '17px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <Icon name="folder" size={18} style={{ color: pageAccent }} />
-              3. Unterjähriger Behörden-, Abgaben- & Fristen-Ticker
-            </h3>
-            <p style={{ margin: '0 0 16px 0', fontSize: '12px', color: theme.textMuted }}>
-              Alle für „{activeMandant.firmenname}“ relevanten Monats- und Jahresfristen mit Countdown und 1-Klick-Wiedervorlage.
-            </p>
+          {/* --- SEKTION 3: UNTERJÄHRIGER BEHÖRDEN-, ABGABEN- & FRISTEN-TICKER (EINGEKLAPPT AM START) --- */}
+          <div data-help="compliance_ticker_3" style={{ ...panelStyle, padding: openSections.sec3 ? '20px' : '14px 20px' }}>
+            <div
+              onClick={() => toggleSection('sec3')}
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '10px',
+                cursor: 'pointer',
+                userSelect: 'none'
+              }}
+            >
+              <h3 style={{ margin: 0, color: theme.textMain, fontSize: '16px', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Icon name="folder" size={18} style={{ color: pageAccent }} />
+                <span>3. Unterjähriger Behörden-, Abgaben- &amp; Fristen-Ticker ({applicableDeadlines.length})</span>
+              </h3>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '12px' }}>
-              {applicableDeadlines.map((dl) => {
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleSection('sec3');
+                }}
+                style={getSectionToggleBtnStyle(openSections.sec3)}
+              >
+                <span>{openSections.sec3 ? 'Zuklappen' : 'Anzeigen'}</span>
+                <Icon name={openSections.sec3 ? 'down' : 'right'} size={16} />
+              </button>
+            </div>
+
+            {openSections.sec3 && (
+              <div style={{ marginTop: '14px' }}>
+                <p style={{ margin: '0 0 16px 0', fontSize: '12px', color: theme.textMuted }}>
+                  Alle für „{activeMandant.firmenname}“ relevanten Monats- und Jahresfristen mit Countdown und 1-Klick-Wiedervorlage.
+                </p>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '12px' }}>
+                  {applicableDeadlines.map((dl) => {
                 const isUrgent = dl.daysLeft <= 30;
                 const lockKey = `${activeMandant.id}_${dl.title}`;
 
@@ -1025,10 +1138,12 @@ export default function ComplianceRadar({
                   </div>
                 );
               })}
-            </div>
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* --- SEKTION 4: 1-KLICK-BOARDROOM & BESCHLUSS-GENERATOR --- */}
+          {/* --- SEKTION 4: 1-KLICK-BOARDROOM & BESCHLUSS-GENERATOR (EINGEKLAPPT AM START) --- */}
           <div data-help="compliance_boardroom_4" style={{ width: '100%' }}>
             <BeschlussGenerator
               theme={theme}
