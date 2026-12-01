@@ -838,7 +838,8 @@ export default function AktenFormular({
                     <div>
                       <label style={{ fontSize: '10px', textTransform: 'uppercase', display: 'block', marginBottom: '2px' }}>E-Mail</label>
                       <input
-                        type="email"
+                        type="text"
+                        spellCheck={false}
                         value={promptNewEmail}
                         onChange={(e) => setPromptNewEmail(e.target.value)}
                         placeholder="z.B. steueramt@..."
@@ -988,7 +989,7 @@ export default function AktenFormular({
                 <div><label style={labelStyle}>Ansprechpartner</label><input type="text" value={gegnerAnsprechpartner} onChange={(e) => setGegnerAnsprechpartner(e.target.value)} style={inputStyle} /></div>
                 <div><label style={labelStyle}>Telefon</label><input type="text" value={gegnerTelefon} onChange={(e) => setGegnerTelefon(e.target.value)} onBlur={(e) => setGegnerTelefon(formatRufnummer(e.target.value))} style={inputStyle} /></div>
                 <div><label style={labelStyle}>Faxnummer</label><input type="text" value={gegnerFax} onChange={(e) => setGegnerFax(e.target.value)} onBlur={(e) => setGegnerFax(formatRufnummer(e.target.value))} style={inputStyle} /></div>
-                <div style={{ gridColumn: '1 / -1' }}><label style={labelStyle}>E-Mail</label><input type="email" value={gegnerEmail} onChange={(e) => setGegnerEmail(e.target.value)} style={inputStyle} /></div>
+                <div style={{ gridColumn: '1 / -1' }}><label style={labelStyle}>E-Mail (mehrere Empfänger mit , oder ; trennbar)</label><input type="text" spellCheck={false} value={gegnerEmail} onChange={(e) => setGegnerEmail(e.target.value)} placeholder="z.B. poststelle@amt.de, sachbearbeiter@amt.de" style={inputStyle} /></div>
               </div>
 
               {/* --- 3. WIR (MANDANT) --- */}
@@ -1009,7 +1010,7 @@ export default function AktenFormular({
                 </div>
                 <div><label style={labelStyle}>Firma / Person*</label><input type="text" value={unsereFirma} onChange={(e) => setUnsereFirma(e.target.value)} required style={inputStyle} /></div>
                 <div><label style={labelStyle}>Ansprechpartner</label><input type="text" value={unserAnsprechpartner} onChange={(e) => setUnserAnsprechpartner(e.target.value)} style={inputStyle} /></div>
-                <div><label style={labelStyle}>E-Mail (Mandant)</label><input type="email" value={unserEmail} onChange={(e) => setUnserEmail(e.target.value)} style={inputStyle} /></div>
+                <div><label style={labelStyle}>E-Mail (Mandant)</label><input type="text" spellCheck={false} value={unserEmail} onChange={(e) => setUnserEmail(e.target.value)} style={inputStyle} /></div>
                 <div><label style={labelStyle}>Telefon (Mandant)</label><input type="text" value={unserTelefon} onChange={(e) => setUnserTelefon(e.target.value)} onBlur={(e) => setUnserTelefon(formatRufnummer(e.target.value))} style={inputStyle} /></div>
               </div>
             </>
@@ -1096,13 +1097,14 @@ export default function AktenFormular({
             style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: '15px', marginBottom: '20px', padding: '15px', background: theme.cardBg, borderRadius: '8px', border: `1px dashed ${theme.border}` }}
           >
             <div>
-              <label style={{ ...labelStyle, color: theme.textMain }}>Versand-E-Mail (Gegner)</label>
+              <label style={{ ...labelStyle, color: theme.textMain }}>Versand-E-Mail (Gegner – mehrere mit , oder ; trennen)</label>
               <input
                 ref={versandEmailInputRef}
-                type="email"
+                type="text"
+                spellCheck={false}
                 value={gegnerEmail}
                 onChange={(e) => setGegnerEmail(e.target.value)}
-                placeholder="z.B. poststelle@..."
+                placeholder="z.B. poststelle@..., sb@... (Komma oder Semikolon)"
                 style={{ ...inputStyle, padding: '8px' }}
               />
             </div>
