@@ -8,7 +8,8 @@ import {
   HEADCOUNT_THRESHOLDS,
   RECURRING_COMPLIANCE_DEADLINES,
   calculateKSchGFTE,
-  findMatchingBranches
+  findMatchingBranches,
+  resolveDynamicComplianceDeadline
 } from './config/sonarComplianceRules';
 
 const DEFAULT_PROFILE = {
@@ -24,6 +25,13 @@ const DEFAULT_PROFILE = {
   headcount_parttime_20: 0,
   headcount_parttime_30: 0,
   headcount_fulltime: 0,
+  has_tax_advisor: true,
+  tax_advisor_name: '',
+  tax_advisor_contact: '',
+  tax_advisor_phone: '',
+  tax_advisor_email: '',
+  tax_advisor_address: '',
+  tax_advisor_prepares_annual: true,
   uses_external_creatives: false,
   ships_physical_goods: false,
   is_hazardous_branch: false,
@@ -160,6 +168,13 @@ export default function ComplianceRadar({
       headcount_parttime_20: Number(raw.headcount_parttime_20 || 0),
       headcount_parttime_30: Number(raw.headcount_parttime_30 || 0),
       headcount_fulltime: Number(raw.headcount_fulltime || 0),
+      has_tax_advisor: raw.has_tax_advisor !== undefined ? Boolean(raw.has_tax_advisor) : true,
+      tax_advisor_name: raw.tax_advisor_name ? String(raw.tax_advisor_name).trim() : '',
+      tax_advisor_contact: raw.tax_advisor_contact ? String(raw.tax_advisor_contact).trim() : '',
+      tax_advisor_phone: raw.tax_advisor_phone ? String(raw.tax_advisor_phone).trim() : '',
+      tax_advisor_email: raw.tax_advisor_email ? String(raw.tax_advisor_email).trim() : '',
+      tax_advisor_address: raw.tax_advisor_address ? String(raw.tax_advisor_address).trim() : '',
+      tax_advisor_prepares_annual: raw.tax_advisor_prepares_annual !== undefined ? Boolean(raw.tax_advisor_prepares_annual) : true,
       uses_external_creatives: Boolean(raw.uses_external_creatives),
       ships_physical_goods: Boolean(raw.ships_physical_goods),
       is_hazardous_branch: Boolean(raw.is_hazardous_branch),
@@ -227,6 +242,9 @@ export default function ComplianceRadar({
         headcount_parttime_20: Number(pulseForm.headcount_parttime_20 || 0),
         headcount_parttime_30: Number(pulseForm.headcount_parttime_30 || 0),
         headcount_fulltime: Number(pulseForm.headcount_fulltime || 0),
+        has_tax_advisor: Boolean(pulseForm.has_tax_advisor),
+        tax_advisor_name: pulseForm.has_tax_advisor ? String(pulseForm.tax_advisor_name || '').trim() : '',
+        tax_advisor_prepares_annual: Boolean(pulseForm.has_tax_advisor && pulseForm.tax_advisor_prepares_annual),
         last_pulse_check_at: new Date().toISOString()
       };
 
@@ -247,46 +265,7 @@ export default function ComplianceRadar({
     }
   };
 
-  const computeNextDeadlineInfo = (deadlineRule) => {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const currentYear = today.getFullYear();
-    const currentMonth = today.getMonth();
-
-    let nextDate = null;
-
-    if (deadlineRule.cycle === 'MONTHLY') {
-      if (deadlineRule.id === 'ticker_ustva_lst') {
-        nextDate = new Date(currentYear, currentMonth, 10);
-        if (nextDate < today) {
-          nextDate = new Date(currentYear, currentMonth + 1, 10);
-        }
-      } else {
-        nextDate = new Date(currentYear, currentMonth, 24);
-        if (nextDate < today) {
-          nextDate = new Date(currentYear, currentMonth + 1, 24);
-        }
-      }
-    } else if (deadlineRule.cycle === 'YEARLY') {
-      const targetMonthIdx = Number(deadlineRule.month || 1) - 1;
-      const targetDay = Number(deadlineRule.day || 1);
-      nextDate = new Date(currentYear, targetMonthIdx, targetDay);
-      if (nextDate < today) {
-        nextDate = new Date(currentYear + 1, targetMonthIdx, targetDay);
-      }
-    }
-
-    if (!nextDate) return { isoDate: '', daysLeft: 999 };
-    const diffDays = Math.ceil((nextDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-    const yyyy = nextDate.getFullYear();
-    const mm = String(nextDate.getMonth() + 1).padStart(2, '0');
-    const dd = String(nextDate.getDate()).padStart(2, '0');
-    return {
-      isoDate: `${yyyy}-${mm}-${dd}`,
-      formattedDate: `${dd}.${mm}.${yyyy}`,
-      daysLeft: diffDays
-    };
-  };
+  const [showFutureDeadlinesOver90d, setShowFutureDeadlinesOver90d] = useState(false);
 
   const handleCreateComplianceWiedervorlage = async (itemTitle, legalBasis, warningText, targetDateIso) => {
     if (!activeMandant || !session?.user?.id) {
@@ -306,7 +285,7 @@ export default function ComplianceRadar({
         (a) =>
           a.status !== 'Erledigt' &&
           a.thema === akteThema &&
-          (a.unsere_firma === activeMandant.firmenname || a.mandant_name === activeMandant.firmenname)
+          a.unsere_firma === activeMandant.firmenname
       );
 
       if (existingOpenAkte) {
@@ -367,16 +346,34 @@ export default function ComplianceRadar({
     }
   };
 
-  const applicableDeadlines = RECURRING_COMPLIANCE_DEADLINES.filter((d) => {
+  const allResolvedDeadlines = RECURRING_COMPLIANCE_DEADLINES.filter((d) => {
     if (d.appliesTo && !d.appliesTo.includes(activeProfile.rechtsform)) return false;
     if (Number(activeProfile.headcount_total || 0) < Number(d.minHeadcount || 0)) return false;
+    if (d.id === 'ticker_ksk_meldung' && !activeProfile.uses_external_creatives) return false;
+    if (d.id === 'ticker_lucid_verpackg' && !activeProfile.ships_physical_goods) return false;
     return true;
   })
-    .map((d) => ({
-      ...d,
-      ...computeNextDeadlineInfo(d)
-    }))
+    .map((d) => resolveDynamicComplianceDeadline(d, activeProfile, new Date()))
+    .filter((dl) => {
+      // Ausblenden, falls bereits als offene Wiedervorlage-Akte oder für diesen Stichtag übernommen
+      if (!activeMandant) return true;
+      const akteThema = `Compliance-Pflicht: ${dl.title}`;
+      const alreadyHandled = (akten || []).some(
+        (a) =>
+          a.unsere_firma === activeMandant.firmenname &&
+          a.thema === akteThema &&
+          (a.status !== 'Erledigt' ||
+            (a.akten_historie || []).some((h) => h.wiedervorlage === dl.isoDate || h.frist_extern === dl.isoDate))
+      );
+      return !alreadyHandled;
+    })
     .sort((a, b) => a.daysLeft - b.daysLeft);
+
+  // Standardmäßig nur Termine anzeigen, die in maximal 3 Monaten (90 Tagen) anstehen (wie gewünscht!)
+  const applicableDeadlines = showFutureDeadlinesOver90d
+    ? allResolvedDeadlines
+    : allResolvedDeadlines.filter((dl) => dl.daysLeft <= Number(dl.maxLeadDays || 90));
+  const hiddenLaterCount = Math.max(0, allResolvedDeadlines.length - applicableDeadlines.length);
 
   const pulseRichtwert = calculateKSchGFTE(
     pulseForm.headcount_parttime_20,
@@ -643,6 +640,49 @@ export default function ComplianceRadar({
                         {pulseRichtwert.toFixed(2)} von max. 10,00 ({pulseRichtwert > 10 ? 'Kündigungsschutzgesetz aktiv' : 'Kleinbetrieb bis 10,00'})
                       </div>
                     </div>
+
+                    <div style={{ gridColumn: '1 / -1', padding: '12px', borderRadius: '8px', background: theme.inputBg, border: `1px solid ${theme.border}`, display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                        <strong style={{ fontSize: '12.5px', color: theme.textMain }}>
+                          Steuerberater-Mitwirkung (ELSTER-Abfrage für § 149 AO / § 325 HGB)
+                        </strong>
+                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', fontWeight: 'bold', color: pageAccent, cursor: 'pointer' }}>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(pulseForm.has_tax_advisor)}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setPulseForm((p) => ({
+                                ...p,
+                                has_tax_advisor: checked,
+                                tax_advisor_prepares_annual: checked ? true : false
+                              }));
+                            }}
+                          />
+                          <span>Steuerberater vorhanden</span>
+                        </label>
+                      </div>
+
+                      {pulseForm.has_tax_advisor && (
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: '10px', alignItems: 'center' }}>
+                          <input
+                            type="text"
+                            value={pulseForm.tax_advisor_name || ''}
+                            onChange={(e) => setPulseForm((p) => ({ ...p, tax_advisor_name: e.target.value }))}
+                            placeholder="Name der Steuerkanzlei (optional)"
+                            style={inputStyle}
+                          />
+                          <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', fontWeight: 'bold', color: theme.textMain, cursor: 'pointer' }}>
+                            <input
+                              type="checkbox"
+                              checked={Boolean(pulseForm.tax_advisor_prepares_annual)}
+                              onChange={(e) => setPulseForm((p) => ({ ...p, tax_advisor_prepares_annual: e.target.checked }))}
+                            />
+                            <span>Erstellt auch die Jahresabschlüsse (Frist übernächstes Jahr)</span>
+                          </label>
+                        </div>
+                      )}
+                    </div>
                   </>
                 )}
               </div>
@@ -825,6 +865,17 @@ export default function ComplianceRadar({
                   }}
                 >
                   {activeKSchGRichtwert.toFixed(2)} / 10,00 ({activeKSchGRichtwert > 10 ? 'KSchG aktiv' : 'Kleinbetrieb'})
+                </div>
+              </div>
+
+              <div style={{ padding: '12px 14px', borderRadius: '8px', background: theme.inputBg, border: `1px solid ${theme.border}` }}>
+                <div style={{ fontSize: '11px', color: theme.textMuted, textTransform: 'uppercase', fontWeight: 'bold' }}>
+                  Steuerberater &amp; Jahresabschluss
+                </div>
+                <div style={{ fontSize: '13.5px', fontWeight: 'bold', color: activeProfile.has_tax_advisor && activeProfile.tax_advisor_prepares_annual ? '#10b981' : pageAccent, marginTop: '4px' }}>
+                  {activeProfile.has_tax_advisor
+                    ? `${activeProfile.tax_advisor_name || 'Steuerberater aktiv'}${activeProfile.tax_advisor_prepares_annual ? ' • Frist übernächstes Jahr' : ' • Ohne JA'}`
+                    : 'Ohne StB (Eigenfrist)'}
                 </div>
               </div>
 
@@ -1062,9 +1113,22 @@ export default function ComplianceRadar({
 
             {openSections.sec3 && (
               <div style={{ marginTop: '14px' }}>
-                <p style={{ margin: '0 0 16px 0', fontSize: '12px', color: theme.textMuted }}>
-                  Alle für „{activeMandant.firmenname}“ relevanten Monats- und Jahresfristen mit Countdown und 1-Klick-Wiedervorlage.
-                </p>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '16px' }}>
+                  <p style={{ margin: 0, fontSize: '12px', color: theme.textMuted }}>
+                    Zeigt aktuell anstehende Fristen im 3-Monats-Vorlauf (max. 90 Tage vor Abgabe) für „{activeMandant.firmenname}“.
+                  </p>
+                  {(hiddenLaterCount > 0 || showFutureDeadlinesOver90d) && (
+                    <button
+                      type="button"
+                      onClick={() => setShowFutureDeadlinesOver90d(!showFutureDeadlinesOver90d)}
+                      style={outlineAccentBtnStyle}
+                    >
+                      {showFutureDeadlinesOver90d
+                        ? 'Nur 3-Monats-Vorlauf (<= 90 Tage) anzeigen'
+                        : `Auch spätere Jahresfristen anzeigen (+${hiddenLaterCount})`}
+                    </button>
+                  )}
+                </div>
 
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '12px' }}>
                   {applicableDeadlines.map((dl) => {
@@ -1144,15 +1208,49 @@ export default function ComplianceRadar({
           </div>
 
           {/* --- SEKTION 4: 1-KLICK-BOARDROOM & BESCHLUSS-GENERATOR (EINGEKLAPPT AM START) --- */}
-          <div data-help="compliance_boardroom_4" style={{ width: '100%' }}>
-            <BeschlussGenerator
-              theme={theme}
-              mandanten={mandanten}
-              selectedMandantId={activeMandant.id}
-              setSelectedMandantId={setSelectedMandantId}
-              ladeDaten={ladeDaten}
-              showToast={showToast}
-            />
+          <div data-help="compliance_boardroom_4" style={{ ...panelStyle, padding: openSections.sec4 ? '20px' : '14px 20px', width: '100%' }}>
+            <div
+              onClick={() => toggleSection('sec4')}
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '10px',
+                cursor: 'pointer',
+                userSelect: 'none'
+              }}
+            >
+              <h3 style={{ margin: 0, color: theme.textMain, fontSize: '16px', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Icon name="cabinet" size={18} style={{ color: pageAccent }} />
+                <span>4. 1-Klick-Boardroom, Einladungs- &amp; Beschluss-Generator</span>
+              </h3>
+
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleSection('sec4');
+                }}
+                style={getSectionToggleBtnStyle(openSections.sec4)}
+              >
+                <span>{openSections.sec4 ? 'Zuklappen' : 'Anzeigen'}</span>
+                <Icon name={openSections.sec4 ? 'down' : 'right'} size={16} />
+              </button>
+            </div>
+
+            {openSections.sec4 && (
+              <div style={{ marginTop: '14px' }}>
+                <BeschlussGenerator
+                  theme={theme}
+                  mandanten={mandanten}
+                  selectedMandantId={activeMandant.id}
+                  setSelectedMandantId={setSelectedMandantId}
+                  ladeDaten={ladeDaten}
+                  showToast={showToast}
+                />
+              </div>
+            )}
           </div>
         </>
       )}
