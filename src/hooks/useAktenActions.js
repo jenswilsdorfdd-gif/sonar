@@ -111,6 +111,20 @@ export function useAktenActions({
 }) {
   const effectiveFullAccess = Boolean(hasFullAccess || isOwnerAccount);
 
+  // Hilfsfunktion: Schreibt Einträge garantiert mit user_id in die wissensdatenbank und loggt etwaige RLS-/DB-Fehler sichtbar
+  const insertWissensdatenbankSafe = async (entryObj) => {
+    const uid = session?.user?.id || null;
+    const payloadRow = {
+      ...(uid ? { user_id: uid } : {}),
+      ...entryObj
+    };
+    const { error } = await supabase.from('wissensdatenbank').insert([payloadRow]);
+    if (error) {
+      console.error('Fehler beim Speichern in wissensdatenbank:', error.message, payloadRow.datei_name);
+    }
+    return !error;
+  };
+
   // Passwortprüfung über die aktive Supabase-Session für Vollzugangs-Accounts (jeder prüft sein eigenes Passwort für seine eigenen Akten)
   const checkAdminAuth = async (
     promptText = 'Sicherheit: Bitte Ihr Login-Passwort eingeben, um die Akten-Sperre aufzuheben.'
@@ -760,14 +774,12 @@ export function useAktenActions({
         const { data: linkData } = supabase.storage.from('dokumente').getPublicUrl(dateiName);
         mdPubUrl = linkData?.publicUrl || null;
       }
-      await supabase.from('wissensdatenbank').insert([
-        {
-          datei_name: file.name,
-          firma: akteFirma || 'Allgemein',
-          inhalt_text: `${baseInfo}\n\n${mdInhalt.substring(0, 3000)}...`,
-          dokument_url: mdPubUrl
-        }
-      ]);
+      await insertWissensdatenbankSafe({
+        datei_name: file.name,
+        firma: akteFirma || 'Allgemein',
+        inhalt_text: `${baseInfo}\n\n${mdInhalt}`.substring(0, 8000),
+        dokument_url: mdPubUrl
+      });
       if (isOwnerAccount) {
         await syncToGithub(file.name, mdInhalt, null, null, showToast);
       }
@@ -796,14 +808,12 @@ export function useAktenActions({
             ? `Nachträglich an Akte angehängt. Gegner: ${akteGegner || 'Unbekannt'}\n\n${extrahierterText.substring(0, 3000)}`
             : `Nachträglich an Akte angehängt. Gegner: ${akteGegner || 'Unbekannt'}`;
 
-        await supabase.from('wissensdatenbank').insert([
-          {
-            datei_name: file.name,
-            firma: akteFirma || 'Allgemein',
-            inhalt_text: infoTxt,
-            dokument_url: newUrl
-          }
-        ]);
+        await insertWissensdatenbankSafe({
+          datei_name: file.name,
+          firma: akteFirma || 'Allgemein',
+          inhalt_text: infoTxt,
+          dokument_url: newUrl
+        });
 
         if (isPdf && extrahierterText && extrahierterText.trim().length > 50) {
           const twinName = dateiName.replace(/\.[^/.]+$/, '') + '.md';
@@ -817,14 +827,12 @@ export function useAktenActions({
             const { data: twinLink } = supabase.storage.from('dokumente').getPublicUrl(twinName);
             if (twinLink?.publicUrl) twinPubUrl = twinLink.publicUrl;
           }
-          await supabase.from('wissensdatenbank').insert([
-            {
-              datei_name: mdDisplayName,
-              firma: akteFirma || 'Allgemein',
-              inhalt_text: infoTxt,
-              dokument_url: twinPubUrl
-            }
-          ]);
+          await insertWissensdatenbankSafe({
+            datei_name: mdDisplayName,
+            firma: akteFirma || 'Allgemein',
+            inhalt_text: infoTxt,
+            dokument_url: twinPubUrl
+          });
           if (isOwnerAccount) {
             await syncToGithub(mdDisplayName, extrahierterText, newUrl, 'nachtrag_upload', showToast);
           }
@@ -856,15 +864,31 @@ export function useAktenActions({
     const zugewieseneFirma =
       unsereFirma || (tresorPrompt && tresorPrompt.typ === 'neu' ? tresorPrompt.obj.unsere_firma : 'Allgemein');
 
+    const activeVersandPdfUrl =
+      autoSaveOverrides && autoSaveOverrides.overridePdfUrl !== undefined
+        ? autoSaveOverrides.overridePdfUrl
+        : versandPdfUrl;
+    const activeTyp =
+      autoSaveOverrides && autoSaveOverrides.overrideTyp !== undefined ? autoSaveOverrides.overrideTyp : typ;
+    const activeAktionEarly =
+      autoSaveOverrides && autoSaveOverrides.overrideAktion !== undefined ? autoSaveOverrides.overrideAktion : aktion;
+    const activeKanalEarly =
+      autoSaveOverrides && autoSaveOverrides.overrideKanal !== undefined ? autoSaveOverrides.overrideKanal : kanal;
+
+    // 1. Mitgelieferte Dateien & E-Mail-/Fax-Anhänge im Storage + Wissensspeicher + GitHub sichern
     if (zuSpeicherndeDateien && zuSpeicherndeDateien.length > 0) {
       for (const f of zuSpeicherndeDateien) {
         const isMd = f.name.toLowerCase().endsWith('.md');
         const isPdf = f.name.toLowerCase().endsWith('.pdf');
+        const herkunftLabel =
+          activeTyp === 'Ausgang'
+            ? `Anhang zu ${activeKanalEarly || 'Ausgangsschreiben'}`
+            : 'Upload via Akten-Cockpit';
 
         if (isMd) {
           const fileInhalt = await f.text();
-          const baseInfo = `Upload via Akten-Cockpit. Gegner: ${gegnerName || 'Unbekannt'} | Gegenstand: ${thema || 'Ohne Gegenstand'}`;
-          const finalDbText = `${baseInfo}\n\n${fileInhalt.substring(0, 3000)}...`;
+          const baseInfo = `${herkunftLabel}. Akte: ${unserZeichen || 'Neu'} | Gegner: ${gegnerName || 'Unbekannt'} | Gegenstand: ${thema || 'Ohne Gegenstand'}`;
+          const finalDbText = `${baseInfo}\n\n${fileInhalt}`.substring(0, 8000);
           const sichererDateiname = f.name.replace(/[^a-zA-Z0-9.-]/g, '_');
           const dateiName = `${Date.now()}_${sichererDateiname}`;
           const mdBlob = new Blob([fileInhalt], { type: 'text/markdown;charset=utf-8' });
@@ -876,18 +900,17 @@ export function useAktenActions({
           if (!upErr) {
             const { data: linkData } = supabase.storage.from('dokumente').getPublicUrl(dateiName);
             mdPubUrl = linkData?.publicUrl || null;
+            if (mdPubUrl) alleUrls.push(mdPubUrl);
           }
 
-          await supabase.from('wissensdatenbank').insert([
-            {
-              datei_name: f.name,
-              firma: zugewieseneFirma,
-              inhalt_text: finalDbText,
-              dokument_url: mdPubUrl
-            }
-          ]);
+          await insertWissensdatenbankSafe({
+            datei_name: f.name,
+            firma: zugewieseneFirma,
+            inhalt_text: finalDbText,
+            dokument_url: mdPubUrl
+          });
           if (isOwnerAccount) {
-            await syncToGithub(f.name, fileInhalt, null, null, showToast);
+            await syncToGithub(f.name, fileInhalt, mdPubUrl, 'akten_md_upload', showToast);
           }
         } else {
           const sichererDateiname = f.name.replace(/[^a-zA-Z0-9.-]/g, '_');
@@ -903,7 +926,7 @@ export function useAktenActions({
               (d) => d.name.toLowerCase() === f.name.toLowerCase().replace('.pdf', '.md')
             );
             let extrahierterText = '';
-            let finalDbText = `Upload via Akten-Cockpit. Gegner: ${gegnerName || 'Unbekannt'} | Gegenstand: ${thema || 'Ohne Gegenstand'}`;
+            let finalDbText = `${herkunftLabel}. Akte: ${unserZeichen || 'Neu'} | Gegner: ${gegnerName || 'Unbekannt'} | Gegenstand: ${thema || 'Ohne Gegenstand'}`;
 
             if (isPdf && !hatMdGegenstueck) {
               showToast(`Lese digitalen Text aus PDF (${f.name}) aus...`, 'success');
@@ -914,21 +937,28 @@ export function useAktenActions({
               }
             }
 
+            // Bei Eingängen ohne PDF-Textlayer darf OCR-rawText/briefEntwurf als Fallback dienen;
+            // bei Ausgangs-Anhängen mischen wir nicht das Anschreiben in den Anhang!
             const textFuerWissen =
-              extrahierterText && extrahierterText.trim().length > 50 ? extrahierterText : rawText || briefEntwurf || '';
+              extrahierterText && extrahierterText.trim().length > 50
+                ? extrahierterText
+                : activeTyp !== 'Ausgang'
+                ? rawText || briefEntwurf || ''
+                : '';
 
             if (textFuerWissen) {
-              finalDbText = `Auto-Extraktion (PDF). Gegner: ${gegnerName || 'Unbekannt'} | Gegenstand: ${thema || 'Ohne Gegenstand'}\n\n${textFuerWissen.substring(0, 3000)}...`;
+              finalDbText = `${herkunftLabel} (Text-Extraktion). Akte: ${unserZeichen || 'Neu'} | Gegner: ${gegnerName || 'Unbekannt'} | Gegenstand: ${thema || 'Ohne Gegenstand'}\n\n${textFuerWissen}`.substring(
+                0,
+                8000
+              );
             }
 
-            await supabase.from('wissensdatenbank').insert([
-              {
-                datei_name: f.name,
-                firma: zugewieseneFirma,
-                inhalt_text: finalDbText,
-                dokument_url: pdfPubUrl
-              }
-            ]);
+            await insertWissensdatenbankSafe({
+              datei_name: f.name,
+              firma: zugewieseneFirma,
+              inhalt_text: finalDbText,
+              dokument_url: pdfPubUrl
+            });
 
             if (isPdf && !hatMdGegenstueck && textFuerWissen.trim().length > 0) {
               const storageMdName = dateiName.replace(/\.[^/.]+$/, '') + '.md';
@@ -945,16 +975,14 @@ export function useAktenActions({
                 if (twinLinkData?.publicUrl) mdPubUrl = twinLinkData.publicUrl;
               }
 
-              await supabase.from('wissensdatenbank').insert([
-                {
-                  datei_name: mdFileName,
-                  firma: zugewieseneFirma,
-                  inhalt_text: finalDbText,
-                  dokument_url: mdPubUrl
-                }
-              ]);
+              await insertWissensdatenbankSafe({
+                datei_name: mdFileName,
+                firma: zugewieseneFirma,
+                inhalt_text: finalDbText,
+                dokument_url: mdPubUrl
+              });
               if (isOwnerAccount) {
-                await syncToGithub(mdFileName, mdInhalt, pdfPubUrl, null, showToast);
+                await syncToGithub(mdFileName, mdInhalt, pdfPubUrl, 'anhang_pdf_twin', showToast);
               }
             }
           }
@@ -962,15 +990,10 @@ export function useAktenActions({
       }
     }
 
-    const activeVersandPdfUrl =
-      autoSaveOverrides && autoSaveOverrides.overridePdfUrl !== undefined
-        ? autoSaveOverrides.overridePdfUrl
-        : versandPdfUrl;
-    const activeTyp =
-      autoSaveOverrides && autoSaveOverrides.overrideTyp !== undefined ? autoSaveOverrides.overrideTyp : typ;
-
+    // 2. Versendetes Hauptschreiben (E-Mail / E-Fax) bzw. Entwurf garantiert als PDF + Einzel-MD sichern
     if (activeVersandPdfUrl) {
-      alleUrls.push(activeVersandPdfUrl);
+      // Hauptschreiben-PDF an erste Position der Akten-Historie setzen (vor eventuellen Anhängen)
+      alleUrls.unshift(activeVersandPdfUrl);
       const urlParts = decodeURIComponent(activeVersandPdfUrl).split('/');
       const rawStoragePdfName = urlParts[urlParts.length - 1].split('?')[0];
       const fallbackPrefix = activeTyp === 'Ausgang' ? 'Ausgang' : activeTyp === 'Eingang' ? 'Eingang' : 'Dokument';
@@ -984,62 +1007,77 @@ export function useAktenActions({
           : `${fallbackBase}.pdf`;
       const finalMdDbName = finalPdfDbName.replace(/\.[^/.]+$/, '') + '.md';
 
-      const volltextQuelle = rawText && rawText.trim().length > 0 ? rawText : briefEntwurf || '';
-      const briefTxt = `${activeTyp}-Dokument. Gegner: ${gegnerName || 'Unbekannt'} | Gegenstand: ${thema || 'Ohne Gegenstand'}\n\n${volltextQuelle}`.substring(
-        0,
-        3000
-      );
+      const volltextQuelle =
+        activeTyp === 'Ausgang'
+          ? briefEntwurf || rawText || ''
+          : rawText && rawText.trim().length > 0
+          ? rawText
+          : briefEntwurf || '';
 
-      await supabase.from('wissensdatenbank').insert([
-        {
-          datei_name: finalPdfDbName,
-          firma: zugewieseneFirma,
-          inhalt_text: briefTxt,
-          dokument_url: activeVersandPdfUrl
-        }
-      ]);
+      const metaHeader =
+        `${activeTyp}-Dokument (${activeKanalEarly || 'Direktversand'})\n` +
+        `Datum: ${datum || new Date().toISOString().split('T')[0]}\n` +
+        `Unser Zeichen: ${unserZeichen || 'Neu'} | Aktenzeichen Gegner: ${aktenzeichen || '-'}\n` +
+        `Mandant / Firma: ${zugewieseneFirma}\n` +
+        `Empfänger / Gegner: ${gegnerName || 'Unbekannt'}` +
+        `${activeAktionEarly ? `\nVorgang: ${activeAktionEarly}` : ''}` +
+        `\nGegenstand: ${thema || 'Ohne Gegenstand'}`;
 
-      const mdInhalt = `${activeTyp}-Dokument\nGegenstand: ${thema || 'Ohne Gegenstand'}\nGegner: ${gegnerName || 'Unbekannt'}\nLink: ${activeVersandPdfUrl}\n\nDokumententext:\n${volltextQuelle}`;
+      const briefTxt = `${metaHeader}\n\n${volltextQuelle}`.substring(0, 8000);
+
+      await insertWissensdatenbankSafe({
+        datei_name: finalPdfDbName,
+        firma: zugewieseneFirma,
+        inhalt_text: briefTxt,
+        dokument_url: activeVersandPdfUrl
+      });
+
+      const mdInhalt = `${metaHeader}\nOriginal-PDF: ${activeVersandPdfUrl}\n\n--- SCHRIFTSTÜCK VOLLTEXT ---\n${volltextQuelle}`;
       if (isOwnerAccount) {
-        await syncToGithub(finalMdDbName, mdInhalt, activeVersandPdfUrl, null, showToast);
+        await syncToGithub(finalMdDbName, mdInhalt, activeVersandPdfUrl, 'versand_twin_md', showToast);
       }
 
       let twinMdPublicUrl = activeVersandPdfUrl.replace(/\.pdf(\?.*)?$/i, '.md');
       try {
-        if (rawStoragePdfName) {
-          const twinFileName = rawStoragePdfName.replace(/\.[^/.]+$/, '') + '.md';
-          const twinBlob = new Blob([mdInhalt], { type: 'text/markdown;charset=utf-8' });
-          const { error: twinErr } = await supabase.storage
-            .from('dokumente')
-            .upload(twinFileName, twinBlob, { contentType: 'text/markdown;charset=utf-8', upsert: true });
-          if (!twinErr) {
-            const { data: mdLinkData } = supabase.storage.from('dokumente').getPublicUrl(twinFileName);
-            if (mdLinkData?.publicUrl) twinMdPublicUrl = mdLinkData.publicUrl;
-          }
+        const twinFileName = rawStoragePdfName
+          ? rawStoragePdfName.replace(/\.[^/.]+$/, '') + '.md'
+          : finalMdDbName;
+        const twinBlob = new Blob([mdInhalt], { type: 'text/markdown;charset=utf-8' });
+        const { error: twinErr } = await supabase.storage
+          .from('dokumente')
+          .upload(twinFileName, twinBlob, { contentType: 'text/markdown;charset=utf-8', upsert: true });
+        if (!twinErr) {
+          const { data: mdLinkData } = supabase.storage.from('dokumente').getPublicUrl(twinFileName);
+          if (mdLinkData?.publicUrl) twinMdPublicUrl = mdLinkData.publicUrl;
         }
       } catch (e) {
         console.error('Twin Upload für PDF fehlgeschlagen', e);
       }
 
-      await supabase.from('wissensdatenbank').insert([
-        {
-          datei_name: finalMdDbName,
-          firma: zugewieseneFirma,
-          inhalt_text: briefTxt,
-          dokument_url: twinMdPublicUrl
-        }
-      ]);
+      await insertWissensdatenbankSafe({
+        datei_name: finalMdDbName,
+        firma: zugewieseneFirma,
+        inhalt_text: briefTxt,
+        dokument_url: twinMdPublicUrl
+      });
     } else if (briefEntwurf && briefEntwurf.trim() !== '') {
       const prefix = activeTyp === 'Eingang' ? 'Eingang' : activeTyp === 'Ausgang' ? 'Ausgang' : 'Entwurf';
       const fileName = `${prefix}_${Date.now()}_${(thema || 'Schreiben').replace(/[^a-zA-Z0-9]/g, '_').substring(0, 30)}.md`;
 
-      let fileContent = `${prefix}-Dokument\nGegenstand: ${thema || 'Ohne Gegenstand'}\nGegner: ${gegnerName || 'Unbekannt'}\n\nZusammenfassung / Text:\n${briefEntwurf}`;
+      let fileContent =
+        `${prefix}-Dokument${activeKanalEarly ? ` (${activeKanalEarly})` : ''}\n` +
+        `Datum: ${datum || new Date().toISOString().split('T')[0]}\n` +
+        `Unser Zeichen: ${unserZeichen || 'Neu'} | Aktenzeichen Gegner: ${aktenzeichen || '-'}\n` +
+        `Mandant / Firma: ${zugewieseneFirma}\n` +
+        `Gegner: ${gegnerName || 'Unbekannt'}\n` +
+        `Gegenstand: ${thema || 'Ohne Gegenstand'}\n\n` +
+        `Zusammenfassung / Text:\n${briefEntwurf}`;
       if (rawText) {
         fileContent += `\n\n--- ORIGINAL VOLLTEXT (OCR) ---\n${rawText}`;
       }
 
       if (isOwnerAccount) {
-        await syncToGithub(fileName, fileContent, null, null, showToast);
+        await syncToGithub(fileName, fileContent, null, 'entwurf_md', showToast);
       }
 
       const entBlob = new Blob([fileContent], { type: 'text/markdown;charset=utf-8' });
@@ -1052,15 +1090,19 @@ export function useAktenActions({
         entPubUrl = linkData?.publicUrl || null;
       }
 
-      if (zuSpeicherndeDateien.length === 0) {
-        await supabase.from('wissensdatenbank').insert([
-          {
-            datei_name: fileName,
-            firma: zugewieseneFirma,
-            inhalt_text: fileContent.substring(0, 3000),
-            dokument_url: entPubUrl
-          }
-        ]);
+      // Falls keine andere Datei-URL vorliegt, MD-Link direkt am Historieneintrag verknüpfen
+      if (alleUrls.length === 0 && entPubUrl) {
+        alleUrls.push(entPubUrl);
+      }
+
+      // Auch dann in wissensdatenbank sichern, wenn zusätzlich Anhänge hochgeladen wurden (vorheriger Bug behoben!)
+      if (activeTyp === 'Ausgang' || zuSpeicherndeDateien.length === 0) {
+        await insertWissensdatenbankSafe({
+          datei_name: fileName,
+          firma: zugewieseneFirma,
+          inhalt_text: fileContent.substring(0, 8000),
+          dokument_url: entPubUrl
+        });
       }
     }
 
@@ -1337,6 +1379,7 @@ export function useAktenActions({
         ? 'Jens Wilsdorf'
         : matchedMandant?.firmenname || safeUnserAnsprechpartner || 'Mandant';
       const userLoginEmail = session?.user?.email ? String(session.user.email).trim() : '';
+      const resolvedMandantEmail = String(matchedMandant?.email || unserEmail || '').trim() || null;
 
       const response = await fetch('https://loyzfkxkuyypgteskxkm.supabase.co/functions/v1/sonar-send-email', {
         method: 'POST',
@@ -1348,9 +1391,11 @@ export function useAktenActions({
           to: targetAddress,
           subject: betreff,
           text: cleanTextForPdf,
+          versandArt: versandArt,                   // 'email' oder 'fax'
           isOwnerAccount: isOwnerAccount,           // true NUR für Jens (blaue Signatur & W&S/SBS-Footer)
           isFullAccessAccount: effectiveFullAccess, // true für Jens & Nico (echter Versand ohne Demo-Musterstempel)
           userLoginEmail: userLoginEmail,
+          mandantCopyEmail: resolvedMandantEmail,   // Kopie/BCC-Empfänger der jeweiligen Mandanten-Firma (z.B. WuS / SBS)
           signatureUrl: SIGNATUR_URL,
           unsereFirma: unsereFirma || matchedMandant?.firmenname || defaultFirmaName,
           mandantProfil: mandantProfil,
