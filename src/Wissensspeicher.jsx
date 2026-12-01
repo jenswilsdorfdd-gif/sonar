@@ -19,6 +19,16 @@ export default function Wissensspeicher({ theme, wissenEintraege, mandanten, geg
   const [wissenAnzeigeModus, setWissenAnzeigeModus] = useState('md');
   const [visibleLimit, setVisibleLimit] = useState(50);
 
+  // Kompakte Startansicht: Upload-Maske & Indizierte Dokumente standardmäßig eingeklappt
+  const [isUploadOpen, setIsUploadOpen] = useState(false);
+  const [isDocsListOpen, setIsDocsListOpen] = useState(false);
+
+  useEffect(() => {
+    if (suchbegriff && suchbegriff.trim() !== '') {
+      setIsDocsListOpen(true);
+    }
+  }, [suchbegriff]);
+
   // --- GERICHTS-STREAM SYNC STATES & VOLLZUGANGS-/OWNER-CHECK ---
   const [hasFullAccessUser, setHasFullAccessUser] = useState(false);
   const [isPrimaryOwnerUser, setIsPrimaryOwnerUser] = useState(false);
@@ -58,6 +68,21 @@ export default function Wissensspeicher({ theme, wissenEintraege, mandanten, geg
   const inputStyle = { width: '100%', padding: '12px', boxSizing: 'border-box', border: `1px solid ${theme.inputBorder}`, borderRadius: '6px', fontSize: '14px', backgroundColor: theme.inputBg, color: theme.textMain, outline: 'none' };
   const labelStyle = { display: 'block', textAlign: 'left', fontSize: '12px', fontWeight: 'bold', color: theme.textMuted, marginBottom: '6px', textTransform: 'uppercase' };
   const panelStyle = { background: theme.cardBg, borderRadius: '12px', border: `1px solid ${theme.border}`, padding: '20px', width: '100%', wordBreak: 'break-word', boxSizing: 'border-box' };
+
+  const getWissenToggleBtnStyle = (isOpen) => ({
+    background: isOpen ? theme.wissenAccent : 'transparent',
+    color: isOpen ? '#ffffff' : theme.wissenAccent,
+    border: `1px solid ${theme.wissenAccent}`,
+    borderRadius: '6px',
+    padding: '6px 12px',
+    fontSize: '12px',
+    fontWeight: 'bold',
+    cursor: 'pointer',
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '6px',
+    transition: 'all 0.2s ease'
+  });
 
   // --- GERICHTS-STREAMS LIVE ABRUFEN (FÜR VOLLZUGÄNGE AKTIV) ---
   const starteGerichtsStreamSync = async () => {
@@ -325,98 +350,123 @@ export default function Wissensspeicher({ theme, wissenEintraege, mandanten, geg
 
   return (
     <div>
-      <h2 style={{ margin: '0 0 20px 0', color: theme.textMain, textAlign: 'left', display: 'flex', alignItems: 'center', gap: '10px', fontSize: '20px' }}>
-        <Icon name="brain" size={24} style={{ color: theme.wissenAccent }} /> Alt-Dokumente, Gerichts-Streams & Wissensbasis
+      <h2 style={{ margin: '0 0 18px 0', color: theme.textMain, textAlign: 'left', display: 'flex', alignItems: 'center', gap: '10px', fontSize: '20px' }}>
+        <Icon name="brain" size={24} style={{ color: theme.wissenAccent }} />
+        <span>{isPrimaryOwnerUser ? 'Wissensspeicher, Quellen-Monitor & Dokumente' : 'Wissensspeicher & Dokumente'}</span>
       </h2>
 
-      {/* --- 1. ÜBERSICHTS-KACHEL: RSS-QUELLEN-MONITOR (25 FEEDS) --- */}
-      <div data-help="wissen_rss_monitor" style={{ width: '100%' }}>
-        <RssFeedHealthAlert
-          theme={theme}
-          showToast={showToast}
-          ladeDaten={ladeDaten}
-          mode="monitor"
-        />
-      </div>
-
-      {/* --- 2. LIVE GERICHTS-STREAM PANEL --- */}
-      <div
-        data-help="wissen_court_sync"
-        style={{ ...panelStyle, marginBottom: '20px', border: `1px solid ${theme.wissenAccent}`, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '15px' }}
-      >
-        <div style={{ textAlign: 'left', flex: '1 1 min(100%, 300px)' }}>
-          <div style={{ fontWeight: 'bold', fontSize: '15px', color: theme.textMain, display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <Icon name="book" size={18} style={{ color: theme.wissenAccent, flexShrink: 0 }} />
-            <span>Höchstrichterliche Gerichts- & Behörden-Streams (Volltext-Rechtsprechung für KI-Triage & War-Room)</span>
+      {/* --- NUR FÜR PRIMÄREN SYSTEM-OWNER: RSS-QUELLEN-MONITOR & GERICHTS-STREAM-SCRAPER --- */}
+      {isPrimaryOwnerUser && (
+        <>
+          <div data-help="wissen_rss_monitor" style={{ width: '100%' }}>
+            <RssFeedHealthAlert
+              theme={theme}
+              showToast={showToast}
+              ladeDaten={ladeDaten}
+              mode="monitor"
+            />
           </div>
-          <div style={{ fontSize: '12px', color: theme.textMuted, marginTop: '4px' }}>
-            Alle Entscheidungen unter „Allgemein (Gerichte/Behörden)“ liegen als ungekürzte Volltexte (bis 85.000 Zeichen inkl. §§-Header) im Storage-Bucket vor und stehen automatisch im War-Room bereit.
-          </div>
-        </div>
 
-        {hasFullAccessUser ? (
-          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center', width: isMobile ? '100%' : 'auto' }}>
-            <select
-              value={selectedGericht}
-              onChange={(e) => setSelectedGericht(e.target.value)}
-              disabled={rssLaedt}
-              style={{ ...inputStyle, width: isMobile ? '100%' : 'auto', minWidth: isMobile ? '0' : '210px', padding: '10px 12px', fontSize: '13px' }}
-            >
-              <option value="">Alle Quellen / Gerichte (Komplett)</option>
-              <option value="BVerfG">Bundesverfassungsgericht (BVerfG)</option>
-              <option value="BFH">Bundesfinanzhof (BFH)</option>
-              <option value="BGH">Bundesgerichtshof (BGH)</option>
-              <option value="BVerwG">Bundesverwaltungsgericht (BVerwG)</option>
-              <option value="BSG">Bundessozialgericht (BSG)</option>
-              <option value="BAG">Bundesarbeitsgericht (BAG)</option>
-              <option value="EuGH">Europäischer Gerichtshof (EuGH)</option>
-              <option value="EGMR">Menschenrechtsgerichtshof (EGMR)</option>
-              <option value="BMF-Steuern">BMF Steuern</option>
-              <option value="BaFin">BaFin Aufsicht</option>
-            </select>
-
-            <button
-              type="button"
-              disabled={rssLaedt}
-              onClick={starteGerichtsStreamSync}
-              style={{
-                width: isMobile ? '100%' : 'auto',
-                padding: '10px 16px',
-                background: theme.wissenAccent,
-                color: '#fff',
-                border: 'none',
-                borderRadius: '6px',
-                cursor: rssLaedt ? 'wait' : 'pointer',
-                fontWeight: 'bold',
-                fontSize: '13px',
-                whiteSpace: 'nowrap'
-              }}
-            >
-              {rssLaedt ? 'Scrape Gerichts-Feeds...' : 'Gerichts-Streams jetzt aktualisieren'}
-            </button>
-          </div>
-        ) : (
           <div
-            style={{
-              padding: '8px 14px',
-              borderRadius: '6px',
-              border: `1px solid ${theme.wissenAccent}`,
-              color: theme.wissenAccent,
-              fontSize: '12px',
-              fontWeight: 'bold',
-              whiteSpace: isMobile ? 'normal' : 'nowrap'
-            }}
+            data-help="wissen_court_sync"
+            style={{ ...panelStyle, marginBottom: '20px', border: `1px solid ${theme.wissenAccent}`, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '15px' }}
           >
-            Automatische Synchronisation aktiv (Volltext-Lesezugriff)
+            <div style={{ textAlign: 'left', flex: '1 1 min(100%, 300px)' }}>
+              <div style={{ fontWeight: 'bold', fontSize: '15px', color: theme.textMain, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Icon name="book" size={18} style={{ color: theme.wissenAccent, flexShrink: 0 }} />
+                <span>Höchstrichterliche Gerichts- &amp; Behörden-Streams (Owner-Pflege)</span>
+              </div>
+              <div style={{ fontSize: '12px', color: theme.textMuted, marginTop: '4px' }}>
+                Synchronisiert globale Gerichts- und Behörden-Feeds direkt in die Wissensdatenbank.
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center', width: isMobile ? '100%' : 'auto' }}>
+              <select
+                value={selectedGericht}
+                onChange={(e) => setSelectedGericht(e.target.value)}
+                disabled={rssLaedt}
+                style={{ ...inputStyle, width: isMobile ? '100%' : 'auto', minWidth: isMobile ? '0' : '210px', padding: '10px 12px', fontSize: '13px' }}
+              >
+                <option value="">Alle Quellen / Gerichte (Komplett)</option>
+                <option value="BVerfG">Bundesverfassungsgericht (BVerfG)</option>
+                <option value="BFH">Bundesfinanzhof (BFH)</option>
+                <option value="BGH">Bundesgerichtshof (BGH)</option>
+                <option value="BVerwG">Bundesverwaltungsgericht (BVerwG)</option>
+                <option value="BSG">Bundessozialgericht (BSG)</option>
+                <option value="BAG">Bundesarbeitsgericht (BAG)</option>
+                <option value="EuGH">Europäischer Gerichtshof (EuGH)</option>
+                <option value="EGMR">Menschenrechtsgerichtshof (EGMR)</option>
+                <option value="BMF-Steuern">BMF Steuern</option>
+                <option value="BaFin">BaFin Aufsicht</option>
+              </select>
+
+              <button
+                type="button"
+                disabled={rssLaedt}
+                onClick={starteGerichtsStreamSync}
+                style={{
+                  width: isMobile ? '100%' : 'auto',
+                  padding: '10px 16px',
+                  background: theme.wissenAccent,
+                  color: '#fff',
+                  border: 'none',
+                  borderRadius: '6px',
+                  cursor: rssLaedt ? 'wait' : 'pointer',
+                  fontWeight: 'bold',
+                  fontSize: '13px',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                {rssLaedt ? 'Scrape Gerichts-Feeds...' : 'Gerichts-Streams jetzt aktualisieren'}
+              </button>
+            </div>
           </div>
-        )}
+        </>
+      )}
+
+      {/* --- 1. DOKUMENTEN-UPLOAD (MIT OPTIONALER FIRMEN-ZUORDNUNG, STANDARDMÄSSIG EINGEKLAPPT) --- */}
+      <div
+        onClick={() => setIsUploadOpen(!isUploadOpen)}
+        style={{
+          background: theme.cardBg,
+          border: `1px solid ${isUploadOpen ? theme.wissenAccent : theme.border}`,
+          borderRadius: '12px',
+          padding: '14px 20px',
+          marginBottom: isUploadOpen ? '12px' : '16px',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '10px',
+          cursor: 'pointer',
+          userSelect: 'none',
+          transition: 'all 0.2s ease'
+        }}
+      >
+        <h3 style={{ margin: 0, color: theme.textMain, textAlign: 'left', display: 'flex', alignItems: 'center', gap: '10px', fontSize: '16px', fontWeight: 800 }}>
+          <Icon name="paperclip" size={18} style={{ color: theme.wissenAccent }} />
+          <span>Dokumente hochladen (.md / .pdf)</span>
+        </h3>
+
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setIsUploadOpen(!isUploadOpen);
+          }}
+          style={getWissenToggleBtnStyle(isUploadOpen)}
+        >
+          <span>{isUploadOpen ? 'Zuklappen' : '+ Upload öffnen'}</span>
+          <Icon name={isUploadOpen ? 'down' : 'right'} size={16} />
+        </button>
       </div>
 
-      {/* --- 3. BULK-UPLOAD FÜR EIGENE ALT-DOKUMENTE --- */}
+      {isUploadOpen && (
       <form
         data-help="wissen_bulk_upload"
         onSubmit={StarteBulkImport}
-        style={{ ...panelStyle, marginBottom: '30px', border: `1px solid ${theme.wissenAccent}` }}
+        style={{ ...panelStyle, marginBottom: '24px', border: `1px solid ${theme.wissenAccent}` }}
       >
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: '20px', textAlign: 'left' }}>
           <div>
@@ -457,45 +507,85 @@ export default function Wissensspeicher({ theme, wissenEintraege, mandanten, geg
           {laedt ? 'Importiere...' : `+ ${bulkDateien.length > 0 ? bulkDateien.length : ''} Datei(en) in den Speicher laden`}
         </button>
       </form>
+      )}
 
-      {/* --- 4. FILTERBARE MD-/PDF-VOLLTEXTDATENBANK --- */}
-      <div data-help="wissen_filter_list" style={{ width: '100%', paddingTop: '6px' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: '15px', flexWrap: 'wrap', gap: '10px' }}>
-          <h3 style={{ margin: '0', color: theme.textMain, textAlign: 'left', display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <Icon name="book" size={20} /> Indizierte Dokumente ({aktiveListe.length})
+      {/* --- 2. INDIZIERTE DOKUMENTE (MD & PDF DATENBANK, STANDARDMÄSSIG EINGEKLAPPT) --- */}
+      <div data-help="wissen_filter_list" style={{ width: '100%' }}>
+        <div
+          onClick={() => setIsDocsListOpen(!isDocsListOpen)}
+          style={{
+            background: theme.cardBg,
+            border: `1px solid ${isDocsListOpen ? theme.wissenAccent : theme.border}`,
+            borderRadius: '12px',
+            padding: '14px 20px',
+            marginBottom: isDocsListOpen ? '14px' : '0',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '10px',
+            cursor: 'pointer',
+            userSelect: 'none',
+            transition: 'all 0.2s ease'
+          }}
+        >
+          <h3 style={{ margin: '0', color: theme.textMain, textAlign: 'left', display: 'flex', alignItems: 'center', gap: '8px', fontSize: '16px', fontWeight: 800 }}>
+            <Icon name="book" size={18} style={{ color: theme.wissenAccent }} />
+            <span>Indizierte Dokumente ({aktiveListe.length})</span>
           </h3>
-          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            {isDocsListOpen && (
+              <>
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); setWissenAnzeigeModus('md'); }}
+                  style={{
+                    background: wissenAnzeigeModus === 'md' ? theme.wissenAccent : 'transparent',
+                    color: wissenAnzeigeModus === 'md' ? '#fff' : theme.textMain,
+                    border: `1px solid ${theme.wissenAccent}`,
+                    padding: '6px 14px',
+                    borderRadius: '6px',
+                    cursor: 'pointer',
+                    fontWeight: 'bold',
+                    fontSize: '12px'
+                  }}>
+                  MD Datenbank ({gefilterteMdEintraege.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); setWissenAnzeigeModus('pdf'); }}
+                  style={{
+                    background: wissenAnzeigeModus === 'pdf' ? theme.wissenAccent : 'transparent',
+                    color: wissenAnzeigeModus === 'pdf' ? '#fff' : theme.textMain,
+                    border: `1px solid ${theme.wissenAccent}`,
+                    padding: '6px 14px',
+                    borderRadius: '6px',
+                    cursor: 'pointer',
+                    fontWeight: 'bold',
+                    fontSize: '12px'
+                  }}>
+                  PDF Datenbank ({gefiltertePdfEintraege.length})
+                </button>
+              </>
+            )}
+
             <button
-              onClick={(e) => { e.preventDefault(); setWissenAnzeigeModus('md'); }}
-              style={{
-                background: wissenAnzeigeModus === 'md' ? theme.wissenAccent : 'transparent',
-                color: wissenAnzeigeModus === 'md' ? '#fff' : theme.textMain,
-                border: `1px solid ${theme.wissenAccent}`,
-                padding: '6px 16px',
-                borderRadius: '6px',
-                cursor: 'pointer',
-                fontWeight: 'bold',
-                fontSize: '13px'
-              }}>
-              MD Datenbank ({gefilterteMdEintraege.length})
-            </button>
-            <button
-              onClick={(e) => { e.preventDefault(); setWissenAnzeigeModus('pdf'); }}
-              style={{
-                background: wissenAnzeigeModus === 'pdf' ? theme.wissenAccent : 'transparent',
-                color: wissenAnzeigeModus === 'pdf' ? '#fff' : theme.textMain,
-                border: `1px solid ${theme.wissenAccent}`,
-                padding: '6px 16px',
-                borderRadius: '6px',
-                cursor: 'pointer',
-                fontWeight: 'bold',
-                fontSize: '13px'
-              }}>
-              PDF Datenbank ({gefiltertePdfEintraege.length})
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setIsDocsListOpen(!isDocsListOpen);
+              }}
+              style={getWissenToggleBtnStyle(isDocsListOpen)}
+            >
+              <span>{isDocsListOpen ? 'Zuklappen' : 'Anzeigen'}</span>
+              <Icon name={isDocsListOpen ? 'down' : 'right'} size={16} />
             </button>
           </div>
         </div>
 
+        {isDocsListOpen && (
+        <>
         <div style={{ display: 'flex', gap: '10px', marginBottom: '20px', flexWrap: 'wrap' }}>
           <div style={{ flex: '1 1 min(100%, 150px)' }}>
             <select
@@ -503,9 +593,11 @@ export default function Wissensspeicher({ theme, wissenEintraege, mandanten, geg
               onChange={(e) => setWissenFirmaFilter(e.target.value)}
               style={{ ...inputStyle, padding: '10px', fontSize: '13px' }}
             >
-              <option value="">Alle Quellen & Mandanten</option>
-              <option value="Allgemein (Gerichte/Behörden)">Allgemein (Gerichte/Behörden - RSS)</option>
-              <option value="Allgemein">Allgemein (Ohne Mandant)</option>
+              <option value="">Alle Quellen &amp; Firmen</option>
+              {isPrimaryOwnerUser && (
+                <option value="Allgemein (Gerichte/Behörden)">Allgemein (Gerichte/Behörden - RSS)</option>
+              )}
+              <option value="Allgemein">Allgemein (Ohne Firma)</option>
               {mandanten.map(m => <option key={m.id} value={m.firmenname}>{m.firmenname}</option>)}
             </select>
           </div>
@@ -515,7 +607,7 @@ export default function Wissensspeicher({ theme, wissenEintraege, mandanten, geg
               onChange={(e) => setWissenGegnerFilter(e.target.value)}
               style={{ ...inputStyle, padding: '10px', fontSize: '13px' }}
             >
-              <option value="">Alle Gegner / Behörden</option>
+              <option value="">Alle Gegenparteien / Stellen</option>
               {gegnerListe.map(g => <option key={g.id} value={g.name}>{g.name}</option>)}
             </select>
           </div>
@@ -658,11 +750,13 @@ export default function Wissensspeicher({ theme, wissenEintraege, mandanten, geg
                   fontSize: '13px'
                 }}
               >
-                Weitere Entscheidungen anzeigen ({sichtbareListe.length} von {aktiveListe.length})
+                Weitere Einträge anzeigen ({sichtbareListe.length} von {aktiveListe.length})
               </button>
             </div>
           )}
         </div>
+        </>
+        )}
       </div>
     </div>
   );
