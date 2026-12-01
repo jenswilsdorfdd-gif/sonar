@@ -14,7 +14,8 @@ import { isPrimaryOwnerSession, isFullAccessSession, PRIMARY_OWNER_USER_ID } fro
 import {
   HEADCOUNT_THRESHOLDS,
   RECURRING_COMPLIANCE_DEADLINES,
-  calculateKSchGFTE
+  calculateKSchGFTE,
+  resolveDynamicComplianceDeadline
 } from './config/sonarComplianceRules';
 import MegaLegalModal from './MegaLegalModal';
 import FallakteModal from './FallakteModal';
@@ -737,23 +738,31 @@ export default function AktenCockpit({
       const headcountTotal = Number(cp.headcount_total || 0);
       const richtwertKschg = calculateKSchGFTE(cp.headcount_parttime_20, cp.headcount_parttime_30, cp.headcount_fulltime);
 
+      const safeProfileForDeadline = {
+        ...cp,
+        has_tax_advisor: cp.has_tax_advisor !== undefined ? Boolean(cp.has_tax_advisor) : true,
+        tax_advisor_prepares_annual: cp.tax_advisor_prepares_annual !== undefined ? Boolean(cp.tax_advisor_prepares_annual) : true
+      };
+
       RECURRING_COMPLIANCE_DEADLINES.forEach((dl) => {
-        if (dl.cycle !== 'YEARLY') return;
+        if (dl.cycle === 'MONTHLY') return;
         if (dl.appliesTo && !dl.appliesTo.includes(rechtsform)) return;
         if (headcountTotal < Number(dl.minHeadcount || 0)) return;
         if (dl.id === 'ticker_ksk_meldung' && !cp.uses_external_creatives) return;
         if (dl.id === 'ticker_lucid_verpackg' && !cp.ships_physical_goods) return;
 
-        let targetDate = new Date(actYear, Number(dl.month || 1) - 1, Number(dl.day || 1));
-        if (targetDate < todayMidnight) {
-          targetDate = new Date(actYear + 1, Number(dl.month || 1) - 1, Number(dl.day || 1));
-        }
-        const isoStr = targetDate.toISOString().split('T')[0];
-        const tage = berechneTageBis(isoStr);
+        const resolved = resolveDynamicComplianceDeadline(dl, safeProfileForDeadline, todayMidnight);
+        const isoStr = resolved.isoDate;
+        const tage = resolved.daysLeft;
         if (tage !== null && tage <= 30) {
-          const akteThema = `Compliance-Pflicht: ${dl.title}`;
+          const akteThema = `Compliance-Pflicht: ${resolved.title}`;
+          const legacyThema = `Compliance-Pflicht: ${dl.title}`;
           const alreadyExists = akten.some(
-            (a) => a.status !== 'Erledigt' && a.thema === akteThema && a.mandant_name === m.firmenname
+            (a) =>
+              a.unsere_firma === m.firmenname &&
+              (a.thema === akteThema || a.thema === legacyThema) &&
+              (a.status !== 'Erledigt' ||
+                (a.akten_historie || []).some((h) => h.wiedervorlage === isoStr || h.frist_extern === isoStr))
           );
           if (!alreadyExists) {
             total += 1;
@@ -767,7 +776,7 @@ export default function AktenCockpit({
         if (kschgRule) {
           const akteThema = `Compliance-Pflicht: ${kschgRule.title}`;
           const alreadyExists = akten.some(
-            (a) => a.status !== 'Erledigt' && a.thema === akteThema && a.mandant_name === m.firmenname
+            (a) => a.status !== 'Erledigt' && a.thema === akteThema && a.unsere_firma === m.firmenname
           );
           if (!alreadyExists) {
             total += 1;
