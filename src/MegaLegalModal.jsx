@@ -38,7 +38,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
   const [messages, setMessages] = useState([]);
   const [inputPrompt, setInputPrompt] = useState("");
   const [isLoading, setIsLoading] = useState(false);
-  const [loadingPhaseText, setLoadingPhaseText] = useState("Kanzlei Alpha, Spiegel-Kanzlei Omega & Revisionssenat arbeiten...");
+  const [loadingPhaseText, setLoadingPhaseText] = useState("Analyse-, Entwurfs- & Prüf-Pipeline arbeitet...");
   const [errorMsg, setErrorMsg] = useState(null);
   const [copyWarningToast, setCopyWarningToast] = useState(false);
 
@@ -208,8 +208,12 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
     const draftMarkers = [
       /###\s*FINALER SCHRIFTSATZ[:\s]*/i,
       /###\s*SCHRIFTSATZ-ENTWURF[:\s]*/i,
+      /###\s*FINALES SCHREIBEN[:\s]*/i,
+      /###\s*ENTWURF[:\s]*/i,
       /\*\*SCHRIFTSATZ-ENTWURF:\*\*/i,
-      /--- START SCHRIFTSATZ ---/i
+      /\*\*SCHREIBEN-ENTWURF:\*\*/i,
+      /--- START SCHRIFTSATZ ---/i,
+      /--- START SCHREIBEN ---/i
     ];
     for (const rx of draftMarkers) {
       const match = cleaned.match(rx);
@@ -437,9 +441,9 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
       setLiveRound(round);
       setLiveStage(2);
       setLoadingPhaseText(
-        `Station 2/4 (Runde ${round}/${maxRounds}): Spiegel-Kanzlei Omega prüft den Entwurf kontradiktorisch gegen Fallakte & Universelle Gesetze...`
+        `Station 2/4 (Runde ${round}/${maxRounds}): Kritische Gegenprüfung gleicht den Entwurf gegen Aktenlage, Fristen & Fakten ab...`
       );
-      addLiveLog(`Station 2 (Runde ${round}/${maxRounds}): Gegenprüfung & In-Memory-Patching durch Spiegel-Kanzlei Omega läuft...`, "OMEGA");
+      addLiveLog(`Station 2 (Runde ${round}/${maxRounds}): Kritische Gegenprüfung & Qualitätsabgleich läuft...`, "PRÜFUNG");
 
       const { data: checkData, error: checkErr } = await invokeTriageWithRetry({
         mode: "red_team_check",
@@ -459,8 +463,8 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
       }
 
       if (checkErr || checkData?.error) {
-        const reason = checkData?.error || checkErr?.message || "Fehler bei der Gegenprüfung durch Spiegel-Kanzlei Omega.";
-        throw new Error(`Station 2 (Spiegel-Kanzlei Omega, Runde ${round}) fehlgeschlagen: ${reason}`);
+        const reason = checkData?.error || checkErr?.message || "Fehler bei der Qualitäts-Gegenprüfung.";
+        throw new Error(`Station 2 (Gegenprüfung, Runde ${round}) fehlgeschlagen: ${reason}`);
       }
 
       const audit = checkData?.audit || {
@@ -473,15 +477,15 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
 
       if (audit.approved || audit.status_badge === "FREIGABE_DAUMEN_HOCH" || !audit.veto_points || audit.veto_points.length === 0) {
         setLiveStage(3);
-        setLoadingPhaseText("Station 3/4: In-Memory-Delta-Patches & Paragraphen-Kette zusammengeführt...");
+        setLoadingPhaseText("Station 3/4: Präzisions-Korrekturen & Fakten-Abgleich zusammengeführt...");
         await sleep(350);
 
         setLiveStage(4);
-        setLoadingPhaseText(`Station 4/4: Revisionssenat erteilt Freigabe (Score: ${audit.score || 99}/100)!`);
-        auditProtocolLines.push(`Runde ${round} – Spiegel-Kanzlei Omega & Revisionssenat (${audit.score || 99}/100 Punkte): FREIGABE ERTEILT – ${audit.summary}`);
+        setLoadingPhaseText(`Station 4/4: Endkontrolle erteilt Freigabe (Qualitäts-Score: ${audit.score || 99}/100)!`);
+        auditProtocolLines.push(`Runde ${round} – Gegenprüfung & Endkontrolle (${audit.score || 99}/100 Punkte): FREIGABE ERTEILT – ${audit.summary}`);
         if (Array.isArray(audit.applied_patches_log) && audit.applied_patches_log.length > 0) {
           auditProtocolLines.push(
-            ...audit.applied_patches_log.map((ap, idx) => `  • Omega-Patch ${idx + 1}: ${ap}`)
+            ...audit.applied_patches_log.map((ap, idx) => `  • Korrektur ${idx + 1}: ${ap}`)
           );
         }
         await sleep(350);
@@ -490,13 +494,13 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
 
       const vetoCount = audit.veto_points.length;
       auditProtocolLines.push(
-        `Runde ${round} – Spiegel-Kanzlei Omega VETO (${audit.score || 85}/100 Punkte): ${audit.summary}\n` +
-        audit.veto_points.map((vp, idx) => `  • Veto ${idx + 1}: ${vp}`).join("\n")
+        `Runde ${round} – Gegenprüfung Korrekturbedarf (${audit.score || 85}/100 Punkte): ${audit.summary}\n` +
+        audit.veto_points.map((vp, idx) => `  • Punkt ${idx + 1}: ${vp}`).join("\n")
       );
 
       setLiveStage(3);
       setLoadingPhaseText(
-        `Station 3/4 (Runde ${round}/${maxRounds}): Delta-Zusammenführung für ${vetoCount} Punkt(e) wird ausgeführt...`
+        `Station 3/4 (Runde ${round}/${maxRounds}): Feinabgleich für ${vetoCount} Punkt(e) wird eingearbeitet...`
       );
 
       const { data: revData, error: revErr } = await invokeTriageWithRetry({
@@ -519,14 +523,14 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
 
       if (round === maxRounds) {
         setLiveStage(4);
-        setLoadingPhaseText("Station 4/4: Endabnahme durch den Revisionssenat abgeschlossen!");
-        auditProtocolLines.push(`Endabnahme durch den Revisionssenat nach Runde ${round}: Alle Punkte der Spiegel-Kanzlei Omega per Delta-Patch eingearbeitet und freigegeben.`);
+        setLoadingPhaseText("Station 4/4: Endkontrolle & Freigabe abgeschlossen!");
+        auditProtocolLines.push(`Endkontrolle nach Runde ${round}: Alle Prüfpunkte eingearbeitet und freigegeben.`);
         await sleep(350);
       }
     }
 
     if (!currentDraft || currentDraft.trim().length < 30) {
-      throw new Error("Nach der Prüfung durch Spiegel-Kanzlei Omega liegt kein vollständiger Schriftsatz-Text vor.");
+      throw new Error("Nach der Gegenprüfung liegt kein vollständiger Entwurfstext vor.");
     }
 
     setApprovedCleanDraft(currentDraft);
@@ -535,7 +539,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
 
     const headerBanner = [
       "=================================================================",
-      `KANZLEI ALPHA • SPIEGEL-KANZLEI OMEGA • REVISIONSSENAT – PRÜFPROTOKOLL (${auditProtocolLines.length} PRÜF-EINTRÄGE – FREIGEGEBEN)`,
+      `SMARTSONAR QUALITÄTS- & PRÜFPROTOKOLL (${auditProtocolLines.length} PRÜF-EINTRÄGE – FREIGEGEBEN)`,
       ...auditProtocolLines,
       "=================================================================\n\n"
     ].join("\n");
@@ -565,13 +569,13 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
       setMobileHeaderExpanded(false);
       setMobileCorrectionOpen(false);
     }
-    setLoadingPhaseText("Vorprüfung: Chefabteilung liest die komplette Fallakte (#01..#NN) & lädt Volltext-Urteile aus dem Storage...");
+    setLoadingPhaseText("Vorprüfung: Gesamte Akte (#01..#NN) & relevante Hintergrundquellen werden analysiert...");
     setErrorMsg(null);
 
     const today = new Date().toLocaleDateString('de-DE');
     const defaultFirma = primaryOwnerFlag
       ? "Jens Wilsdorf"
-      : (userMeta?.firma || "Mandant / Unternehmensführung");
+      : (userMeta?.firma || "Unternehmen / Geschäftsführung");
     const defaultAP = primaryOwnerFlag
       ? "Jens Wilsdorf"
       : (userMeta?.name || "Geschäftsführung");
@@ -638,24 +642,29 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
     setFullDossierContextCache(enrichedContextText);
 
     const briefingPrompt = [
-      "Analysiere diese vollständige, chronologisch durchnummerierte Fallakte (#01 bis aktueller Stand) für unsere Mandanten-Lagebesprechung nach den Universellen Gesetzen der Juristischen Methodenlehre:",
+      "Analysiere diese vollständige, chronologisch durchnummerierte Akte (#01 bis aktueller Stand) für unsere strategische Entscheidungsvorlage:",
       "",
-      `Behörde / Gegenpartei: ${dossier.kontakt || "Unbekannt"}`,
-      `Aktenzeichen / Steuernummer: ${dossier.aktenzeichen || "Unbekannt"}`,
-      `Frist: ${dossier.frist_extern || "Siehe Fallakten-Masterindex bzw. nach dem Grundsatz des sichersten Weges ab Ursprungsdokument berechnen"}`,
+      "WICHTIGE TONALITÄTS- & SACHGEBIETS-WEICHE:",
+      "- Prüfe zuerst den Charakter des Vorgangs: Handelt es sich um gewöhnliche kaufmännische / operative Geschäftskorrespondenz (z. B. Lieferanten, Kunden, Dienstleister, normale Rechnungs-/Vertragsrückfragen, Serviceanliegen) ODER um ein formelles Behörden-, Steuer-, Gerichts-, Inkasso- oder Rechtsstreit-Verfahren?",
+      "- Bei kaufmännischen / operativen Alltagsvorgängen: Formuliere die Analyse, die Ansatzpunkte und die 4 Handlungsoptionen klar, praxisnah und unternehmerisch auf den Punkt – OHNE unnötiges Juristendeutsch und OHNE künstliche Paragraphen-Überladung (mandatory_counsel_required nur bei echter gesetzlicher Pflicht auf true setzen).",
+      "- Bei Behörden-, Steuer-, Gerichts- oder streitigen Rechtsvorgängen: Nutze die volle rechtliche, fristenmäßige und verfahrensstrategische Präzision inklusive Widerspruchs-Check über den gesamten bisherigen Aktenverlauf.",
+      "",
+      `Gegenpartei / Absender / Stelle: ${dossier.kontakt || "Unbekannt"}`,
+      `Aktenzeichen / Referenznummer: ${dossier.aktenzeichen || "Unbekannt"}`,
+      `Frist / Termin: ${dossier.frist_extern || "Siehe Akten-Masterindex bzw. anhand des Ursprungsdokuments prüfen"}`,
       `Betreff / Thema: ${dossier.thema || "Ohne Betreff"}`,
-      `Unser Mandant: ${mandantFirma} (${mandantAP})${mandantFax ? ` | Unser Telefax: ${mandantFax}` : ""}`,
+      `Unser Unternehmen / Absender: ${mandantFirma} (${mandantAP})${mandantFax ? ` | Unser Telefax: ${mandantFax}` : ""}`,
       `Heutiges Datum: ${today}`,
       "",
-      "VOLLSTÄNDIGE FALLAKTE (MASTER-ABLAUFPLAN, HISTORIE, .MD-ZWILLINGE & VOLLTEXT-ENTSCHEIDUNGEN):",
+      "VOLLSTÄNDIGE AKTENHISTORIE (MASTER-ABLAUFPLAN, BISHERIGE SCHREIBEN & HINTERGRUNDQUELLEN):",
       enrichedContextText.substring(0, 250000),
       "",
-      "Erstelle jetzt die strukturierte Lagebesprechung des Leitenden Chefpartners nach dem SCQA-Framework (inkl. Prüfung der gesetzlichen Vertretungszwang- & Berufsträger-Weiche mandatory_counsel_required / counsel_type / counsel_reason sowie 4 glasklaren Handlungsoptionen mit Kosten, Dauer, Erfolgschance, allen entscheidungsbefugten Stellen, Widerspruchs-Check über den gesamten bisherigen Aktenverlauf und Wirtschaftlichkeits-Abwägung) als reines JSON ohne Markdown-Backticks!"
+      "Erstelle jetzt die strukturierte Entscheidungsvorlage nach dem SCQA-Framework (inkl. Prüfung auf etwaige Berufsträger-/Vertretungspflicht mandatory_counsel_required / counsel_type / counsel_reason sowie 4 klar abgegrenzten Einzel-Handlungsoptionen mit Kosten/Aufwand, Dauer, Erfolgs-/Zielbewertung, Widerspruchs-Check und Wirtschaftlichkeits-Abwägung) als reines JSON ohne Markdown-Backticks!"
     ].join("\n");
 
     try {
       setLiveStage(2);
-      setLoadingPhaseText("Chefabteilung & Spezialisten-Board kalkulieren Verfahrensrisiko, Fristen & Erfolgschancen auf Basis der Fallakte...");
+      setLoadingPhaseText("Analyse läuft: Sachlage, Fristen, Wirtschaftlichkeit & Handlungsoptionen werden berechnet...");
 
       const { data, error } = await invokeTriageWithRetry({
         mode: "strategy_briefing",
@@ -671,8 +680,9 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
       const briefingObj = data?.briefing || null;
       if (briefingObj && Array.isArray(briefingObj.options)) {
         setStrategyBriefing(briefingObj);
-        const recommendedIds = briefingObj.options.filter(o => o.is_recommended).map(o => o.id);
-        setSelectedOptionIds(recommendedIds.length > 0 ? recommendedIds : [briefingObj.options[0]?.id].filter(Boolean));
+        const firstRecommended = briefingObj.options.find(o => o.is_recommended);
+        const initialSingleId = firstRecommended?.id || briefingObj.options[0]?.id;
+        setSelectedOptionIds(initialSingleId ? [initialSingleId] : []);
       }
 
       const baseHistory = [{ role: "user", content: briefingPrompt }];
@@ -694,15 +704,10 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
     }
   };
 
-  // Toggle-Funktion für die Strategie-Karten (Einzelwahl oder Kombination)
+  // Strikte Einzelauswahl (Radio-Prinzip: exakt 1 Option aktiv)
   const toggleOptionSelection = (optId) => {
-    if (isLoading) return;
-    setSelectedOptionIds(prev => {
-      if (prev.includes(optId)) {
-        return prev.filter(id => id !== optId);
-      }
-      return [...prev, optId];
-    });
+    if (isLoading || !optId) return;
+    setSelectedOptionIds([optId]);
   };
 
   // PHASE B: Erstellt den Schriftsatz 100 % fallneutral nach den in der Lagebesprechung angeklickten Optionen
@@ -710,13 +715,13 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
     if (!strategyBriefing || selectedOptionIds.length === 0 || isLoading) return;
 
     const currentRunId = ++abortRunRef.current;
-    const chosenOptions = strategyBriefing.options.filter(o => selectedOptionIds.includes(o.id));
+    const chosenOptions = strategyBriefing.options.filter(o => selectedOptionIds.includes(o.id)).slice(0, 1);
     if (chosenOptions.length === 0) return;
 
     const today = new Date().toLocaleDateString('de-DE');
     const defaultFirma = isPrimaryOwner
       ? "Jens Wilsdorf"
-      : (sessionUserMeta?.firma || "Mandant / Unternehmensführung");
+      : (sessionUserMeta?.firma || "Unternehmen / Geschäftsführung");
     const defaultAP = isPrimaryOwner
       ? "Jens Wilsdorf"
       : (sessionUserMeta?.name || "Geschäftsführung");
@@ -725,45 +730,46 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
     const mandantAP = dossier?.unser_ansprechpartner || defaultAP;
     const mandantFax = dossier?.unser_fax || (isPrimaryOwner ? OWNER_DEFAULT_FAX : "");
 
-    const chosenTitles = chosenOptions.map(o => `• ${o.title} (${o.subtitle})`).join("\n");
-    const chosenInstructions = chosenOptions.map(o => `(Anweisung zu ${o.title}): ${o.draft_instruction}`).join("\n\n");
+    const chosenOption = chosenOptions[0];
+    const chosenTitles = `• ${chosenOption.title}${chosenOption.subtitle ? ` (${chosenOption.subtitle})` : ""}`;
+    const chosenInstructions = `(Anweisung zu ${chosenOption.title}): ${chosenOption.draft_instruction}`;
 
     const userDecisionDisplay = [
-      "ENTSCHEIDUNG AUS DER KANZLEI-LAGEBESPRECHUNG:",
+      "GEWÄHLTE STRATEGIE-OPTION:",
       chosenTitles,
-      briefingCustomNote.trim() ? `\nZusatz-Vorgabe des Mandanten: "${briefingCustomNote.trim()}"` : ""
+      briefingCustomNote.trim() ? `\nErgänzende Vorgabe: "${briefingCustomNote.trim()}"` : ""
     ].filter(Boolean).join("\n");
 
     const rawContextToUse = (fullDossierContextCache || dossier?.raw_text || dossier?.brief_entwurf || "").substring(0, 250000);
 
     const fullDraftCommand = [
-      "Der Mandant hat in der Lagebesprechung folgende strategische Marschroute (bzw. Kombination) verbindlich ausgewählt:",
+      "Folgende Handlungsoption wurde verbindlich zur Ausarbeitung ausgewählt:",
       chosenTitles,
       "",
       "DETAILLIERTE AUSARBEITUNGS-VORGABEN FÜR DIESE WAHL:",
       chosenInstructions,
-      briefingCustomNote.trim() ? `\nZUSÄTZLICHE MANDANTEN-ANWEISUNG (ZWINGEND EINARBEITEN): "${briefingCustomNote.trim()}"` : "",
+      briefingCustomNote.trim() ? `\nZUSÄTZLICHE VORGABE (ZWINGEND EINARBEITEN): "${briefingCustomNote.trim()}"` : "",
       "",
-      "WICHTIGE KONTEXT-DATEN FÜR DEN SCHRIFTSATZ (ZWINGEND EXAKT VERWENDEN – KEINE PLATZHALTER WIE MUSTERMANN!):",
+      "WICHTIGE STAMMDATEN FÜR DAS SCHREIBEN (ZWINGEND EXAKT VERWENDEN – KEINE PLATZHALTER WIE MUSTERMANN!):",
       `- Heutiges Datum (für den Briefkopf): ${today}`,
-      `- Unser Mandant (Absender): ${mandantFirma}`,
-      `- Unterzeichner / Geschäftsführer: ${mandantAP}`,
+      `- Unser Unternehmen / Absender: ${mandantFirma}`,
+      `- Unterzeichner / Ansprechpartner: ${mandantAP}`,
       mandantFax ? `- Unsere Telefaxnummer (für den Briefkopf / Rückantworten): ${mandantFax}` : "",
-      `- Empfänger / Behörde / Gegenpartei: ${dossier?.kontakt || "Siehe Originaldokument"}`,
-      `- Aktenzeichen / Steuernummer: ${dossier?.aktenzeichen || "Siehe Originaldokument"}`,
+      `- Empfänger / Gegenpartei: ${dossier?.kontakt || "Siehe Originaldokument"}`,
+      `- Aktenzeichen / Referenznummer: ${dossier?.aktenzeichen || "Siehe Originaldokument"}`,
       `- Betreff / Thema: ${dossier?.thema || ""}`,
       "",
-      "VOLLSTÄNDIGE FALLAKTE INKL. CHRONOLOGISCHEM MASTER-ABLAUFPLAN & VOLLTEXT-ENTSCHEIDUNGEN:",
+      "VOLLSTÄNDIGE AKTENHISTORIE INKL. CHRONOLOGISCHEM MASTER-ABLAUFPLAN & HINTERGRUNDQUELLEN:",
       rawContextToUse,
       "",
-      "DEIN AUFTRAG ALS KANZLEI ALPHA (UNIVERSELLE GESETZE & REVISIONS-DOGMATIK ZWINGEND BEACHTEN):",
-      "Verfasse jetzt SOFORT den vollständigen, wasserdichten und druckfertigen Schriftsatz exakt gemäß der obigen Auswahl nach dem Minto-Prinzip (BLUF + MECE, vollständig bis zur Unterschrift)!",
-      "STRIKTE PFLICHT-CHECKLISTE:",
-      "1. VERFAHRENSSTADIEN-TRENNUNG & AKTENHOHEIT AUS DER FALLAKTE: Prüfe anhand des chronologischen Fallakten-Masterindex vorab das genaue Verfahrensstadium und welche Schreiben bereits rein- und rausgegangen sind (keine doppelten 'vorsorglichen' Rechtsbehelfe bei bereits bestätigtem Eingang!). Richte die Anträge im Rubrum und BLUF direkt an die jetzt gesetzlich entscheidungsbefugten Stellen.",
-      "2. AUTONOME FRISTEN-MATHEMATIK & BEWEISLAST-SCHILD: Berechne den Fristablauf kalendergenau ab dem frühesten Ursprungsdokument (#01 ff.), nutze bei behördlichen Fristen vorrangig § 109 Abs. 1 Satz 2 AO / § 31 Abs. 7 Satz 2 VwVfG (+ § 242 BGB), stelle bei unklarem Zugang früherer Schreiben die objektive Zugangsbeweislast scharf und setze im BLUF sowie Schlussabschnitt eine einheitliche Reaktionsfrist mindestens 7 bis 10 Kalendertage VOR Ablauf der frühesten Notfrist.",
-      "3. CROSS-DOCUMENT-WIDERSPRUCHS-CHECK & BUMERANG-TECHNIK: Vergleiche sämtliche bisherigen Vorgänge der Fallakte Wort für Wort, zitiere etwaige Selbstwidersprüche wörtlich mit Datum/Abschnittsangabe und drehe jedes von der Gegenseite angeführte Gerichtsurteil über die gemeinsame gesetzliche Wurzel und spezifische höchstrichterliche Leitentscheidungen als Bumerang gegen die Gegenseite.",
-      "4. DOGMATISCH SAUBERER RECHTSSCHUTZ, KONTOSCHUTZ & ORGANHAFTUNGSSCHUTZ: Trenne die Rechtsschutzinstrumente strikt nach Verfahrensstadium (z. B. § 361 Abs. 2 AO für offene Einsprüche vs. § 258 AO für das Erlassverfahren), behaupte niemals eine automatische Fälligkeitssperre allein durch Antragstellung (vgl. § 361 Abs. 1 Satz 1 AO), kopple die Auskehrung verrechneter Guthaben direkt an den Wegfall des Rechtsgrundes (§ 37 Abs. 2 Satz 1 und 2 AO i. V. m. § 218 Abs. 2 AO) und schütze den Geschäftsführer persönlich vor Haftungsdurchgriffen.",
-      "5. VERTRETUNGS-FORMEL, WIR-FORM & REINER GESCHÄFTSBRIEF-STIL: Eröffne bei Gesellschaften (GmbH, UG, AG, KG, OHG) zwingend mit der organschaftlichen Vertretungsformel in durchgängiger 'Wir'-Form. Gib AUSSCHLIESSLICH den reinen, druckfertigen Geschäftsbrief-Text aus: KEINE Vorrede, KEINE eckigen Klammern [ ], KEINE Markdown-Sternchen (**), KEINE Rauten (###) und KEINE Markdown-Tabellenstriche (|---|)!"
+      "DEIN AUFTRAG FÜR DAS VERSANDFERTIGE SCHREIBEN:",
+      "Verfasse jetzt SOFORT das vollständige, klare und druckfertige Schreiben exakt gemäß der ausgewählten Option nach dem Minto-Prinzip (Kernaussage am Anfang, strukturiert und vollständig bis zur Unterschrift)!",
+      "STRIKTE PFLICHT-CHECKLISTE (SITUATIONSGERECHT ANWENDEN):",
+      "1. PASSENDER TONFALL JE NACH VORGANGSART: Handelt es sich um normale kaufmännische / geschäftliche Korrespondenz (Kunde, Lieferant, Dienstleister, reguläre Rückfrage, Angebot/Rechnung ohne Rechtsstreit), schreibe souverän, professionell und geschäftlich auf Augenhöhe – OHNE künstliches Juristendeutsch und OHNE unnötige Paragraphen-Ketten. Handelt es sich hingegen um ein Behörden-, Steuer-, Gerichts-, Inkasso- oder Rechtsstreit-Verfahren, nutze die volle juristische, verfahrens- und fristdogmatische Schärfe!",
+      "2. AKTENHOHEIT & CHRONOLOGIE: Prüfe anhand des Akten-Masterindex vorab den genauen Stand und welche Schreiben bereits rein- und rausgegangen sind (keine doppelten Erklärungen bei bereits bestätigtem Eingang).",
+      "3. FRISTEN-KLARHEIT & NACHWEIS-SCHUTZ: Setze klare, kalendergenaue Fristen; beachte bei behördlichen/streitigen Vorgängen Notfristen (Reaktionsfrist mindestens 7 bis 10 Kalendertage vor Ablauf) sowie Zugangs- und Nachweisfragen.",
+      "4. WIDERSPRUCHS- & LIQUIDITÄTSSCHUTZ: Nutze etwaige Widersprüche in bisherigen Schreiben der Gegenseite sachlich für unsere Position und schütze bei streitigen Forderungen konsequent Liquidität und Geschäftsführung.",
+      "5. REINER GESCHÄFTSBRIEF-STIL: Schreibe bei Gesellschaften (GmbH, UG, AG, KG, OHG) in konsistenter 'Wir'-Form. Gib AUSSCHLIESSLICH den reinen, druckfertigen Brieftext aus: KEINE Vorrede, KEINE eckigen Klammern [ ], KEINE Markdown-Sternchen (**), KEINE Rauten (###) und KEINE Markdown-Tabellenstriche (|---|)!"
     ].filter(Boolean).join("\n");
 
     const displayHistory = [{ role: "user", content: userDecisionDisplay }];
@@ -836,6 +842,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                 lastAiMsg.content &&
                 (
                   lastAiMsg.content.includes("PRÜFPROTOKOLL") ||
+                  lastAiMsg.content.includes("QUALITÄTS- & PRÜFPROTOKOLL") ||
                   lastAiMsg.content.includes("SONAR NEMESIS") ||
                   lastAiMsg.content.includes("SPIEGEL-KANZLEI OMEGA")
                 )
@@ -900,7 +907,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
     const effectiveRawText = (rawTextOverride || fullDossierContextCache || dossier?.raw_text || dossier?.brief_entwurf || "").substring(0, 250000);
 
     setLoadingPhaseText(
-      `Station 1/4: Kanzlei Alpha formuliert den Schriftsatz • danach prüfen & patchen Spiegel-Kanzlei Omega & Revisionssenat...`
+      `Station 1/4: Erstentwurf wird ausgearbeitet • danach folgen Gegenprüfung, Feinabgleich & Endfreigabe...`
     );
 
     try {
@@ -919,7 +926,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
       const rawReply = typeof data?.reply === "string" ? data.reply.trim() : "";
       if (!rawReply || rawReply === "Keine Antwort vom Board erhalten.") {
         throw new Error(
-          `Kein Schriftsatz-Text von Kanzlei Alpha / Edge Function erhalten (Provider: ${data?.provider_used || "unbekannt"}). Bitte erneut ausführen oder Engine prüfen.`
+          `Kein Entwurfstext von der KI-Engine erhalten (Provider: ${data?.provider_used || "unbekannt"}). Bitte erneut ausführen oder Engine wechseln.`
         );
       }
 
@@ -932,7 +939,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
       } else {
         const cleanBody = extractCleanLetterBody(reply);
         if (!cleanBody || cleanBody.trim().length < 30) {
-          throw new Error("Leerer oder unvollständiger Schriftsatz-Entwurf erhalten.");
+          throw new Error("Leerer oder unvollständiger Entwurfstext erhalten.");
         }
         setApprovedCleanDraft(cleanBody);
         setLiveStage(5);
@@ -947,7 +954,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
       }
     } catch (err) {
       console.error("[MegaLegalModal Error]:", err);
-      setErrorMsg(err.message || "Verbindungsfehler zum SmartSonar War-Room.");
+      setErrorMsg(err.message || "Verbindungsfehler zum Strategie- & Prüf-Center.");
     } finally {
       if (runId === abortRunRef.current) {
         setIsLoading(false);
@@ -968,9 +975,9 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
     setLiveLogEntries([]);
 
     const wrappedInstruction = [
-      `ZUSATZ-ANWEISUNG / ÄNDERUNGSWUNSCH DES MANDANTEN: "${userInstruction}"`,
+      `ÄNDERUNGSWUNSCH / ZUSATZ-ANWEISUNG: "${userInstruction}"`,
       "",
-      "Arbeite diese Anweisung sofort unter Beachtung der gesamten Fallakte und der Universellen Gesetze der Juristischen Methodenlehre in den Schriftsatz ein und gib AUSSCHLIESSLICH den vollständig aktualisierten, druckfertigen Schriftsatz-Text (ohne Vorrede, ohne eckige Klammern, ohne Markdown-Sternchen **, direkt im Namen des Mandanten) aus, damit er erneut der Spiegel-Kanzlei Omega und dem Revisionssenat zur Pflicht-Abnahme vorgelegt werden kann!"
+      "Arbeite diese Anweisung sofort unter Beachtung der gesamten Aktenlage und des zum Vorgang passenden Tonfalls (geschäftlich-sachlich bei Alltagskorrespondenz, präzise-rechtlich bei Behörden-/Streitsachen) in das Schreiben ein und gib AUSSCHLIESSLICH den vollständig aktualisierten, druckfertigen Brieftext (ohne Vorrede, ohne eckige Klammern, ohne Markdown-Sternchen **, direkt im Namen unseres Unternehmens/Absenders) zur erneuten Qualitätsprüfung aus!"
     ].join("\n");
 
     const updatedHistory = [...messages, { role: "user", content: wrappedInstruction }];
@@ -1015,7 +1022,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
       const combinedRaw = `${fullDossierContextCache}\n\n=== NACHGEREICHTE DATEI (${file.name}) ===\n${extractedText}`.substring(0, 250000);
       setFullDossierContextCache(combinedRaw);
 
-      const prompt = `Hier ist der nachgereichte Volltext aus der Datei "${file.name}":\n\n${extractedText.substring(0, 200000)}\n\nBitte arbeite diese neuen Fakten sofort unter Beachtung der Fallakte und der Universellen Gesetze der Juristischen Methodenlehre in den versandfertigen Schriftsatz ein und gib den kompletten, aktualisierten Schriftsatz-Text (ohne Markdown-Sternchen **) zur erneuten Prüfung durch Spiegel-Kanzlei Omega und den Revisionssenat aus.`;
+      const prompt = `Hier ist der nachgereichte Volltext aus der Datei "${file.name}":\n\n${extractedText.substring(0, 200000)}\n\nBitte arbeite diese neuen Fakten sofort unter Beachtung der gesamten Aktenlage und des passenden Tonfalls in das versandfertige Schreiben ein und gib den kompletten, aktualisierten Brieftext (ohne Markdown-Sternchen **) zur erneuten Qualitätsprüfung aus.`;
 
       const updatedHistory = [...messages, { role: "user", content: prompt }];
       setMessages(updatedHistory);
@@ -1041,7 +1048,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
     const rawContent = approvedCleanDraft || (lastAssistantMsg ? extractCleanLetterBody(lastAssistantMsg.content) : "");
 
     if (!rawContent || rawContent.trim() === "") {
-      setErrorMsg("Kein freigegebener Schriftsatz-Text zur Übergabe gefunden.");
+      setErrorMsg("Kein freigegebener Entwurfstext zur Übergabe gefunden.");
       return;
     }
 
@@ -1049,12 +1056,12 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
     wvDate.setDate(wvDate.getDate() + 14);
     const wvIso = wvDate.toISOString().split('T')[0];
 
-    const chosenTitlesShort = strategyBriefing && selectedOptionIds.length > 0
-      ? strategyBriefing.options
-          .filter(o => selectedOptionIds.includes(o.id))
-          .map(o => `Option ${o.number}`)
-          .join(" + ")
-      : "Revisions-geprüft";
+    const chosenSingleOpt = strategyBriefing && selectedOptionIds.length > 0
+      ? strategyBriefing.options.find(o => o.id === selectedOptionIds[0])
+      : null;
+    const chosenTitlesShort = chosenSingleOpt
+      ? `Option ${chosenSingleOpt.number}`
+      : "Geprüft";
 
     // Für Vollzugänge (Jens & Nico): Reiner, ungestempelter Schriftsatz! Nur für reine Demo-Tester (!hasFullAccess) der Muster-Stempel.
     const finalExportText = hasFullAccess
@@ -1072,8 +1079,8 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
 
     const ausgangsJson = {
       typ: "Ausgang",
-      aktion: `Schriftsatz (${chosenTitlesShort} – Freigegeben) zum Versand`,
-      thema: dossier?.thema || "Schriftsatz",
+      aktion: `Antwortschreiben (${chosenTitlesShort} – Freigegeben) zum Versand`,
+      thema: dossier?.thema || "Antwortschreiben",
       aktenzeichen: dossier?.aktenzeichen || "",
       kontakt: dossier?.kontakt || "",
       ansprechpartner: dossier?.ansprechpartner || "",
@@ -1100,7 +1107,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
   };
 
   const handleResetChatMemory = async () => {
-    if (!window.confirm("Gespeicherten War-Room-Verlauf dieser Akte löschen und Lagebesprechung mit der aktuellen Fallakte komplett neu starten?")) {
+    if (!window.confirm("Gespeicherten Verlauf dieser Akte zurücksetzen und die Analyse mit der aktuellen Akte komplett neu starten?")) {
       return;
     }
     await startFreshAnalysis(hasFullAccess, isPrimaryOwner, sessionUserMeta);
@@ -1129,17 +1136,24 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
 
   const displayMandantName =
     dossier?.unsere_firma ||
-    (isPrimaryOwner ? "Jens Wilsdorf" : sessionUserMeta?.firma || "Mandant");
+    (isPrimaryOwner ? "Jens Wilsdorf" : sessionUserMeta?.firma || "Unternehmen");
 
   const kanzleiStations = [
-    { id: 1, title: "1. Kanzlei Alpha (Entwurf)", shortTitle: "1. Alpha", desc: "Minto-BLUF & Spezialisten-Board" },
-    { id: 2, title: "2. Spiegel-Kanzlei Omega", shortTitle: "2. Omega", desc: `Gegenprüfung & In-Memory-Patch (Runde ${liveRound}/${liveMaxRounds})` },
-    { id: 3, title: "3. Delta-Zusammenführung", shortTitle: "3. Delta", desc: "Deterministischer Patch-Einbau" },
-    { id: 4, title: "4. Revisionssenat", shortTitle: "4. Senat", desc: "Richterliche Endabnahme & Freigabe" }
+    { id: 1, title: "1. Erstentwurf", shortTitle: "1. Entwurf", desc: "Struktur & Kernaussage ausarbeiten" },
+    { id: 2, title: "2. Gegenprüfung", shortTitle: "2. Prüfung", desc: `Fakten-, Fristen- & Risiko-Check (Runde ${liveRound}/${liveMaxRounds})` },
+    { id: 3, title: "3. Feinabgleich", shortTitle: "3. Abgleich", desc: "Präzisions-Korrekturen einbauen" },
+    { id: 4, title: "4. Endfreigabe", shortTitle: "4. Freigabe", desc: "Qualitätsabnahme für das Cockpit" }
   ];
 
   const allFourGreen = !isLoading && liveStage === 5 && isJudgeApproved;
-  const visibleChatMessages = messages.filter((m, idx) => !(idx === 0 && m.role === "user" && m.content.includes("Analysiere diese vollständige")) && !(idx === 0 && m.role === "user" && m.content.includes("Analysiere dieses vollständige")));
+  const visibleChatMessages = messages.filter(
+    (m, idx) =>
+      !(
+        idx === 0 &&
+        m.role === "user" &&
+        (m.content.includes("Analysiere diese vollständige") || m.content.includes("Analysiere dieses vollständige"))
+      )
+  );
   const hasDraftMessages = visibleChatMessages.some((m) => m.role === "assistant");
 
   const counselBadgeLabel = strategyBriefing?.counsel_type === "STEUERBERATER"
@@ -1166,7 +1180,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                 }}
               />
               <h2 className={`text-sm sm:text-lg font-extrabold ${textTitle} tracking-wide uppercase truncate`}>
-                {isMobileScreen ? "KANZLEI-WAR-ROOM" : "SMARTSONAR – STRATEGISCHER KANZLEI-WAR-ROOM"}
+                {isMobileScreen ? "STRATEGIE- & PRÜF-CENTER" : "SMARTSONAR – STRATEGIE- & PRÜF-CENTER"}
               </h2>
               {!hasFullAccess && !isMobileScreen && (
                 <span className="px-2.5 py-1 rounded text-[11px] font-extrabold bg-slate-800 text-amber-400 border border-amber-500/50 whitespace-nowrap">
@@ -1176,7 +1190,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
             </div>
             {(!isMobileScreen || mobileHeaderExpanded) && (
               <p className={`text-[11px] sm:text-xs ${textSub} truncate`}>
-                Fallakte aktiv | AZ: {dossier?.aktenzeichen || "Neu"} | Gegenpartei: {dossier?.kontakt || "Behörde"} | Mandant: {displayMandantName} | Quellen: {loadedDocsCount}
+                Akte aktiv | AZ/Ref: {dossier?.aktenzeichen || "Neu"} | Gegenpartei: {dossier?.kontakt || "Kontakt"} | Absender: {displayMandantName} | Quellen: {loadedDocsCount}
               </p>
             )}
           </div>
@@ -1222,16 +1236,6 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                 >
                   <span>Claude Sonnet {!hasFullAccess ? "(Pro)" : ""}</span>
                 </button>
-
-                {!isMobileScreen && (
-                  <div
-                    className={`${headerBtnBase} ${
-                      isDark ? "bg-slate-900 border-slate-700 text-slate-300" : "bg-white border-slate-300 text-slate-700"
-                    } select-none`}
-                  >
-                    <span>Fallakte + Alpha/Omega AKTIV</span>
-                  </div>
-                )}
 
                 <button
                   type="button"
@@ -1282,19 +1286,19 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
               <span style={{ color: "#f59e0b" }} className="text-[11px] sm:text-xs font-extrabold uppercase tracking-wider">
                 {isMobileScreen
                   ? `PRÜFKETTE LÄUFT (STATION ${liveStage}/4)...`
-                  : "KANZLEI ALPHA, SPIEGEL-KANZLEI OMEGA & REVISIONSSENAT ARBEITEN – ÜBERGABE WIRD NACH FREIGABE (4X GRÜN) AKTIVIERT..."}
+                  : "ENTWURF, GEGENPRÜFUNG & QUALITÄTSABGLEICH LAUFEN – ÜBERGABE WIRD NACH FREIGABE (4X GRÜN) AKTIVIERT..."}
               </span>
             ) : allFourGreen ? (
               <span style={{ color: "#10b981" }} className="text-[11px] sm:text-xs font-extrabold uppercase tracking-wider">
                 {isMobileScreen
                   ? "4/4 GRÜN – FREIGABE ERTEILT!"
-                  : "ALLE 4 STATIONEN GRÜN & VOM REVISIONSSENAT ABGENOMMEN – ÜBERGABE ANS COCKPIT IST FREIGESCHALTET!"}
+                  : "ALLE 4 STATIONEN GRÜN & QUALITÄTSGEPRÜFT – ÜBERGABE ANS COCKPIT IST FREIGESCHALTET!"}
               </span>
             ) : (
               <span className={`text-[11px] sm:text-xs font-extrabold uppercase tracking-wider ${textTitle}`}>
                 {isMobileScreen
-                  ? "SCHRITT 1: UNTEN STRATEGIE-OPTION(EN) WÄHLEN:"
-                  : "SCHRITT 1: BITTE WÄHLEN SIE UNTEN IN DER LAGEBESPRECHUNG IHRE STRATEGIE (ODER KOMBINATION) AUS!"}
+                  ? "SCHRITT 1: UNTEN GEWÜNSCHTE OPTION WÄHLEN:"
+                  : "SCHRITT 1: BITTE WÄHLEN SIE UNTEN IN DER AUSWERTUNG DIE GEWÜNSCHTE HANDLUNGSOPTION AUS!"}
               </span>
             )}
           </div>
@@ -1401,14 +1405,14 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
               <div className={`flex items-center justify-between flex-wrap gap-2 border-b pb-3 ${borderHeader}`}>
                 <div>
                   <h3 className={`text-sm sm:text-base font-extrabold uppercase tracking-wide ${textTitle}`}>
-                    CHEFABTEILUNGS-LAGEBESPRECHUNG & STRATEGIE-WAHL
+                    SACHSTANDS-AUSWERTUNG & STRATEGIE-WAHL
                   </h3>
                   <p className={`text-xs ${textSub}`}>
-                    Vorprüfung der gesamten Fallakte durch das einberufene Spezialisten-Board (Mehrfachauswahl / Kombination möglich)
+                    Strukturierte Vorprüfung der gesamten Akte (bitte genau 1 Option auswählen)
                   </p>
                 </div>
                 <span className={`px-2.5 py-1 rounded text-xs font-bold border ${borderModal} ${textSub}`}>
-                  Auswahl aktiv: {selectedOptionIds.length}
+                  {selectedOptionIds.length > 0 ? "1 Option gewählt" : "Bitte Option wählen"}
                 </span>
               </div>
 
@@ -1451,7 +1455,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
 
                 <div className={`w-full p-3.5 sm:p-4 rounded-lg border ${borderModal} ${isDark ? "bg-slate-900" : "bg-slate-50"} space-y-2`}>
                   <div className={`text-xs font-extrabold uppercase tracking-wide ${textTitle}`}>
-                    2. Gefundene Hebel & Wirtschaftlichkeits-Check:
+                    2. Wichtige Ansatzpunkte & Wirtschaftlichkeits-Check:
                   </div>
                   <ul className={`text-xs sm:text-[13px] leading-relaxed space-y-1.5 list-disc pl-5 break-words ${isDark ? "text-slate-200" : "text-slate-800"}`}>
                     {(strategyBriefing.weaknesses_found || []).map((w, idx) => (
@@ -1469,7 +1473,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                   }}
                   className="p-3.5 rounded-lg border text-xs sm:text-[13px] leading-relaxed"
                 >
-                  <strong style={{ color: "#10b981" }} className="uppercase">Empfehlung des Leitenden Chefpartners: </strong>
+                  <strong style={{ color: "#10b981" }} className="uppercase">Strategie-Empfehlung: </strong>
                   <span className={isDark ? "text-slate-200" : "text-slate-800"}>
                     {strategyBriefing.recommended_combination_hint}
                   </span>
@@ -1478,7 +1482,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
 
               <div>
                 <div className={`text-xs font-bold uppercase tracking-wider mb-2.5 ${textSub}`}>
-                  Wählen Sie 1 Option oder eine Kombination aus mehreren Optionen durch Antippen/Anklicken aus:
+                  Wählen Sie die gewünschte Handlungsoption durch Antippen / Anklicken aus:
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
@@ -1500,9 +1504,10 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                           <div className="flex items-start justify-between gap-2">
                             <div className="flex items-center gap-2 min-w-0">
                               <input
-                                type="checkbox"
+                                type="radio"
+                                name="sonar_strategy_single_option"
                                 checked={isSelected}
-                                onChange={() => {}}
+                                onChange={() => toggleOptionSelection(opt.id)}
                                 className="w-4 h-4 accent-[#fbbf24] cursor-pointer flex-shrink-0"
                               />
                               <span className={`font-extrabold text-sm break-words ${textTitle}`}>{opt.title}</span>
@@ -1550,7 +1555,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                   value={briefingCustomNote}
                   onChange={(e) => setBriefingCustomNote(e.target.value)}
                   disabled={isLoading}
-                  placeholder="Optionaler Zusatz für die Ausarbeitung (z.B. besondere Sachverhaltsdetails oder ergänzende Mandanten-Vorgaben)..."
+                  placeholder="Optionaler Zusatz für die Ausarbeitung (z. B. besondere Details, Tonfall oder konkrete Vorgaben)..."
                   className={`w-full rounded-lg px-3.5 py-2.5 text-xs border focus:outline-none focus:border-[#fbbf24] ${inputBg}`}
                 />
 
@@ -1566,9 +1571,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                   }}
                   className="w-full py-3.5 px-4 sm:px-5 rounded-lg font-extrabold text-xs sm:text-sm hover:opacity-95 transition disabled:opacity-50 cursor-pointer flex items-center justify-center uppercase tracking-wide text-center"
                 >
-                  {selectedOptionIds.length > 1
-                    ? `Ausgewählte Optionen (${selectedOptionIds.length}) durch Kanzlei Alpha & Omega ausarbeiten`
-                    : "Ausgewählte Option durch Kanzlei Alpha & Omega ausarbeiten"}
+                  Ausgewählte Option jetzt ausarbeiten & prüfen lassen
                 </button>
               </div>
             </div>
@@ -1581,8 +1584,8 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
               <div key={idx} className="flex flex-col w-full items-start relative">
                 <div className={`text-xs font-bold ${textSub} mb-1.5 px-1 uppercase tracking-wider text-left`}>
                   {isUser
-                    ? "Mandant / Beschluss aus der Lagebesprechung"
-                    : `Kanzlei Alpha • Spiegel-Kanzlei Omega • Revisionssenat (${hasFullAccess && selectedEngine === "claude" ? "Claude Sonnet" : "Gemini Pro"})`}
+                    ? "Vorgabe / Gewählte Strategie"
+                    : `Ausgearbeiteter & geprüfter Entwurf (${hasFullAccess && selectedEngine === "claude" ? "Claude Sonnet" : "Gemini Pro"})`}
                 </div>
                 <div
                   className={`w-full text-left rounded-lg px-4 sm:px-6 py-4 sm:py-5 whitespace-pre-wrap break-words leading-relaxed border relative overflow-hidden ${bgCard}`}
@@ -1624,18 +1627,18 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
             >
               <div className="flex items-center justify-between flex-wrap gap-2">
                 <h3 style={{ color: "#10b981" }} className="text-sm sm:text-base font-extrabold uppercase tracking-wide">
-                  ALLE 4 STATIONEN GRÜN – SCHRIFTSATZ DURCH REVISIONSSENAT FREIGEGEBEN
+                  ALLE 4 STATIONEN GRÜN – ENTWURF GEPRÜFT & FREIGEGEBEN
                 </h3>
                 <span
                   style={{ backgroundColor: "#10b981", color: "#000000" }}
                   className="px-3 py-1 rounded text-xs font-extrabold uppercase"
                 >
-                  REVISIONS-FREIGABE ERTEILT
+                  FREIGABE ERTEILT
                 </span>
               </div>
 
               <p className={`text-xs leading-relaxed ${isDark ? "text-slate-200" : "text-slate-800"}`}>
-                Ihr Schriftsatz wurde auf Basis der Fallakte durch Kanzlei Alpha ausgearbeitet, von der Spiegel-Kanzlei Omega kontradiktorisch geprüft und vom Revisionssenat abgenommen. Klicken Sie jetzt auf „Ins Cockpit übergeben“, um den Entwurf in die Aktenansicht zu übernehmen.
+                Ihr Antwortschreiben wurde auf Basis der gesamten Akte ausgearbeitet, gegen Fakten und Fristen geprüft und freigegeben. Klicken Sie jetzt auf „Ins Cockpit übergeben“, um den Entwurf direkt in die Aktenansicht zu übernehmen.
               </p>
 
               <div className="flex flex-wrap gap-2.5 pt-1">
@@ -1701,7 +1704,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                 placeholder={
                   isMobileScreen
                     ? "Korrektur-Anweisung eingeben..."
-                    : "Optionaler Eingriff / Korrektur-Anweisung zum Schriftsatz (löst erneute Prüfung durch Spiegel-Kanzlei Omega aus)..."
+                    : "Optionale Korrektur-Anweisung zum Entwurf (startet automatisch eine erneute Qualitätsprüfung)..."
                 }
                 disabled={isLoading}
                 className={`flex-1 min-w-[160px] rounded-lg px-3.5 h-[38px] sm:h-[42px] text-xs sm:text-sm border focus:outline-none focus:border-[#fbbf24] transition disabled:opacity-50 ${inputBg}`}
@@ -1754,13 +1757,13 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
               }`}
               title={
                 allFourGreen
-                  ? "Schriftsatz ist vom Revisionssenat freigegeben – jetzt ins Cockpit übergeben"
-                  : "Wird freigeschaltet, sobald die Prüfung nach der Lagebesprechung abgeschlossen ist (4x Grün)"
+                  ? "Entwurf ist geprüft und freigegeben – jetzt ins Cockpit übergeben"
+                  : "Wird freigeschaltet, sobald Ausarbeitung und Qualitätsprüfung abgeschlossen sind (4x Grün)"
               }
             >
               {allFourGreen
                 ? "Ins Cockpit übergeben"
-                : (isMobileScreen ? "Erst 4x Grün abwarten" : "Ins Cockpit übergeben (Erst Lagebesprechung & 4x Grün)")}
+                : (isMobileScreen ? "Erst 4x Grün abwarten" : "Ins Cockpit übergeben (Erst Option wählen & 4x Grün)")}
             </button>
           </div>
         </div>
