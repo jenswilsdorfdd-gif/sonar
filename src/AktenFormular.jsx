@@ -112,13 +112,13 @@ export default function AktenFormular({
   // --- STRIKTE VOLLZUGANGS-ERKENNUNG (PRIMÄRER OWNER JENS + PARTNER-VOLLZUGANG NICO) ---
   const isFullAccessUser = isFullAccessSession(session);
 
-  // --- CLICK-WRAP PFLICHT-BESTÄTIGUNG VOR VERSAND (HUMAN-IN-THE-LOOP) ---
-  const [isLegalConfirmed, setIsLegalConfirmed] = useState(isFullAccessUser);
+  // --- CLICK-WRAP PFLICHT-BESTÄTIGUNG VOR VERSAND (HUMAN-IN-THE-LOOP: IMMER BEWUSST SETZEN!) ---
+  const [isLegalConfirmed, setIsLegalConfirmed] = useState(false);
 
-  // Setzt die Click-Wrap-Checkbox beim Wechsel einer Akte oder des Modus für Nicht-Vollzugänge automatisch auf false zurück
+  // Setzt die Pflicht-Bestätigung beim Wechsel einer Akte oder des Modus für ALLE Nutzer konsequent auf false zurück
   useEffect(() => {
-    setIsLegalConfirmed(isFullAccessUser);
-  }, [selectedAkteId, modus, isFullAccessUser]);
+    setIsLegalConfirmed(false);
+  }, [selectedAkteId, modus]);
 
   // --- STATES & REFS FÜR DIE ZWEISTUFIGE DEMO-VERSAND-SICHERHEITSSPERRE ---
   const [demoVersandWarningStep, setDemoVersandWarningStep] = useState(0); // 0 = geschlossen, 1 = Stufe 1, 2 = Stufe 2 (Letzte Warnung)
@@ -179,9 +179,7 @@ export default function AktenFormular({
     }
     setDemoVersandWarningStep(0);
     setPendingDemoKanal(null);
-    if (!isFullAccessUser) {
-      setIsLegalConfirmed(false);
-    }
+    setIsLegalConfirmed(false);
     handleResendVersand(kanalTyp);
   };
 
@@ -516,9 +514,7 @@ export default function AktenFormular({
     setTaskIban('');
     setTaskVwz('');
     setTaskNotiz('');
-    if (!isFullAccessUser) {
-      setIsLegalConfirmed(false);
-    }
+    setIsLegalConfirmed(false);
 
     if (typeof handleSpeichernCheck === 'function') {
       handleSpeichernCheck(e);
@@ -535,7 +531,7 @@ export default function AktenFormular({
     ? (gegnerEmail || 'Unbekannte E-Mail')
     : (gegnerFax || 'Unbekannte Faxnummer');
   const demoBehoerdenLabel = gegnerName || 'die eingetragene Behörde / Gegenpartei';
-  const demoKanalLabel = pendingDemoKanal === 'email' ? 'E-Mail (Resend)' : 'E-Fax (Simple-Fax)';
+  const demoKanalLabel = pendingDemoKanal === 'email' ? 'E-Mail' : 'E-Fax';
   const testerLoginEmailPreview = session?.user?.email ? String(session.user.email).trim() : '';
 
   const activeVorgaengeCount =
@@ -1204,9 +1200,9 @@ export default function AktenFormular({
                     justifyContent: 'center',
                     gap: '6px'
                   }}
-                  title={!isLegalConfirmed ? 'Bitte bestätigen Sie zuerst die eigenverantwortliche Prüfung des Entwurfs.' : 'Schreiben per E-Mail (Resend) versenden'}
+                  title={!isLegalConfirmed ? 'Bitte bestätigen Sie zuerst die eigenverantwortliche Prüfung des Entwurfs.' : 'Schreiben per E-Mail versenden'}
                 >
-                  <Icon name="send" size={16} /> E-Mail senden (Resend)
+                  <Icon name="send" size={16} /> E-Mail senden
                 </button>
               </div>
 
@@ -1233,9 +1229,9 @@ export default function AktenFormular({
                     justifyContent: 'center',
                     gap: '6px'
                   }}
-                  title={!isLegalConfirmed ? 'Bitte bestätigen Sie zuerst die eigenverantwortliche Prüfung des Entwurfs.' : 'Schreiben per E-Fax (Simple-Fax) versenden'}
+                  title={!isLegalConfirmed ? 'Bitte bestätigen Sie zuerst die eigenverantwortliche Prüfung des Entwurfs.' : 'Schreiben per E-Fax versenden'}
                 >
-                  <Icon name="phone" size={16} /> E-Fax (Simple-Fax)
+                  <Icon name="phone" size={16} /> E-Fax
                 </button>
               </div>
 
