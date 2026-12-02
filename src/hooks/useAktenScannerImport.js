@@ -17,6 +17,12 @@ import {
   extractTextFromPDF,
   fileToBase64
 } from '../utils/aktenHelpers';
+import {
+  checkPrivacyGateForScanner,
+  createPrivacySession,
+  PRIVACY_TOKEN_AI_INSTRUCTION
+} from '../utils/privacyMasker';
+import { PRIMARY_OWNER_USER_ID } from '../config/authRoles';
 
 export function useAktenScannerImport({
   session,
@@ -441,11 +447,22 @@ export function useAktenScannerImport({
     handleJsonImportRef.current = handleJsonImport;
   }, [handleJsonImport]);
 
-  // --- BROWSER-BASIERTE WEB-INGEST-PIPELINE (SCANNER-ERSATZ IM WEB-COCKPIT) ---
+  // --- BROWSER-BASIERTE WEB-INGEST-PIPELINE (INKL. STAMMDATEN-PFLICHTSCHRANKE & LOKALER KI-SCHWÄRZUNG) ---
   const handleWebScannerIngest = async (selectedFiles = null) => {
     const targetList = selectedFiles || dateien;
     if (!targetList || targetList.length === 0) {
       showToast('Bitte wähle zuerst eine PDF- oder MD-Datei aus!', 'warning');
+      return;
+    }
+
+    // 1. STAMMDATEN-PFLICHTSCHRANKE: Prüft, ob im Reiter „WIR“ mindestens ein eigenes Unternehmens-/Mandantenprofil hinterlegt ist
+    const gateCheck = checkPrivacyGateForScanner(mandanten);
+    if (!gateCheck.allowed) {
+      window.alert(gateCheck.reason);
+      showToast(
+        'KI-Scan gesperrt: Bitte speichere zuerst deine eigenen Stammdaten im Reiter „WIR“, damit sensible Klardaten vorab geschwärzt werden können.',
+        'warning'
+      );
       return;
     }
 
@@ -460,7 +477,7 @@ export function useAktenScannerImport({
     }
 
     setWebScanLaedt(true);
-    setWebScanStatus(`1/3 Lese Dokument "${primaryFile.name}" aus...`);
+    setWebScanStatus(`1/3 Lese Dokument "${primaryFile.name}" lokal aus...`);
 
     try {
       let extractedText = '';
@@ -474,7 +491,21 @@ export function useAktenScannerImport({
         }
 
         if (!extractedText || extractedText.replace(/--- Seite \d+ ---/g, '').trim().length < 50) {
-          setWebScanStatus(`1/3 Bild-Scan erkannt – aktiviere KI-Vision-OCR für "${primaryFile.name}"...`);
+          // Datenschutz-Rückfrage bei reinen Bild-PDFs ohne lokale Textschicht (da Pixel im Browser nicht blind geschwärzt werden können)
+          const allowVisionOcr = window.confirm(
+            'DATENSCHUTZ-HINWEIS (Reiner Bild-Scan ohne Textschicht erkannt):\n\n' +
+            `Die Datei „${primaryFile.name}“ enthält keinen auslesbaren digitalen Text, sondern nur gescannte Bildseiten. ` +
+            'Bei reinen Bilddateien ist eine lokale Vorab-Schwärzung im Browser technisch noch nicht möglich.\n\n' +
+            'Soll für dieses Dokument dennoch die Cloud-Vision-Texterkennung (OCR) ausgeführt werden?'
+          );
+          if (!allowVisionOcr) {
+            setWebScanLaedt(false);
+            setWebScanStatus('');
+            showToast('KI-Scan abgebrochen (Bild-PDF ohne Textschicht wurde nicht übertragen).', 'warning');
+            return;
+          }
+
+          setWebScanStatus(`1/3 Bild-Scan bestätigt – aktiviere KI-Vision-OCR für "${primaryFile.name}"...`);
           extractedText = '';
           pdfBase64 = await fileToBase64(primaryFile);
         }
@@ -482,12 +513,30 @@ export function useAktenScannerImport({
         extractedText = await primaryFile.text();
       }
 
-      setWebScanStatus('2/3 Sende Dokument zur forensischen KI-Triage...');
+      // 2. LOKALE KI-PSEUDONYMISIERUNG (SCHWÄRZUNG ALLER STAMMDATEN AUS WIR & GEGNER VOR CLOUD-ÜBERGABE)
+      const privacySession = createPrivacySession({
+        mandanten,
+        gegnerListe
+      });
+
+      let textForAi = '';
+      if (extractedText) {
+        const rawExcerpt = extractedText.substring(0, 12000);
+        const maskedExcerpt = privacySession.maskText(rawExcerpt);
+        textForAi = `${PRIVACY_TOKEN_AI_INSTRUCTION}\n${maskedExcerpt}`;
+      }
+
+      const maskedCount = privacySession.getMaskedCount();
+      setWebScanStatus(
+        maskedCount > 0 && !pdfBase64
+          ? `2/3 ${maskedCount} Stammdaten-Merkmale lokal geschwärzt – sende zur KI-Triage...`
+          : '2/3 Sende Dokument zur forensischen KI-Triage...'
+      );
 
       const { data: triageRes, error: triageErr } = await supabase.functions.invoke('sonar-ai-triage', {
         body: {
           mode: 'ingestion',
-          text: extractedText ? extractedText.substring(0, 12000) : '',
+          text: textForAi,
           pdf_base64: pdfBase64 || undefined
         }
       });
@@ -512,6 +561,9 @@ export function useAktenScannerImport({
       if (!parsedData || typeof parsedData !== 'object') {
         throw new Error('KI-Triage hat kein gültiges JSON zurückgegeben.');
       }
+
+      // 3. LOKALE RÜCKÜBERSETZUNG: Wandelt alle SONAR_PRIV_...-Platzhalter im Browser wieder 1:1 in die echten Klardaten zurück!
+      parsedData = privacySession.unmaskDeep(parsedData);
 
       const ocrFallback = parsedData.extracted_ocr_text || parsedData.raw_text || '';
       delete parsedData.extracted_ocr_text;
@@ -553,7 +605,10 @@ export function useAktenScannerImport({
         .from('dokumente')
         .upload(finalMdName, mdBlob, { contentType: 'text/markdown;charset=utf-8', upsert: true });
 
-      await syncToGithub(finalMdName, mdContentToStore, uploadedPublicPdfUrl, 'web_scan', showToast);
+      // GitHub-Sync strikt nur für den primären System-Owner (Jens), niemals für Demo-Tester oder Partner-Accounts!
+      if (session?.user?.id === PRIMARY_OWNER_USER_ID) {
+        await syncToGithub(finalMdName, mdContentToStore, uploadedPublicPdfUrl, 'web_scan', showToast);
+      }
 
       if (uploadedPublicPdfUrl) {
         parsedData.pdf_url = uploadedPublicPdfUrl;
@@ -573,7 +628,7 @@ export function useAktenScannerImport({
       }
 
       showToast(
-        `Web-Scan abgeschlossen!\nTwin-Storage angelegt: ${finalPdfName}\nAlle Felder wurden automatisch befüllt.`,
+        `Web-Scan datenschutzkonform abgeschlossen!\nTwin-Storage angelegt: ${finalPdfName}\nAlle Felder wurden automatisch befüllt.`,
         'success'
       );
     } catch (err) {
