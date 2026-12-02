@@ -334,6 +334,14 @@ export default function Wissensspeicher({ theme, wissenEintraege, mandanten, geg
     }
 
     setLaedt(true);
+    const { data: liveAuth } = await supabase.auth.getUser();
+    const effectiveUid = currentUserId || liveAuth?.user?.id;
+    if (!effectiveUid) {
+      setLaedt(false);
+      showToast('Keine gültige Benutzersitzung – Upload abgebrochen.', 'error');
+      return;
+    }
+
     const gesamt = bulkDateien.length;
     let currentStep = 0;
     const timestamp = Date.now();
@@ -365,7 +373,7 @@ export default function Wissensspeicher({ theme, wissenEintraege, mandanten, geg
         }
 
         await supabase.from('wissensdatenbank').insert([{
-          ...(currentUserId ? { user_id: currentUserId } : {}),
+          user_id: effectiveUid,
           datei_name: newFileName,
           firma: bulkFirma || 'Allgemein',
           inhalt_text: finalDbText,
@@ -419,7 +427,7 @@ export default function Wissensspeicher({ theme, wissenEintraege, mandanten, geg
           const pubUrl = linkData.publicUrl;
 
           await supabase.from('wissensdatenbank').insert([{
-            ...(currentUserId ? { user_id: currentUserId } : {}),
+            user_id: effectiveUid,
             datei_name: newFileName,
             firma: bulkFirma || 'Allgemein',
             inhalt_text: needsMdGeneration ? extrahierterText.substring(0, 8000) : `Dokument: ${newFileName}`,
@@ -443,7 +451,7 @@ export default function Wissensspeicher({ theme, wissenEintraege, mandanten, geg
             }
 
             await supabase.from('wissensdatenbank').insert([{
-              ...(currentUserId ? { user_id: currentUserId } : {}),
+              user_id: effectiveUid,
               datei_name: mdFileName,
               firma: bulkFirma || 'Allgemein',
               inhalt_text: extrahierterText.substring(0, 8000),
@@ -478,11 +486,17 @@ export default function Wissensspeicher({ theme, wissenEintraege, mandanten, geg
     );
   };
 
+  const darfEintragLoeschen = (eintrag) => {
+    if (!eintrag) return false;
+    if (isPrimaryOwnerUser) return true;
+    return Boolean(currentUserId && eintrag.user_id === currentUserId && !isGlobalCourtEntry(eintrag));
+  };
+
   const loescheWissenEintrag = async (eintrag) => {
     if (!eintrag || !eintrag.id) return;
 
-    if (isGlobalCourtEntry(eintrag) && !isPrimaryOwnerUser) {
-      showToast("Globale Gerichtsentscheidungen sind schreibgeschützt.", "warning");
+    if (!darfEintragLoeschen(eintrag)) {
+      showToast("Nur eigene Dokumente können gelöscht werden.", "warning");
       return;
     }
 
@@ -501,7 +515,12 @@ export default function Wissensspeicher({ theme, wissenEintraege, mandanten, geg
       }
     }
 
-    await supabase.from('wissensdatenbank').delete().eq('id', eintrag.id);
+    let delQuery = supabase.from('wissensdatenbank').delete().eq('id', eintrag.id);
+    if (!isPrimaryOwnerUser) {
+      delQuery = delQuery.eq('user_id', currentUserId);
+    }
+    await delQuery;
+
     showToast(`${isMd ? 'MD' : 'PDF'}-Eintrag gelöscht.`, 'success');
     ladeDaten();
   };
@@ -881,7 +900,7 @@ export default function Wissensspeicher({ theme, wissenEintraege, mandanten, geg
                 <tbody>
                   {sichtbareListe.length > 0 ? (
                     sichtbareListe.map(w => {
-                      const darfLoeschen = isPrimaryOwnerUser || !isGlobalCourtEntry(w);
+                      const darfLoeschen = darfEintragLoeschen(w);
                       return (
                         <tr key={w.id} style={{ borderBottom: `1px solid ${theme.border}`, transition: 'background 0.2s' }}>
                           <td style={{ padding: '12px 14px', minWidth: 0, overflow: 'hidden', verticalAlign: 'top' }}>
@@ -973,7 +992,7 @@ export default function Wissensspeicher({ theme, wissenEintraege, mandanten, geg
             <div style={{ display: 'flex', flexDirection: 'column' }}>
               {sichtbareListe.length > 0 ? (
                 sichtbareListe.map(w => {
-                  const darfLoeschen = isPrimaryOwnerUser || !isGlobalCourtEntry(w);
+                  const darfLoeschen = darfEintragLoeschen(w);
                   return (
                     <div key={w.id} style={{ padding: '15px', borderBottom: `1px solid ${theme.border}`, display: 'flex', flexDirection: 'column', gap: '8px' }}>
                       {w.dokument_url ? (
