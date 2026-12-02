@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { supabase } from "./supabaseClient";
 import { buildCompactWarRoomIndex } from "./utils/fallakteBuilder";
 import { PRIMARY_OWNER_USER_ID, isFullAccessIdentity } from "./config/authRoles";
+import { createPrivacySession, PRIVACY_TOKEN_AI_INSTRUCTION } from "./utils/privacyMasker";
 
 // --- PDF.js Import für die clientseitige Extraktion im Modal ---
 import * as pdfjsLib from 'pdfjs-dist';
@@ -79,8 +80,42 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
   const chatBottomRef = useRef(null);
   const inputFieldRef = useRef(null);
   const abortRunRef = useRef(0);
+  const privacySessionRef = useRef(null);
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  // Erzeugt oder aktualisiert die lokale Schwärzungs-Session auf Basis der Stamm- & Dossier-Daten
+  const ensurePrivacySession = async (targetDossier = dossier) => {
+    let dbMandanten = Array.isArray(targetDossier?.mandanten_snapshot)
+      ? targetDossier.mandanten_snapshot
+      : [];
+    let dbGegner = Array.isArray(targetDossier?.gegner_snapshot)
+      ? targetDossier.gegner_snapshot
+      : [];
+
+    if (dbMandanten.length === 0 || dbGegner.length === 0) {
+      try {
+        const [{ data: mRows }, { data: gRows }] = await Promise.all([
+          dbMandanten.length === 0 ? supabase.from("mandanten").select("*") : Promise.resolve({ data: dbMandanten }),
+          dbGegner.length === 0 ? supabase.from("gegner").select("*") : Promise.resolve({ data: dbGegner })
+        ]);
+        if (Array.isArray(mRows) && mRows.length > 0) dbMandanten = mRows;
+        if (Array.isArray(gRows) && gRows.length > 0) dbGegner = gRows;
+      } catch (_e) {
+        // Fallback auf Dossier-Felder
+      }
+    }
+
+    const sess = createPrivacySession({
+      mandanten: dbMandanten,
+      gegnerListe: dbGegner,
+      extraContext: targetDossier || {}
+    });
+    privacySessionRef.current = sess;
+    return sess;
+  };
+
+
 
   // Überwacht Bildschirmgröße sowie ein ggf. aktives 1/3-Desktop-Hilfe-Dock
   useEffect(() => {
@@ -147,8 +182,11 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
     return s.trim();
   };
 
-  // Automatischer Retry-Wrapper ohne Engine-Swap (bleibt strikt auf der gewählten Engine)
+  // Automatischer Retry-Wrapper inkl. lokaler KI-Schwärzung (vor Versand) & Rückübersetzung (nach Antwort)
   const invokeTriageWithRetry = async (payload, maxAttempts = 2) => {
+    const activePrivacy = privacySessionRef.current || (await ensurePrivacySession(dossier));
+    const safeOutboundPayload = activePrivacy ? activePrivacy.maskDeep(payload) : payload;
+
     let lastError = null;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
@@ -160,7 +198,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
         }
 
         const { data, error } = await supabase.functions.invoke("sonar-ai-triage", {
-          body: payload
+          body: safeOutboundPayload
         });
 
         if (error) {
@@ -176,7 +214,8 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
           continue;
         }
 
-        return { data, error: null };
+        const unmaskedData = activePrivacy ? activePrivacy.unmaskDeep(data) : data;
+        return { data: unmaskedData, error: null };
       } catch (err) {
         lastError = err;
       }
@@ -571,6 +610,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
     }
     setLoadingPhaseText("Vorprüfung: Gesamte Akte (#01..#NN) & relevante Hintergrundquellen werden analysiert...");
     setErrorMsg(null);
+    await ensurePrivacySession(dossier);
 
     const today = new Date().toLocaleDateString('de-DE');
     const defaultFirma = primaryOwnerFlag
@@ -659,7 +699,8 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
       "VOLLSTÄNDIGE AKTENHISTORIE (MASTER-ABLAUFPLAN, BISHERIGE SCHREIBEN & HINTERGRUNDQUELLEN):",
       enrichedContextText.substring(0, 250000),
       "",
-      "Erstelle jetzt die strukturierte Entscheidungsvorlage nach dem SCQA-Framework (inkl. Prüfung auf etwaige Berufsträger-/Vertretungspflicht mandatory_counsel_required / counsel_type / counsel_reason sowie 4 klar abgegrenzten Einzel-Handlungsoptionen mit Kosten/Aufwand, Dauer, Erfolgs-/Zielbewertung, Widerspruchs-Check und Wirtschaftlichkeits-Abwägung) als reines JSON ohne Markdown-Backticks!"
+      "Erstelle jetzt die strukturierte Entscheidungsvorlage nach dem SCQA-Framework (inkl. Prüfung auf etwaige Berufsträger-/Vertretungspflicht mandatory_counsel_required / counsel_type / counsel_reason sowie 4 klar abgegrenzten Einzel-Handlungsoptionen mit Kosten/Aufwand, Dauer, Erfolgs-/Zielbewertung, Widerspruchs-Check und Wirtschaftlichkeits-Abwägung) als reines JSON ohne Markdown-Backticks!",
+      PRIVACY_TOKEN_AI_INSTRUCTION
     ].join("\n");
 
     try {
@@ -769,7 +810,8 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
       "2. AKTENHOHEIT & CHRONOLOGIE: Prüfe anhand des Akten-Masterindex vorab den genauen Stand und welche Schreiben bereits rein- und rausgegangen sind (keine doppelten Erklärungen bei bereits bestätigtem Eingang).",
       "3. FRISTEN-KLARHEIT & NACHWEIS-SCHUTZ: Setze klare, kalendergenaue Fristen; beachte bei behördlichen/streitigen Vorgängen Notfristen (Reaktionsfrist mindestens 7 bis 10 Kalendertage vor Ablauf) sowie Zugangs- und Nachweisfragen.",
       "4. WIDERSPRUCHS- & LIQUIDITÄTSSCHUTZ: Nutze etwaige Widersprüche in bisherigen Schreiben der Gegenseite sachlich für unsere Position und schütze bei streitigen Forderungen konsequent Liquidität und Geschäftsführung.",
-      "5. REINER GESCHÄFTSBRIEF-STIL: Schreibe bei Gesellschaften (GmbH, UG, AG, KG, OHG) in konsistenter 'Wir'-Form. Gib AUSSCHLIESSLICH den reinen, druckfertigen Brieftext aus: KEINE Vorrede, KEINE eckigen Klammern [ ], KEINE Markdown-Sternchen (**), KEINE Rauten (###) und KEINE Markdown-Tabellenstriche (|---|)!"
+      "5. REINER GESCHÄFTSBRIEF-STIL: Schreibe bei Gesellschaften (GmbH, UG, AG, KG, OHG) in konsistenter 'Wir'-Form. Gib AUSSCHLIESSLICH den reinen, druckfertigen Brieftext aus: KEINE Vorrede, KEINE eckigen Klammern [ ], KEINE Markdown-Sternchen (**), KEINE Rauten (###) und KEINE Markdown-Tabellenstriche (|---|)!",
+      PRIVACY_TOKEN_AI_INSTRUCTION
     ].filter(Boolean).join("\n");
 
     const displayHistory = [{ role: "user", content: userDecisionDisplay }];
@@ -791,6 +833,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
         setStrategyBriefing(null);
         setSelectedOptionIds([]);
         setBriefingCustomNote("");
+        await ensurePrivacySession(dossier);
         if (typeof window !== "undefined" && window.innerWidth <= 768) {
           setMobileHeaderExpanded(false);
           setMobileCorrectionOpen(false);
