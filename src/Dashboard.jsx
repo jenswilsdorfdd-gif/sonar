@@ -463,26 +463,39 @@ export default function Dashboard({ session }) {
       .order('name', { ascending: true });
     if (gegnerData) setGegnerListe(gegnerData);
 
-    // Strikt mandantenisolierter Wissensspeicher (eigene Dokumente + globale Gerichts-Streams)
+    // Strikt mandantenisolierter Wissensspeicher (eigene Dokumente + verifizierte globale Gerichts-Streams ohne fremde user_id)
     const { data: wissenData, error: wissenErr } = await supabase
       .from('wissensdatenbank')
       .select('*')
-      .or(`user_id.eq.${uid},firma.eq."Allgemein (Gerichte/Behörden)",datei_name.like.RSS_%`)
+      .or(`user_id.eq.${uid},and(user_id.is.null,firma.eq."Allgemein (Gerichte/Behörden)"),and(user_id.is.null,datei_name.like.RSS_%)`)
       .order('created_at', { ascending: false })
       .limit(1000);
 
+    const filterSafeWissen = (rows) =>
+      (rows || []).filter((r) => {
+        if (r.user_id && r.user_id === uid) return true;
+        if (
+          !r.user_id &&
+          (r.firma === 'Allgemein (Gerichte/Behörden)' ||
+            (r.datei_name && String(r.datei_name).startsWith('RSS_')))
+        ) {
+          return true;
+        }
+        return false;
+      });
+
     if (!wissenErr && wissenData) {
-      setWissenEintraege(wissenData);
+      setWissenEintraege(filterSafeWissen(wissenData));
     } else {
       console.warn("Wissensdatenbank Or-Filter Hinweis, lade per Dual-Fallback:", wissenErr);
       const [{ data: ownWissen }, { data: rssWissen }] = await Promise.all([
         supabase.from('wissensdatenbank').select('*').eq('user_id', uid).order('created_at', { ascending: false }),
-        supabase.from('wissensdatenbank').select('*').like('datei_name', 'RSS_%').order('created_at', { ascending: false }).limit(500)
+        supabase.from('wissensdatenbank').select('*').is('user_id', null).like('datei_name', 'RSS_%').order('created_at', { ascending: false }).limit(500)
       ]);
       const mergedMap = new Map();
       (ownWissen || []).forEach(r => mergedMap.set(r.id, r));
       (rssWissen || []).forEach(r => mergedMap.set(r.id, r));
-      setWissenEintraege(Array.from(mergedMap.values()));
+      setWissenEintraege(filterSafeWissen(Array.from(mergedMap.values())));
     }
   };
 
