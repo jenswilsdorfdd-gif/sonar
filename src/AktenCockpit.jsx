@@ -456,21 +456,23 @@ export default function AktenCockpit({
     autoGenRef
   });
 
-  // Stellt sicher, dass Klicks auf "Laden", "Nachhaken" oder einen Fristen-Alarm die Maske sofort öffnen
+  // Stellt sicher, dass Klicks auf "Laden", "Nachhaken" oder aus der Fallakte das Formular sofort öffnen & direkt zum Kopfbereich scrollen
   const openMaskeWithVorgang = (...args) => {
+    setFallakteModalAkteId(null);
     setIsFormOpen(true);
     ladeVorgangInMaske(...args);
     setTimeout(() => {
-      formWrapperRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }, 60);
+      formWrapperRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 90);
   };
 
   const openMaskeWithNachhaken = (...args) => {
+    setFallakteModalAkteId(null);
     setIsFormOpen(true);
     handleNachhaken(...args);
     setTimeout(() => {
-      formWrapperRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }, 60);
+      formWrapperRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 90);
   };
 
   const openMaskeWithAlarm = (...args) => {
