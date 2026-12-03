@@ -1,1774 +1,1639 @@
-import React, { useState, useEffect, useRef } from "react";
-import { supabase } from "./supabaseClient";
-import { buildCompactWarRoomIndex } from "./utils/fallakteBuilder";
-import { PRIMARY_OWNER_USER_ID, isFullAccessIdentity } from "./config/authRoles";
+import React, { useState, useEffect, useRef } from 'react';
+import Icon from './Icon';
+import { supabase } from './supabaseClient';
+import { isFullAccessSession } from './config/authRoles';
+import { checkPrivacyGateForWarRoom } from './utils/privacyMasker';
+import { extractFilename } from './utils';
 
-// --- PDF.js Import für die clientseitige Extraktion im Modal ---
-import * as pdfjsLib from 'pdfjs-dist';
-pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.mjs`;
+const MAX_DEMO_AKTEN_LIMIT = 10;
 
-const OWNER_DEFAULT_FAX = "0351 85074535";
+export default function AktenFormular({
+  theme,
+  btnTextColor,
+  inputStyle,
+  labelStyle,
+  h4StyleAkten,
+  quickBtnStyle,
+  modus,
+  setModus,
+  selectedAkteId,
+  handleAkteAuswahl,
+  sortedAktenForDropdown,
+  getAkteDropdownText,
+  unserZeichen,
+  setUnserZeichen,
+  thema,
+  setThema,
+  aktenzeichen,
+  setAktenzeichen,
+  gegnerListe,
+  handleGegnerAuswahl,
+  gegnerName,
+  setGegnerName,
+  gegnerAnsprechpartner,
+  setGegnerAnsprechpartner,
+  gegnerTelefon,
+  setGegnerTelefon,
+  gegnerFax,
+  setGegnerFax,
+  gegnerEmail,
+  setGegnerEmail,
+  mandanten,
+  handleTresorAuswahl,
+  unsereFirma,
+  setUnsereFirma,
+  unserAnsprechpartner,
+  setUnserAnsprechpartner,
+  unserEmail,
+  setUnserEmail,
+  setUnserTelefon,
+  unserTelefon,
+  typ,
+  setTyp,
+  datum,
+  setDatum,
+  aktion,
+  setAktion,
+  activeAkteObj,
+  bezugId,
+  setBezugId,
+  formatDatum,
+  fristExtern,
+  setFristExtern,
+  handleFristChange,
+  wiedervorlage,
+  setWiedervorlage,
+  handleWVChange,
+  setzeWV,
+  clearOldFristen,
+  setClearOldFristen,
+  faxZhd,
+  setFaxZhd,
+  setShowVersandHistorie,
+  handleResendVersand,
+  setActiveWarRoomDossier,
+  setIsWarRoomOpen,
+  onOpenFallakte,
+  emailAnhaenge,
+  setEmailAnhaenge,
+  briefEntwurf,
+  setBriefEntwurf,
+  versandPdfUrl,
+  laedt,
+  handleSpeichernCheck,
+  gegnerPrompt,
+  handleGegnerPromptAccept,
+  setGegnerPrompt,
+  tresorPrompt,
+  handleTresorPromptAccept,
+  setTresorPrompt,
+  formatRufnummer,
+  rawText,
+  dateien,
+  setDateien,
+  showUploadReminder,
+  setShowUploadReminder,
+  showTriageModal,
+  setShowTriageModal,
+  triageWvDate,
+  setTriageWvDate,
+  session,
+  ladeDaten,
+  showToast
+}) {
+  const panelStyle = {
+    background: theme.cardBg,
+    borderRadius: '12px',
+    border: `1px solid ${theme.border}`,
+    padding: '20px',
+    width: '100%',
+    wordBreak: 'break-word',
+    boxSizing: 'border-box'
+  };
 
-// STUFE 2 HELPER: Lädt den ungekürzten Original-Volltext (bis 85.000 Zeichen) eines Urteils aus dem Supabase Storage Bucket 'dokumente'
-export async function loadFullDecisionTextForWarroom(row, supabaseClient = supabase) {
-  if (!row) return "";
-  try {
-    if (row.dokument_url && String(row.dokument_url).includes("/storage/v1/object/public/dokumente/")) {
-      const cleanUrl = String(row.dokument_url).split("#")[0].trim();
-      const res = await fetch(cleanUrl);
-      if (res.ok) {
-        const fullTxt = await res.text();
-        if (fullTxt && fullTxt.trim().length > 0) return fullTxt;
-      }
-    }
-    if (row.datei_name) {
-      const { data, error } = await supabaseClient.storage.from("dokumente").download(row.datei_name);
-      if (!error && data) {
-        const fullTxt = await data.text();
-        if (fullTxt && fullTxt.trim().length > 0) return fullTxt;
-      }
-    }
-  } catch (e) {
-    console.warn("Storage-Volltext konnte nicht geladen werden, nutze DB-Vorschau:", e);
-  }
-  return row.inhalt_text || "";
-}
+  // --- STRIKTE VOLLZUGANGS-ERKENNUNG (PRIMÄRER OWNER JENS + PARTNER-VOLLZUGANG NICO) ---
+  const isFullAccessUser = isFullAccessSession(session);
 
-export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchriftsatz, theme }) {
-  const [messages, setMessages] = useState([]);
-  const [inputPrompt, setInputPrompt] = useState("");
-  const [isLoading, setIsLoading] = useState(false);
-  const [loadingPhaseText, setLoadingPhaseText] = useState("Analyse-, Entwurfs- & Prüf-Pipeline arbeitet...");
-  const [errorMsg, setErrorMsg] = useState(null);
-  const [copyWarningToast, setCopyWarningToast] = useState(false);
+  // --- CLICK-WRAP PFLICHT-BESTÄTIGUNG VOR VERSAND (HUMAN-IN-THE-LOOP: IMMER BEWUSST SETZEN!) ---
+  const [isLegalConfirmed, setIsLegalConfirmed] = useState(false);
 
-  // --- Übernahme des Hell-/Dunkel-Modus aus dem Cockpit (ohne eigenen Umschalt-Button) ---
-  const [isDark, setIsDark] = useState(true);
-
-  // --- Responsive & Kompakt-Steuerung gegen überfüllte Smartphone-Screens ---
-  const [isMobileScreen, setIsMobileScreen] = useState(false);
-  const [mobileHeaderExpanded, setMobileHeaderExpanded] = useState(false);
-  const [mobileCorrectionOpen, setMobileCorrectionOpen] = useState(false);
-  const [desktopHelpSplitActive, setDesktopHelpSplitActive] = useState(false);
-
-  // --- Strikte Trennung: Vollzugang (Jens + Nico) vs. Primärer Owner (exklusiv Jens für Fax-/Namens-Defaults) ---
-  const [hasFullAccess, setHasFullAccess] = useState(false);
-  const [isPrimaryOwner, setIsPrimaryOwner] = useState(false);
-  const [sessionUserMeta, setSessionUserMeta] = useState({ name: "", firma: "" });
-
-  // --- Engine-Wahl & Revisions-Zweitmeinung ---
-  const [selectedEngine, setSelectedEngine] = useState("gemini");
-  const [enableSecondOpinion] = useState(true);
-  const [loadedDocsCount, setLoadedDocsCount] = useState(0);
-
-  // --- Live-Status-Anzeige der 4 Stationen & Revisions-Freigabe-Sperre ---
-  const [liveStage, setLiveStage] = useState(0); // 0 = inaktiv, 1..4 = aktive Station, 5 = alle 4 Stationen grün (Freigabe)
-  const [liveRound, setLiveRound] = useState(1);
-  const [liveMaxRounds, setLiveMaxRounds] = useState(4);
-  const [liveLogEntries, setLiveLogEntries] = useState([]);
-  const [isJudgeApproved, setIsJudgeApproved] = useState(false);
-  const [approvedCleanDraft, setApprovedCleanDraft] = useState("");
-
-  // --- Kanzlei-Lagebesprechung (Phase A: Strategie-Optionen zum Anklicken & Kombinieren) ---
-  const [strategyBriefing, setStrategyBriefing] = useState(null);
-  const [selectedOptionIds, setSelectedOptionIds] = useState([]);
-  const [briefingCustomNote, setBriefingCustomNote] = useState("");
-  const [fullDossierContextCache, setFullDossierContextCache] = useState("");
-
-  const scrollContainerRef = useRef(null);
-  const chatBottomRef = useRef(null);
-  const inputFieldRef = useRef(null);
-  const abortRunRef = useRef(0);
-
-  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-  // Überwacht Bildschirmgröße sowie ein ggf. aktives 1/3-Desktop-Hilfe-Dock
+  // Setzt die Pflicht-Bestätigung beim Wechsel einer Akte oder des Modus für ALLE Nutzer konsequent auf false zurück
   useEffect(() => {
-    const checkViewportAndHelp = () => {
-      if (typeof window === "undefined") return;
-      const mob = window.innerWidth <= 768;
-      setIsMobileScreen(mob);
-      if (!mob) {
-        setMobileHeaderExpanded(true);
-        setMobileCorrectionOpen(true);
-      }
-      if (typeof document !== "undefined") {
-        setDesktopHelpSplitActive(
-          window.innerWidth > 1024 && document.body.classList.contains("sonar-live-help-desktop")
-        );
-      }
-    };
+    setIsLegalConfirmed(false);
+  }, [selectedAkteId, modus]);
 
-    checkViewportAndHelp();
-    window.addEventListener("resize", checkViewportAndHelp);
+  // --- STATES & REFS FÜR DIE ZWEISTUFIGE DEMO-VERSAND-SICHERHEITSSPERRE ---
+  const [demoVersandWarningStep, setDemoVersandWarningStep] = useState(0); // 0 = geschlossen, 1 = Stufe 1, 2 = Stufe 2 (Letzte Warnung)
+  const [pendingDemoKanal, setPendingDemoKanal] = useState(null); // 'email' | 'fax'
+  const versandEmailInputRef = useRef(null);
+  const versandFaxInputRef = useRef(null);
 
-    let bodyObserver = null;
-    if (typeof document !== "undefined" && document.body) {
-      bodyObserver = new MutationObserver(checkViewportAndHelp);
-      bodyObserver.observe(document.body, { attributes: true, attributeFilter: ["class"] });
-    }
-
-    return () => {
-      window.removeEventListener("resize", checkViewportAndHelp);
-      if (bodyObserver) bodyObserver.disconnect();
-    };
-  }, [isOpen]);
-
-  // Erkennt automatisch, ob das vordere Cockpit im Hell- oder Dunkel-Modus steht
-  useEffect(() => {
-    if (theme && theme.cardBg) {
-      const bg = String(theme.cardBg).toLowerCase();
-      const isLightTheme = bg.includes("#fff") || bg.includes("#f") || bg.includes("255");
-      setIsDark(!isLightTheme);
-    } else if (typeof document !== "undefined" && document.body) {
-      const bodyBg = window.getComputedStyle(document.body).backgroundColor || "";
-      if (bodyBg.includes("255, 255, 255") || bodyBg.includes("248, 250, 252")) {
-        setIsDark(false);
-      } else {
-        setIsDark(true);
-      }
-    }
-  }, [theme, isOpen]);
-
-  const addLiveLog = (text, badge = "INFO") => {
-    const timeStr = new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    setLiveLogEntries(prev => [...prev, { time: timeStr, text, badge }]);
-  };
-
-  // Bereinigt eventuelle JSON-/Markdown-Artefakte in case_summary im Frontend
-  const cleanCaseSummaryText = (rawSummary) => {
-    if (!rawSummary) return "";
-    let s = String(rawSummary).trim();
-    s = s.replace(/^```(?:json|markdown|text)?\s*/i, "").replace(/\s*```$/i, "").trim();
-    s = s.replace(/^\{\s*"case_summary"\s*:\s*"/i, "");
-    s = s.replace(/"\s*,?\s*"weaknesses_found"[\s\S]*$/i, "");
-    s = s.replace(/"\s*\}?$/, "");
-    s = s.replace(/\\"/g, '"').replace(/\\n/g, " ");
-    return s.trim();
-  };
-
-  // Automatischer Retry-Wrapper ohne Engine-Swap (bleibt strikt auf der gewählten Engine)
-  const invokeTriageWithRetry = async (payload, maxAttempts = 2) => {
-    let lastError = null;
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      try {
-        if (attempt > 1) {
-          setLoadingPhaseText(
-            `Verbindung wird stabilisiert – automatischer 2. Durchlauf mit frischem 150s-Zeitfenster läuft...`
-          );
-          await sleep(800);
-        }
-
-        const { data, error } = await supabase.functions.invoke("sonar-ai-triage", {
-          body: payload
-        });
-
-        if (error) {
-          lastError = error;
-          continue;
-        }
-
-        if (data?.error) {
-          if (String(data.error).includes("Demo-Testkontingent")) {
-            return { data, error: null };
-          }
-          lastError = new Error(data.error);
-          continue;
-        }
-
-        return { data, error: null };
-      } catch (err) {
-        lastError = err;
-      }
-    }
-    return { data: null, error: lastError || new Error("Verbindungsfehler zur KI-Engine.") };
-  };
-
-  // Blockiert Kopieren / Ausschneiden / Rechtsklick NUR für reine Demo-Nutzer (!hasFullAccess)
-  const handleProtectedCopyAttempt = (e) => {
-    if (!hasFullAccess) {
+  // Blockiert Kopieren / Ausschneiden / Rechtsklick im Entwurfsfeld für Demo-Tester
+  const handleDemoCopyBlock = (e) => {
+    if (!isFullAccessUser) {
       e.preventDefault();
       e.stopPropagation();
-      setCopyWarningToast(true);
-      setTimeout(() => setCopyWarningToast(false), 3500);
+      if (typeof showToast === 'function') {
+        showToast('Kopieren, Markieren und Ausschneiden ist in der kostenfreien Demo-Version gesperrt.', 'warning');
+      }
     }
   };
 
-  // Extrahiert den reinen Schriftsatz ohne vorangestelltes Prüfprotokoll oder Markdown-Sterne
-  const extractCleanLetterBody = (rawText) => {
-    if (!rawText) return "";
-    let cleaned = String(rawText).trim();
-
-    const bannerMarker = "=================================================================";
-    if (cleaned.includes(bannerMarker)) {
-      const parts = cleaned.split(bannerMarker);
-      cleaned = parts[parts.length - 1].trim();
-    }
-
-    const draftMarkers = [
-      /###\s*FINALER SCHRIFTSATZ[:\s]*/i,
-      /###\s*SCHRIFTSATZ-ENTWURF[:\s]*/i,
-      /###\s*FINALES SCHREIBEN[:\s]*/i,
-      /###\s*ENTWURF[:\s]*/i,
-      /\*\*SCHRIFTSATZ-ENTWURF:\*\*/i,
-      /\*\*SCHREIBEN-ENTWURF:\*\*/i,
-      /--- START SCHRIFTSATZ ---/i,
-      /--- START SCHREIBEN ---/i
-    ];
-    for (const rx of draftMarkers) {
-      const match = cleaned.match(rx);
-      if (match && match.index !== undefined) {
-        cleaned = cleaned.substring(match.index + match[0].length).trim();
-        break;
-      }
-    }
-
-    cleaned = cleaned.replace(/^```(?:markdown|text|json)?\s*/i, "").replace(/\s*```$/i, "").trim();
-    cleaned = cleaned.replace(/\*\*(.*?)\*\*/g, "$1");
-    return cleaned.trim();
-  };
-
-  // Speichert den aktuellen Chatverlauf persistent in der Tabelle 'akten'
-  const saveChatToDatabase = async (akteId, updatedMessages) => {
-    if (!akteId || !Array.isArray(updatedMessages)) return;
-    try {
-      await supabase
-        .from('akten')
-        .update({ war_room_chat: updatedMessages })
-        .eq('id', akteId);
-    } catch (e) {
-      console.error("Fehler beim Speichern des War-Room-Chats:", e);
-    }
-  };
-
-  // 2-STUFEN-RECHTSDATENBANK-LOADER
-  const fetchRelevantDecisionsWithFullText = async (dossierText, dossierThema, dossierKontakt) => {
-    try {
-      const combinedSearchInput = `${dossierThema || ""} ${dossierKontakt || ""} ${(dossierText || "").substring(0, 15000)}`;
-
-      const normMatches = combinedSearchInput.match(/(?:§§?\s*\d+[a-z]?|Art\.\s*\d+)/gi) || [];
-      const uniqueNorms = Array.from(new Set(normMatches.map(n => n.replace(/\s+/g, " ").trim()))).slice(0, 5);
-
-      const candidateMap = new Map();
-
-      for (const norm of uniqueNorms) {
-        const { data: normRows } = await supabase
-          .from("wissensdatenbank")
-          .select("id, datei_name, firma, kategorie, inhalt_text, dokument_url")
-          .ilike("inhalt_text", `%${norm}%`)
-          .not("datei_name", "like", "FALLAKTE_%")
-          .order("id", { ascending: false })
-          .limit(3);
-
-        if (Array.isArray(normRows)) {
-          normRows.forEach(r => {
-            if (!candidateMap.has(r.id)) {
-              candidateMap.set(r.id, { row: r, score: (candidateMap.get(r.id)?.score || 0) + 3 });
-            } else {
-              candidateMap.get(r.id).score += 2;
-            }
-          });
-        }
-      }
-
-      if (candidateMap.size < 3 && dossierThema) {
-        const words = String(dossierThema)
-          .split(/[^a-zA-ZäöüÄÖÜß0-9]+/)
-          .filter(w => w.length >= 5)
-          .slice(0, 3);
-
-        for (const word of words) {
-          const { data: wordRows } = await supabase
-            .from("wissensdatenbank")
-            .select("id, datei_name, firma, kategorie, inhalt_text, dokument_url")
-            .or(`inhalt_text.ilike.%${word}%,datei_name.ilike.%${word}%`)
-            .not("datei_name", "like", "FALLAKTE_%")
-            .order("id", { ascending: false })
-            .limit(2);
-
-          if (Array.isArray(wordRows)) {
-            wordRows.forEach(r => {
-              if (!candidateMap.has(r.id)) {
-                candidateMap.set(r.id, { row: r, score: 1 });
-              }
-            });
-          }
-        }
-      }
-
-      if (candidateMap.size === 0) return { decisionsFullTextBlock: "", matchedCount: 0 };
-
-      const topCandidates = Array.from(candidateMap.values())
-        .sort((a, b) => b.score - a.score)
-        .slice(0, 3)
-        .map(item => item.row);
-
-      let decisionsBlock = "\n\n========================================\n";
-      decisionsBlock += "EINSCHLÄGIGE VOLLTEXT-ENTSCHEIDUNGEN & RECHTSQUELLEN AUS DER SONAR-WISSENSDATENBANK (BUCKET-VOLLTEXTE):\n";
-
-      let loadedCount = 0;
-      for (const row of topCandidates) {
-        const fullDecisionText = await loadFullDecisionTextForWarroom(row, supabase);
-        if (fullDecisionText && fullDecisionText.trim().length > 0) {
-          loadedCount++;
-          decisionsBlock += `\n--- RECHTSQUELLE ${loadedCount}: ${row.datei_name} (${row.firma || "Allgemein"}) ---\n`;
-          decisionsBlock += `${fullDecisionText.trim().substring(0, 45000)}\n`;
-        }
-      }
-
-      return {
-        decisionsFullTextBlock: loadedCount > 0 ? decisionsBlock : "",
-        matchedCount: loadedCount
-      };
-    } catch (e) {
-      console.warn("Hinweis beim Nachladen der Wissensdatenbank-Volltexte:", e);
-      return { decisionsFullTextBlock: "", matchedCount: 0 };
-    }
-  };
-
-  // Lädt die komplette Fallakte (strukturierter Master-Index #01..#NN + ALLE bisherigen Vorgänge & .md-Zwillinge)
-  const fetchFullAkteContext = async (akteId, fallbackBestText) => {
-    if (!akteId) return { fullContextText: fallbackBestText, docsCount: 1 };
-
-    let docsCount = 0;
-    let combinedHistoryText = "";
-    let masterFallakteHeader = "";
-
-    try {
-      const [{ data: akteMetaRow }, { data: histList, error }] = await Promise.all([
-        supabase.from('akten').select('*').eq('id', akteId).single(),
-        supabase.from('akten_historie').select('*').eq('akte_id', akteId).order('datum', { ascending: true })
-      ]);
-
-      if (!error && histList && histList.length > 0) {
-        const effectiveAkteMeta = akteMetaRow || {
-          id: akteId,
-          unser_zeichen: dossier?.unser_zeichen || '',
-          aktenzeichen: dossier?.aktenzeichen || '',
-          thema: dossier?.thema || '',
-          status: 'Offen',
-          unsere_firma: dossier?.unsere_firma || '',
-          unser_ansprechpartner: dossier?.unser_ansprechpartner || '',
-          gegner_name: dossier?.kontakt || '',
-          gegner_ansprechpartner: dossier?.ansprechpartner || '',
-          gegner_email: dossier?.gegner_email || ''
-        };
-        masterFallakteHeader = buildCompactWarRoomIndex(effectiveAkteMeta, histList) + "\n";
-
-        for (let i = 0; i < histList.length; i++) {
-          const h = histList[i];
-          const stepCode = `#${String(i + 1).padStart(2, '0')}`;
-          const hDatum = h.datum ? new Date(h.datum).toLocaleDateString('de-DE') : 'Unbekanntes Datum';
-          let docTwinText = "";
-
-          if (h.dokument_url) {
-            const hasSubstantiveBrief = Boolean(h.brief_entwurf && String(h.brief_entwurf).trim().length >= 200);
-            const urls = h.dokument_url.split(',');
-            for (const rawUrl of urls) {
-              const cleanUrl = rawUrl.trim();
-              if (!cleanUrl) continue;
-
-              const lowerUrl = cleanUrl.toLowerCase();
-              let targetMdUrl = null;
-              if (lowerUrl.endsWith('.md')) {
-                targetMdUrl = cleanUrl;
-              } else if (lowerUrl.endsWith('.pdf') && !hasSubstantiveBrief) {
-                targetMdUrl = cleanUrl.replace(/\.[^/.]+$/, "") + ".md";
-              }
-
-              if (targetMdUrl) {
-                try {
-                  const res = await fetch(targetMdUrl);
-                  if (res.ok) {
-                    const txt = await res.text();
-                    if (txt && txt.trim() !== "") {
-                      docTwinText += `\n(VOLLTEXT AUS ZWILLINGS-DATEI ${targetMdUrl.split('/').pop()}):\n${txt.trim()}\n`;
-                      docsCount++;
-                    }
-                  }
-                } catch (_fetchErr) {
-                  // Stilles Ignorieren
-                }
-              }
-            }
-          }
-
-          combinedHistoryText += `\n========================================\n`;
-          combinedHistoryText += `FALLAKTE VORGANG ${stepCode} VOM ${hDatum} | TYP: ${h.typ || 'Vorgang'} | KANAL: ${h.kanal || '-'} | AKTION: ${h.aktion || '-'}\n`;
-          if (h.frist_extern) combinedHistoryText += `AKTIVE BEHÖRDLICHE FRIST: ${h.frist_extern}\n`;
-          if (h.wiedervorlage) combinedHistoryText += `AKTIVE WIEDERVORLAGE: ${h.wiedervorlage}\n`;
-          if (h.brief_entwurf) combinedHistoryText += `ZUSAMMENFASSUNG / SCHREIBENTEXT:\n${h.brief_entwurf}\n`;
-          if (docTwinText) combinedHistoryText += docTwinText;
-        }
-      }
-    } catch (err) {
-      console.error("Fehler beim Laden des vollständigen Akten-Dossiers:", err);
-    }
-
-    if (combinedHistoryText.trim() !== "") {
-      let fullCombined = `${masterFallakteHeader}${combinedHistoryText}`;
-      if (fallbackBestText && !combinedHistoryText.includes(fallbackBestText.substring(0, 100))) {
-        fullCombined += `\n========================================\nAKTUELLES DOKUMENT (NEU):\n${fallbackBestText}\n`;
-        docsCount++;
-      }
-      return { fullContextText: fullCombined, docsCount: Math.max(docsCount, 1) };
-    }
-
-    return { fullContextText: fallbackBestText, docsCount: 1 };
-  };
-
-  // Hochgeschwindigkeits-Prüf- & In-Memory-Patch-Pipeline
-  const runAutomatedRedTeamLoop = async (
-    initialDraft,
-    historyContext,
-    fullAccessFlag = hasFullAccess,
-    runId = abortRunRef.current,
-    rawFullText = fullDossierContextCache
-  ) => {
-    const maxRounds = 2;
-    setLiveMaxRounds(maxRounds);
-    let currentDraft = extractCleanLetterBody(initialDraft);
-    let auditProtocolLines = [];
-
-    const contextSummary = historyContext
-      .map(m => `(${m.role.toUpperCase()}):\n${typeof m.content === "string" ? m.content.substring(0, 120000) : ""}`)
-      .join("\n\n---\n\n")
-      .substring(0, 250000);
-
-    for (let round = 1; round <= maxRounds; round++) {
-      if (runId !== abortRunRef.current) return null;
-
-      setLiveRound(round);
-      setLiveStage(2);
-      setLoadingPhaseText(
-        `Station 2/4 (Runde ${round}/${maxRounds}): Kritische Gegenprüfung gleicht den Entwurf gegen Aktenlage, Fristen & Fakten ab...`
-      );
-      addLiveLog(`Station 2 (Runde ${round}/${maxRounds}): Kritische Gegenprüfung & Qualitätsabgleich läuft...`, "PRÜFUNG");
-
-      const { data: checkData, error: checkErr } = await invokeTriageWithRetry({
-        mode: "red_team_check",
-        engine: fullAccessFlag ? selectedEngine : "gemini",
-        draft_text: currentDraft,
-        context_summary: contextSummary,
-        raw_text: (rawFullText || dossier?.raw_text || dossier?.brief_entwurf || "").substring(0, 250000),
-        round_number: round
-      });
-
-      if (runId !== abortRunRef.current) return null;
-
-      if (checkData?.patched_draft && typeof checkData.patched_draft === "string" && checkData.patched_draft.trim().length > 100) {
-        currentDraft = extractCleanLetterBody(checkData.patched_draft);
-      } else if (checkData?.audit?.patched_draft && typeof checkData.audit.patched_draft === "string" && checkData.audit.patched_draft.trim().length > 100) {
-        currentDraft = extractCleanLetterBody(checkData.audit.patched_draft);
-      }
-
-      if (checkErr || checkData?.error) {
-        const reason = checkData?.error || checkErr?.message || "Fehler bei der Qualitäts-Gegenprüfung.";
-        throw new Error(`Station 2 (Gegenprüfung, Runde ${round}) fehlgeschlagen: ${reason}`);
-      }
-
-      const audit = checkData?.audit || {
-        approved: true,
-        status_badge: "FREIGABE_DAUMEN_HOCH",
-        score: 98,
-        summary: "Keine weiteren Einwände.",
-        veto_points: []
-      };
-
-      if (audit.approved || audit.status_badge === "FREIGABE_DAUMEN_HOCH" || !audit.veto_points || audit.veto_points.length === 0) {
-        setLiveStage(3);
-        setLoadingPhaseText("Station 3/4: Präzisions-Korrekturen & Fakten-Abgleich zusammengeführt...");
-        await sleep(350);
-
-        setLiveStage(4);
-        setLoadingPhaseText(`Station 4/4: Endkontrolle erteilt Freigabe (Qualitäts-Score: ${audit.score || 99}/100)!`);
-        auditProtocolLines.push(`Runde ${round} – Gegenprüfung & Endkontrolle (${audit.score || 99}/100 Punkte): FREIGABE ERTEILT – ${audit.summary}`);
-        if (Array.isArray(audit.applied_patches_log) && audit.applied_patches_log.length > 0) {
-          auditProtocolLines.push(
-            ...audit.applied_patches_log.map((ap, idx) => `  • Korrektur ${idx + 1}: ${ap}`)
-          );
-        }
-        await sleep(350);
-        break;
-      }
-
-      const vetoCount = audit.veto_points.length;
-      auditProtocolLines.push(
-        `Runde ${round} – Gegenprüfung Korrekturbedarf (${audit.score || 85}/100 Punkte): ${audit.summary}\n` +
-        audit.veto_points.map((vp, idx) => `  • Punkt ${idx + 1}: ${vp}`).join("\n")
-      );
-
-      setLiveStage(3);
-      setLoadingPhaseText(
-        `Station 3/4 (Runde ${round}/${maxRounds}): Feinabgleich für ${vetoCount} Punkt(e) wird eingearbeitet...`
-      );
-
-      const { data: revData, error: revErr } = await invokeTriageWithRetry({
-        mode: "sokrates_revision",
-        engine: fullAccessFlag ? selectedEngine : "gemini",
-        draft_text: currentDraft,
-        context_summary: contextSummary,
-        raw_text: (rawFullText || dossier?.raw_text || dossier?.brief_entwurf || "").substring(0, 250000),
-        veto_points: audit.veto_points,
-        round_number: round
-      });
-
-      if (runId !== abortRunRef.current) return null;
-
-      if (!revErr && revData?.reply) {
-        currentDraft = extractCleanLetterBody(revData.reply);
-      } else {
-        break;
-      }
-
-      if (round === maxRounds) {
-        setLiveStage(4);
-        setLoadingPhaseText("Station 4/4: Endkontrolle & Freigabe abgeschlossen!");
-        auditProtocolLines.push(`Endkontrolle nach Runde ${round}: Alle Prüfpunkte eingearbeitet und freigegeben.`);
-        await sleep(350);
-      }
-    }
-
-    if (!currentDraft || currentDraft.trim().length < 30) {
-      throw new Error("Nach der Gegenprüfung liegt kein vollständiger Entwurfstext vor.");
-    }
-
-    setApprovedCleanDraft(currentDraft);
-    setLiveStage(5);
-    setIsJudgeApproved(true);
-
-    const headerBanner = [
-      "=================================================================",
-      `SMARTSONAR QUALITÄTS- & PRÜFPROTOKOLL (${auditProtocolLines.length} PRÜF-EINTRÄGE – FREIGEGEBEN)`,
-      ...auditProtocolLines,
-      "=================================================================\n\n"
-    ].join("\n");
-
-    return `${headerBanner}${currentDraft}`;
-  };
-
-  // PHASE A: Startet die Akten-Analyse und erstellt die interaktive Kanzlei-Lagebesprechung auf Basis der kompletten Fallakte
-  const startFreshAnalysis = async (
-    fullAccessFlag = hasFullAccess,
-    primaryOwnerFlag = isPrimaryOwner,
-    userMeta = sessionUserMeta
-  ) => {
-    if (!dossier) return;
-    const currentRunId = ++abortRunRef.current;
-
-    setIsLoading(true);
-    setIsJudgeApproved(false);
-    setApprovedCleanDraft("");
-    setStrategyBriefing(null);
-    setSelectedOptionIds([]);
-    setBriefingCustomNote("");
-    setLiveStage(1);
-    setLiveRound(1);
-    setLiveLogEntries([]);
-    if (typeof window !== "undefined" && window.innerWidth <= 768) {
-      setMobileHeaderExpanded(false);
-      setMobileCorrectionOpen(false);
-    }
-    setLoadingPhaseText("Vorprüfung: Gesamte Akte (#01..#NN) & relevante Hintergrundquellen werden analysiert...");
-    setErrorMsg(null);
-
-    const today = new Date().toLocaleDateString('de-DE');
-    const defaultFirma = primaryOwnerFlag
-      ? "Jens Wilsdorf"
-      : (userMeta?.firma || "Unternehmen / Geschäftsführung");
-    const defaultAP = primaryOwnerFlag
-      ? "Jens Wilsdorf"
-      : (userMeta?.name || "Geschäftsführung");
-
-    const mandantFirma = dossier.unsere_firma || defaultFirma;
-    const mandantAP = dossier.unser_ansprechpartner || defaultAP;
-    // Dresdner Default-Faxnummer strikt NUR für den primären Owner Jens Wilsdorf!
-    const mandantFax = dossier.unser_fax || (primaryOwnerFlag ? OWNER_DEFAULT_FAX : "");
-
-    let bestText = (dossier.raw_text && dossier.raw_text.trim() !== "")
-      ? dossier.raw_text
-      : (dossier.brief_entwurf || "Kein Volltext vorhanden.");
-
-    // --- ZWILLINGS-ABRUF LOGIK (EINZEL-FALLBACK) ---
-    if (bestText.includes("Kein Volltext") || bestText.includes("OCR läuft") || bestText.length < 150) {
+  // Verhindert im Demo-Modus das blaue Markieren von Text im Textarea-Feld sofort
+  const handleDemoSelectBlock = (e) => {
+    if (!isFullAccessUser && e?.target) {
       try {
-        const { data, error } = await supabase
-          .from('akten_historie')
-          .select('dokument_url')
-          .eq('akte_id', dossier.akte_id)
-          .not('dokument_url', 'is', null)
-          .order('created_at', { ascending: false })
-          .limit(1);
-
-        if (!error && data && data.length > 0 && data[0].dokument_url) {
-          const urls = data[0].dokument_url.split(',');
-          const pdfUrl = urls.find(u => u.toLowerCase().endsWith('.pdf'));
-          const mdUrl = urls.find(u => u.toLowerCase().endsWith('.md'));
-
-          let targetUrl = mdUrl;
-          if (!targetUrl && pdfUrl) {
-            targetUrl = pdfUrl.replace(/\.[^/.]+$/, "") + ".md";
-          }
-
-          if (targetUrl) {
-            const res = await fetch(targetUrl);
-            if (res.ok) {
-              const fetchedText = await res.text();
-              if (fetchedText && fetchedText.trim() !== "") {
-                bestText = fetchedText;
-              }
-            }
-          }
+        if (e.target.selectionStart !== e.target.selectionEnd) {
+          e.target.selectionEnd = e.target.selectionStart;
         }
-      } catch (e) {
-        console.error("Fehler beim Abruf des MD-Zwillings:", e);
-      }
+      } catch (_err) {}
     }
+  };
 
-    const { fullContextText, docsCount } = await fetchFullAkteContext(dossier.akte_id, bestText);
-
-    // 2-STUFEN-VOLLTEXT-ABRUF AUS DER WISSENSDATENBANK & BUCKET 'dokumente'
-    const { decisionsFullTextBlock, matchedCount } = await fetchRelevantDecisionsWithFullText(
-      fullContextText,
-      dossier.thema,
-      dossier.kontakt
-    );
-
-    const enrichedContextText = decisionsFullTextBlock
-      ? `${fullContextText}\n${decisionsFullTextBlock}`
-      : fullContextText;
-
-    setLoadedDocsCount(docsCount + matchedCount);
-    setFullDossierContextCache(enrichedContextText);
-
-    const briefingPrompt = [
-      "Analysiere diese vollständige, chronologisch durchnummerierte Akte (#01 bis aktueller Stand) für unsere strategische Entscheidungsvorlage:",
-      "",
-      "WICHTIGE TONALITÄTS- & SACHGEBIETS-WEICHE:",
-      "- Prüfe zuerst den Charakter des Vorgangs: Handelt es sich um gewöhnliche kaufmännische / operative Geschäftskorrespondenz (z. B. Lieferanten, Kunden, Dienstleister, normale Rechnungs-/Vertragsrückfragen, Serviceanliegen) ODER um ein formelles Behörden-, Steuer-, Gerichts-, Inkasso- oder Rechtsstreit-Verfahren?",
-      "- Bei kaufmännischen / operativen Alltagsvorgängen: Formuliere die Analyse, die Ansatzpunkte und die 4 Handlungsoptionen klar, praxisnah und unternehmerisch auf den Punkt – OHNE unnötiges Juristendeutsch und OHNE künstliche Paragraphen-Überladung (mandatory_counsel_required nur bei echter gesetzlicher Pflicht auf true setzen).",
-      "- Bei Behörden-, Steuer-, Gerichts- oder streitigen Rechtsvorgängen: Nutze die volle rechtliche, fristenmäßige und verfahrensstrategische Präzision inklusive Widerspruchs-Check über den gesamten bisherigen Aktenverlauf.",
-      "",
-      `Gegenpartei / Absender / Stelle: ${dossier.kontakt || "Unbekannt"}`,
-      `Aktenzeichen / Referenznummer: ${dossier.aktenzeichen || "Unbekannt"}`,
-      `Frist / Termin: ${dossier.frist_extern || "Siehe Akten-Masterindex bzw. anhand des Ursprungsdokuments prüfen"}`,
-      `Betreff / Thema: ${dossier.thema || "Ohne Betreff"}`,
-      `Unser Unternehmen / Absender: ${mandantFirma} (${mandantAP})${mandantFax ? ` | Unser Telefax: ${mandantFax}` : ""}`,
-      `Heutiges Datum: ${today}`,
-      "",
-      "VOLLSTÄNDIGE AKTENHISTORIE (MASTER-ABLAUFPLAN, BISHERIGE SCHREIBEN & HINTERGRUNDQUELLEN):",
-      enrichedContextText.substring(0, 250000),
-      "",
-      "Erstelle jetzt die strukturierte Entscheidungsvorlage nach dem SCQA-Framework (inkl. Prüfung auf etwaige Berufsträger-/Vertretungspflicht mandatory_counsel_required / counsel_type / counsel_reason sowie 4 klar abgegrenzten Einzel-Handlungsoptionen mit Kosten/Aufwand, Dauer, Erfolgs-/Zielbewertung, Widerspruchs-Check und Wirtschaftlichkeits-Abwägung) als reines JSON ohne Markdown-Backticks!"
-    ].join("\n");
-
-    try {
-      setLiveStage(2);
-      setLoadingPhaseText("Analyse läuft: Sachlage, Fristen, Wirtschaftlichkeit & Handlungsoptionen werden berechnet...");
-
-      const { data, error } = await invokeTriageWithRetry({
-        mode: "strategy_briefing",
-        messages: [{ role: "user", content: briefingPrompt }],
-        raw_text: enrichedContextText.substring(0, 250000),
-        engine: fullAccessFlag ? selectedEngine : "gemini"
-      });
-
-      if (currentRunId !== abortRunRef.current) return;
-      if (error) throw new Error(error.message || "Fehler beim Erstellen der Lagebesprechung.");
-      if (data?.error) throw new Error(data.error);
-
-      const briefingObj = data?.briefing || null;
-      if (briefingObj && Array.isArray(briefingObj.options)) {
-        setStrategyBriefing(briefingObj);
-        const firstRecommended = briefingObj.options.find(o => o.is_recommended);
-        const initialSingleId = firstRecommended?.id || briefingObj.options[0]?.id;
-        setSelectedOptionIds(initialSingleId ? [initialSingleId] : []);
-      }
-
-      const baseHistory = [{ role: "user", content: briefingPrompt }];
-      setMessages(baseHistory);
-
-      setTimeout(() => {
-        if (scrollContainerRef.current) {
-          scrollContainerRef.current.scrollTop = 0;
+  // Blockiert Tastaturkürzel Strg+C, Strg+X und Strg+A im Textarea für Demo-Tester
+  const handleDemoKeyDownBlock = (e) => {
+    if (!isFullAccessUser && (e.ctrlKey || e.metaKey)) {
+      const k = (e.key || '').toLowerCase();
+      if (k === 'c' || k === 'x' || k === 'a') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof showToast === 'function') {
+          showToast('Tastatur-Kopieren ist in der kostenfreien Demo-Version gesperrt.', 'warning');
         }
-      }, 60);
-    } catch (err) {
-      console.error("[MegaLegalModal Briefing Error]:", err);
-      setErrorMsg(err.message || "Fehler beim Laden der Lagebesprechung.");
-    } finally {
-      if (currentRunId === abortRunRef.current) {
-        setIsLoading(false);
-        setLiveStage(0);
       }
     }
   };
 
-  // Strikte Einzelauswahl (Radio-Prinzip: exakt 1 Option aktiv)
-  const toggleOptionSelection = (optId) => {
-    if (isLoading || !optId) return;
-    setSelectedOptionIds([optId]);
-  };
-
-  // PHASE B: Erstellt den Schriftsatz 100 % fallneutral nach den in der Lagebesprechung angeklickten Optionen
-  const handleExecuteBriefingSelection = async () => {
-    if (!strategyBriefing || selectedOptionIds.length === 0 || isLoading) return;
-
-    const currentRunId = ++abortRunRef.current;
-    const chosenOptions = strategyBriefing.options.filter(o => selectedOptionIds.includes(o.id)).slice(0, 1);
-    if (chosenOptions.length === 0) return;
-
-    const today = new Date().toLocaleDateString('de-DE');
-    const defaultFirma = isPrimaryOwner
-      ? "Jens Wilsdorf"
-      : (sessionUserMeta?.firma || "Unternehmen / Geschäftsführung");
-    const defaultAP = isPrimaryOwner
-      ? "Jens Wilsdorf"
-      : (sessionUserMeta?.name || "Geschäftsführung");
-
-    const mandantFirma = dossier?.unsere_firma || defaultFirma;
-    const mandantAP = dossier?.unser_ansprechpartner || defaultAP;
-    const mandantFax = dossier?.unser_fax || (isPrimaryOwner ? OWNER_DEFAULT_FAX : "");
-
-    const chosenOption = chosenOptions[0];
-    const chosenTitles = `• ${chosenOption.title}${chosenOption.subtitle ? ` (${chosenOption.subtitle})` : ""}`;
-    const chosenInstructions = `(Anweisung zu ${chosenOption.title}): ${chosenOption.draft_instruction}`;
-
-    const userDecisionDisplay = [
-      "GEWÄHLTE STRATEGIE-OPTION:",
-      chosenTitles,
-      briefingCustomNote.trim() ? `\nErgänzende Vorgabe: "${briefingCustomNote.trim()}"` : ""
-    ].filter(Boolean).join("\n");
-
-    const rawContextToUse = (fullDossierContextCache || dossier?.raw_text || dossier?.brief_entwurf || "").substring(0, 250000);
-
-    const fullDraftCommand = [
-      "Folgende Handlungsoption wurde verbindlich zur Ausarbeitung ausgewählt:",
-      chosenTitles,
-      "",
-      "DETAILLIERTE AUSARBEITUNGS-VORGABEN FÜR DIESE WAHL:",
-      chosenInstructions,
-      briefingCustomNote.trim() ? `\nZUSÄTZLICHE VORGABE (ZWINGEND EINARBEITEN): "${briefingCustomNote.trim()}"` : "",
-      "",
-      "WICHTIGE STAMMDATEN FÜR DAS SCHREIBEN (ZWINGEND EXAKT VERWENDEN – KEINE PLATZHALTER WIE MUSTERMANN!):",
-      `- Heutiges Datum (für den Briefkopf): ${today}`,
-      `- Unser Unternehmen / Absender: ${mandantFirma}`,
-      `- Unterzeichner / Ansprechpartner: ${mandantAP}`,
-      mandantFax ? `- Unsere Telefaxnummer (für den Briefkopf / Rückantworten): ${mandantFax}` : "",
-      `- Empfänger / Gegenpartei: ${dossier?.kontakt || "Siehe Originaldokument"}`,
-      `- Aktenzeichen / Referenznummer: ${dossier?.aktenzeichen || "Siehe Originaldokument"}`,
-      `- Betreff / Thema: ${dossier?.thema || ""}`,
-      "",
-      "VOLLSTÄNDIGE AKTENHISTORIE INKL. CHRONOLOGISCHEM MASTER-ABLAUFPLAN & HINTERGRUNDQUELLEN:",
-      rawContextToUse,
-      "",
-      "DEIN AUFTRAG FÜR DAS VERSANDFERTIGE SCHREIBEN:",
-      "Verfasse jetzt SOFORT das vollständige, klare und druckfertige Schreiben exakt gemäß der ausgewählten Option nach dem Minto-Prinzip (Kernaussage am Anfang, strukturiert und vollständig bis zur Unterschrift)!",
-      "STRIKTE PFLICHT-CHECKLISTE (SITUATIONSGERECHT ANWENDEN):",
-      "1. PASSENDER TONFALL JE NACH VORGANGSART: Handelt es sich um normale kaufmännische / geschäftliche Korrespondenz (Kunde, Lieferant, Dienstleister, reguläre Rückfrage, Angebot/Rechnung ohne Rechtsstreit), schreibe souverän, professionell und geschäftlich auf Augenhöhe – OHNE künstliches Juristendeutsch und OHNE unnötige Paragraphen-Ketten. Handelt es sich hingegen um ein Behörden-, Steuer-, Gerichts-, Inkasso- oder Rechtsstreit-Verfahren, nutze die volle juristische, verfahrens- und fristdogmatische Schärfe!",
-      "2. AKTENHOHEIT & CHRONOLOGIE: Prüfe anhand des Akten-Masterindex vorab den genauen Stand und welche Schreiben bereits rein- und rausgegangen sind (keine doppelten Erklärungen bei bereits bestätigtem Eingang).",
-      "3. FRISTEN-KLARHEIT & NACHWEIS-SCHUTZ: Setze klare, kalendergenaue Fristen; beachte bei behördlichen/streitigen Vorgängen Notfristen (Reaktionsfrist mindestens 7 bis 10 Kalendertage vor Ablauf) sowie Zugangs- und Nachweisfragen.",
-      "4. WIDERSPRUCHS- & LIQUIDITÄTSSCHUTZ: Nutze etwaige Widersprüche in bisherigen Schreiben der Gegenseite sachlich für unsere Position und schütze bei streitigen Forderungen konsequent Liquidität und Geschäftsführung.",
-      "5. REINER GESCHÄFTSBRIEF-STIL: Schreibe bei Gesellschaften (GmbH, UG, AG, KG, OHG) in konsistenter 'Wir'-Form. Gib AUSSCHLIESSLICH den reinen, druckfertigen Brieftext aus: KEINE Vorrede, KEINE eckigen Klammern [ ], KEINE Markdown-Sternchen (**), KEINE Rauten (###) und KEINE Markdown-Tabellenstriche (|---|)!"
-    ].filter(Boolean).join("\n");
-
-    const displayHistory = [{ role: "user", content: userDecisionDisplay }];
-    const apiHistory = [{ role: "user", content: fullDraftCommand }];
-    setMessages(displayHistory);
-
-    await callMegaLegal(apiHistory, true, hasFullAccess, currentRunId, displayHistory, rawContextToUse);
-  };
-
-  // Initialer Start beim Öffnen des Modals
-  useEffect(() => {
-    const initChatOrRestoreMemory = async () => {
-      if (isOpen && dossier) {
-        setErrorMsg(null);
-        setLiveStage(0);
-        setLiveLogEntries([]);
-        setIsJudgeApproved(false);
-        setApprovedCleanDraft("");
-        setStrategyBriefing(null);
-        setSelectedOptionIds([]);
-        setBriefingCustomNote("");
-        if (typeof window !== "undefined" && window.innerWidth <= 768) {
-          setMobileHeaderExpanded(false);
-          setMobileCorrectionOpen(false);
-        }
-
-        let detectedPrimaryOwner = false;
-        let detectedFullAccess = false;
-        let detectedMeta = { name: "", firma: "" };
-
-        try {
-          const { data: authData } = await supabase.auth.getUser();
-          const currentUid = authData?.user?.id || "";
-          const currentEmail = authData?.user?.email || "";
-          const rawMeta = authData?.user?.user_metadata || {};
-
-          detectedPrimaryOwner = currentUid === PRIMARY_OWNER_USER_ID;
-          detectedFullAccess = isFullAccessIdentity(currentUid, currentEmail);
-          detectedMeta = {
-            name: rawMeta.full_name || "",
-            firma: rawMeta.firma || ""
-          };
-
-          setIsPrimaryOwner(detectedPrimaryOwner);
-          setHasFullAccess(detectedFullAccess);
-          setSessionUserMeta(detectedMeta);
-          setLiveMaxRounds(2);
-          if (!detectedFullAccess) {
-            setSelectedEngine("gemini");
-          }
-        } catch (_e) {
-          setIsPrimaryOwner(false);
-          setHasFullAccess(false);
-          setSelectedEngine("gemini");
-        }
-
-        if (dossier.akte_id) {
-          try {
-            const { data: akteRow, error } = await supabase
-              .from('akten')
-              .select('war_room_chat')
-              .eq('id', dossier.akte_id)
-              .single();
-
-            if (!error && akteRow && Array.isArray(akteRow.war_room_chat) && akteRow.war_room_chat.length > 0) {
-              const savedChat = akteRow.war_room_chat;
-              const lastAiMsg = [...savedChat].reverse().find(m => m.role === "assistant");
-              if (
-                lastAiMsg &&
-                lastAiMsg.content &&
-                (
-                  lastAiMsg.content.includes("PRÜFPROTOKOLL") ||
-                  lastAiMsg.content.includes("QUALITÄTS- & PRÜFPROTOKOLL") ||
-                  lastAiMsg.content.includes("SONAR NEMESIS") ||
-                  lastAiMsg.content.includes("SPIEGEL-KANZLEI OMEGA")
-                )
-              ) {
-                fetchFullAkteContext(dossier.akte_id, dossier.raw_text || dossier.brief_entwurf || "").then((res) => {
-                  setFullDossierContextCache(res.fullContextText || "");
-                  setLoadedDocsCount(res.docsCount || 1);
-                });
-                setMessages(savedChat);
-                setLoadedDocsCount(1);
-                setLiveStage(5);
-                setIsJudgeApproved(true);
-                setApprovedCleanDraft(extractCleanLetterBody(lastAiMsg.content));
-                return;
-              }
-            }
-          } catch (err) {
-            console.error("Fehler beim Prüfen des gespeicherten War-Room-Chats:", err);
-          }
-        }
-
-        await startFreshAnalysis(detectedFullAccess, detectedPrimaryOwner, detectedMeta);
-      } else {
-        abortRunRef.current++;
-        setMessages([]);
-        setErrorMsg(null);
-        setLiveStage(0);
-        setLiveLogEntries([]);
-        setIsJudgeApproved(false);
-        setApprovedCleanDraft("");
-        setStrategyBriefing(null);
-        setSelectedOptionIds([]);
-      }
-    };
-
-    initChatOrRestoreMemory();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen]);
-
-  useEffect(() => {
-    const hasAssistantReply = messages.some(m => m.role === "assistant");
-    if (hasAssistantReply || (isLoading && liveStage >= 1 && messages.length > 0 && !strategyBriefing)) {
-      chatBottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  // Führt den eigentlichen Versand aus (inkl. garantierter ASCII-MUSTER-Stempelung für reine Demo-Accounts)
+  const executeActualVersand = (kanalTyp) => {
+    if (!isFullAccessUser && briefEntwurf && !briefEntwurf.includes('MUSTER / UNVERBINDLICHE DEMO-ANSICHT')) {
+      const stampedText = [
+        '==========================================================================',
+        '*** MUSTER / UNVERBINDLICHE DEMO-ANSICHT - NICHT ZUM VERSAND GEEIGNET ***',
+        'HINWEIS (RDG / StBG): KI-generiertes Textmuster zu Demonstrationszwecken. Keine Rechts- oder Steuerberatung.',
+        '==========================================================================\n',
+        briefEntwurf.trim(),
+        '\n==========================================================================',
+        '*** MUSTER / DEMO-VERSION SMARTSONAR - KOPIEREN & VERSENDEN UNTERSAGT ***',
+        '=========================================================================='
+      ].join('\n');
+      setBriefEntwurf(stampedText);
     }
-  }, [messages, isLoading, liveStage, strategyBriefing]);
+    setDemoVersandWarningStep(0);
+    setPendingDemoKanal(null);
+    setIsLegalConfirmed(false);
+    handleResendVersand(kanalTyp);
+  };
 
-  // Hauptfunktion: Station 1 + Station 2-4
-  const callMegaLegal = async (
-    historyForApi,
-    runFullJudgePipeline = true,
-    fullAccessFlag = hasFullAccess,
-    runId = abortRunRef.current,
-    historyForDisplay = null,
-    rawTextOverride = null
-  ) => {
-    setIsLoading(true);
-    setIsJudgeApproved(false);
-    setErrorMsg(null);
-    setLiveStage(1);
-    setLiveRound(1);
+  // Fängt Klick auf "E-Mail senden" oder "E-Fax" ab (inkl. Stammdaten-Pflichtschranke & 2-stufigem Demo-Warn-Pop-up)
+  const handleProtectedVersand = (kanalTyp) => {
+    const validMandanten = Array.isArray(mandanten)
+      ? mandanten.filter((m) => m && String(m.firmenname || '').trim().length >= 2)
+      : [];
 
-    const effectiveRawText = (rawTextOverride || fullDossierContextCache || dossier?.raw_text || dossier?.brief_entwurf || "").substring(0, 250000);
+    if (validMandanten.length === 0) {
+      const msg =
+        'STAMMDATEN-SCHRANKE VOR VERSAND:\n\n' +
+        'Bitte hinterlege zuerst einmalig deine eigenen Unternehmens-/Absenderdaten im Reiter „WIR“ in der Datenbank, bevor du Schreiben datenschutzkonform per E-Mail oder Fax versendest.';
+      window.alert(msg);
+      if (typeof showToast === 'function') {
+        showToast('Versand gesperrt: Bitte zuerst eigene Stammdaten im Reiter „WIR“ speichern.', 'warning');
+      }
+      return;
+    }
 
-    setLoadingPhaseText(
-      `Station 1/4: Erstentwurf wird ausgearbeitet • danach folgen Gegenprüfung, Feinabgleich & Endfreigabe...`
-    );
+    if (tresorPrompt) {
+      if (typeof showToast === 'function') {
+        showToast('Bitte bestätige zuerst oben den blauen Tresor-Hinweis (Mandant zuweisen oder neu anlegen), damit die Stammdaten gesichert sind.', 'warning');
+      }
+      return;
+    }
 
-    try {
-      const { data, error } = await invokeTriageWithRetry({
-        mode: "megalegal_chat",
-        messages: historyForApi,
-        raw_text: effectiveRawText,
-        engine: fullAccessFlag ? selectedEngine : "gemini",
-        enable_second_opinion: false,
-      });
+    if (!isLegalConfirmed) {
+      if (typeof showToast === 'function') {
+        showToast('Bitte bestätigen Sie zuerst die eigenverantwortliche Prüfung des Entwurfs.', 'warning');
+      }
+      return;
+    }
 
-      if (runId !== abortRunRef.current) return;
-      if (error) throw new Error(error.message || "Fehler beim Aufruf der Edge Function.");
-      if (data?.error) throw new Error(data.error);
+    if (isFullAccessUser) {
+      executeActualVersand(kanalTyp);
+      return;
+    }
 
-      const rawReply = typeof data?.reply === "string" ? data.reply.trim() : "";
-      if (!rawReply || rawReply === "Keine Antwort vom Board erhalten.") {
-        throw new Error(
-          `Kein Entwurfstext von der KI-Engine erhalten (Provider: ${data?.provider_used || "unbekannt"}). Bitte erneut ausführen oder Engine wechseln.`
+    const targetRecipient = kanalTyp === 'email' ? (gegnerEmail || '').trim() : (gegnerFax || '').trim();
+    if (!targetRecipient) {
+      if (typeof showToast === 'function') {
+        showToast(
+          kanalTyp === 'email'
+            ? 'Bitte trage zuerst eine Test-E-Mail-Adresse in das Feld "Versand-E-Mail (Gegner)" ein!'
+            : 'Bitte trage zuerst eine Test-Faxnummer in das Feld "Versand-Faxnummer (Gegner)" ein!',
+          'warning'
         );
       }
-
-      let reply = rawReply;
-
-      if (runFullJudgePipeline) {
-        const auditedReply = await runAutomatedRedTeamLoop(reply, historyForApi, fullAccessFlag, runId, effectiveRawText);
-        if (runId !== abortRunRef.current || !auditedReply) return;
-        reply = auditedReply;
-      } else {
-        const cleanBody = extractCleanLetterBody(reply);
-        if (!cleanBody || cleanBody.trim().length < 30) {
-          throw new Error("Leerer oder unvollständiger Entwurfstext erhalten.");
-        }
-        setApprovedCleanDraft(cleanBody);
-        setLiveStage(5);
-        setIsJudgeApproved(true);
+      if (kanalTyp === 'email' && versandEmailInputRef.current) {
+        versandEmailInputRef.current.focus();
+      } else if (kanalTyp === 'fax' && versandFaxInputRef.current) {
+        versandFaxInputRef.current.focus();
       }
-
-      const baseDisplay = historyForDisplay || historyForApi;
-      const newMessages = [...baseDisplay, { role: "assistant", content: reply }];
-      setMessages(newMessages);
-      if (dossier?.akte_id) {
-        await saveChatToDatabase(dossier.akte_id, newMessages);
-      }
-    } catch (err) {
-      console.error("[MegaLegalModal Error]:", err);
-      setErrorMsg(err.message || "Verbindungsfehler zum Strategie- & Prüf-Center.");
-    } finally {
-      if (runId === abortRunRef.current) {
-        setIsLoading(false);
-      }
-    }
-  };
-
-  // Zusatz-Anweisung zwischendurch
-  const handleSendMessage = async (e) => {
-    e?.preventDefault();
-    if (!inputPrompt.trim() || isLoading) return;
-
-    const currentRunId = ++abortRunRef.current;
-    const userInstruction = inputPrompt.trim();
-    setInputPrompt("");
-    setIsJudgeApproved(false);
-    setLiveStage(1);
-    setLiveLogEntries([]);
-
-    const wrappedInstruction = [
-      `ÄNDERUNGSWUNSCH / ZUSATZ-ANWEISUNG: "${userInstruction}"`,
-      "",
-      "Arbeite diese Anweisung sofort unter Beachtung der gesamten Aktenlage und des zum Vorgang passenden Tonfalls (geschäftlich-sachlich bei Alltagskorrespondenz, präzise-rechtlich bei Behörden-/Streitsachen) in das Schreiben ein und gib AUSSCHLIESSLICH den vollständig aktualisierten, druckfertigen Brieftext (ohne Vorrede, ohne eckige Klammern, ohne Markdown-Sternchen **, direkt im Namen unseres Unternehmens/Absenders) zur erneuten Qualitätsprüfung aus!"
-    ].join("\n");
-
-    const updatedHistory = [...messages, { role: "user", content: wrappedInstruction }];
-    setMessages(updatedHistory);
-    if (dossier?.akte_id) {
-      await saveChatToDatabase(dossier.akte_id, updatedHistory);
-    }
-    await callMegaLegal(updatedHistory, true, hasFullAccess, currentRunId);
-  };
-
-  const handleFileUpload = async (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-
-    const currentRunId = ++abortRunRef.current;
-    setIsLoading(true);
-    setIsJudgeApproved(false);
-    setLiveStage(1);
-    setLoadingPhaseText(`Lese nachgereichte Datei "${file.name}" aus & aktualisiere Prüfung...`);
-    setErrorMsg(null);
-    let extractedText = "";
-
-    try {
-      if (file.name.toLowerCase().endsWith('.pdf')) {
-        const arrayBuffer = await file.arrayBuffer();
-        const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-        for (let i = 1; i <= pdf.numPages; i++) {
-          const page = await pdf.getPage(i);
-          const textContent = await page.getTextContent();
-          extractedText += textContent.items.map(item => item.str).join(' ') + "\n";
-        }
-      } else if (file.name.toLowerCase().endsWith('.md') || file.name.toLowerCase().endsWith('.txt')) {
-        extractedText = await file.text();
-      } else {
-        throw new Error("Bitte nur PDF, MD oder TXT Dateien hochladen.");
-      }
-
-      if (!extractedText || extractedText.trim() === "") {
-        throw new Error("Die Datei scheint leer zu sein oder konnte nicht gelesen werden.");
-      }
-
-      const combinedRaw = `${fullDossierContextCache}\n\n=== NACHGEREICHTE DATEI (${file.name}) ===\n${extractedText}`.substring(0, 250000);
-      setFullDossierContextCache(combinedRaw);
-
-      const prompt = `Hier ist der nachgereichte Volltext aus der Datei "${file.name}":\n\n${extractedText.substring(0, 200000)}\n\nBitte arbeite diese neuen Fakten sofort unter Beachtung der gesamten Aktenlage und des passenden Tonfalls in das versandfertige Schreiben ein und gib den kompletten, aktualisierten Brieftext (ohne Markdown-Sternchen **) zur erneuten Qualitätsprüfung aus.`;
-
-      const updatedHistory = [...messages, { role: "user", content: prompt }];
-      setMessages(updatedHistory);
-      if (dossier?.akte_id) {
-        await saveChatToDatabase(dossier.akte_id, updatedHistory);
-      }
-      await callMegaLegal(updatedHistory, true, hasFullAccess, currentRunId, null, combinedRaw);
-
-    } catch (err) {
-      console.error("Upload Error:", err);
-      setErrorMsg(err.message || "Fehler beim Auslesen der Datei.");
-      setIsLoading(false);
-    }
-
-    e.target.value = "";
-  };
-
-  // SOFORT-ÜBERGABE INS COCKPIT
-  const handleExtractAndApplyJSON = () => {
-    if (!isJudgeApproved || isLoading) return;
-
-    const lastAssistantMsg = [...messages].reverse().find((m) => m.role === "assistant");
-    const rawContent = approvedCleanDraft || (lastAssistantMsg ? extractCleanLetterBody(lastAssistantMsg.content) : "");
-
-    if (!rawContent || rawContent.trim() === "") {
-      setErrorMsg("Kein freigegebener Entwurfstext zur Übergabe gefunden.");
       return;
     }
 
-    const wvDate = new Date();
-    wvDate.setDate(wvDate.getDate() + 14);
-    const wvIso = wvDate.toISOString().split('T')[0];
+    setPendingDemoKanal(kanalTyp);
+    setDemoVersandWarningStep(1);
+  };
 
-    const chosenSingleOpt = strategyBriefing && selectedOptionIds.length > 0
-      ? strategyBriefing.options.find(o => o.id === selectedOptionIds[0])
-      : null;
-    const chosenTitlesShort = chosenSingleOpt
-      ? `Option ${chosenSingleOpt.number}`
-      : "Geprüft";
+  // Bricht den Demo-Versand ab, trägt automatisch die Login-E-Mail des Testers ein und entfernt eine evtl. eingetragene Faxnummer
+  const handleAbortDemoVersandAndFocusField = () => {
+    const testerLoginEmail = session?.user?.email ? String(session.user.email).trim() : '';
 
-    // Für Vollzugänge (Jens & Nico): Reiner, ungestempelter Schriftsatz! Nur für reine Demo-Tester (!hasFullAccess) der Muster-Stempel.
-    const finalExportText = hasFullAccess
-      ? rawContent.trim()
-      : [
-          "==========================================================================",
-          "*** MUSTER / UNVERBINDLICHE DEMO-ANSICHT - NICHT ZUM VERSAND GEEIGNET ***",
-          "HINWEIS (RDG / StBG): KI-generiertes Textmuster zu Demonstrationszwecken. Keine Rechts- oder Steuerberatung.",
-          "==========================================================================\n",
-          rawContent.trim(),
-          "\n==========================================================================",
-          "*** MUSTER / DEMO-VERSION SMARTSONAR - KOPIEREN & VERSENDEN UNTERSAGT ***",
-          "=========================================================================="
-        ].join("\n");
+    if (testerLoginEmail) {
+      setGegnerEmail(testerLoginEmail);
+    }
+    if (gegnerFax) {
+      setGegnerFax('');
+    }
 
-    const ausgangsJson = {
-      typ: "Ausgang",
-      aktion: `Antwortschreiben (${chosenTitlesShort} – Freigegeben) zum Versand`,
-      thema: dossier?.thema || "Antwortschreiben",
-      aktenzeichen: dossier?.aktenzeichen || "",
-      kontakt: dossier?.kontakt || "",
-      ansprechpartner: dossier?.ansprechpartner || "",
-      gegner_fax: dossier?.gegner_fax || "",
-      gegner_email: dossier?.gegner_email || "",
-      unsere_firma: dossier?.unsere_firma || "",
-      unser_ansprechpartner: dossier?.unser_ansprechpartner || "",
-      frist_extern: "",
-      wiedervorlage: wvIso,
-      brief_entwurf: finalExportText
-    };
+    setDemoVersandWarningStep(0);
+    setPendingDemoKanal(null);
 
-    try {
-      const magicImportEl = document.getElementById("magic-import");
-      if (magicImportEl) {
-        magicImportEl.value = JSON.stringify(ausgangsJson, null, 2);
+    if (typeof showToast === 'function' && testerLoginEmail) {
+      showToast(
+        `Ihre eigene E-Mail-Adresse (${testerLoginEmail}) wurde automatisch ins Empfängerfeld eingetragen und die Faxnummer entfernt.`,
+        'success'
+      );
+    }
+
+    setTimeout(() => {
+      if (versandEmailInputRef.current) {
+        versandEmailInputRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        versandEmailInputRef.current.focus();
       }
-    } catch (_e) {
-      // Stilles Ignorieren
-    }
-
-    onApplySchriftsatz(ausgangsJson);
-    onClose();
+    }, 80);
   };
 
-  const handleResetChatMemory = async () => {
-    if (!window.confirm("Gespeicherten Verlauf dieser Akte zurücksetzen und die Analyse mit der aktuellen Akte komplett neu starten?")) {
-      return;
-    }
-    await startFreshAnalysis(hasFullAccess, isPrimaryOwner, sessionUserMeta);
-  };
-
-  if (!isOpen) return null;
-
-  const bgModal = isDark ? "bg-slate-900" : "bg-white";
-  const borderModal = isDark ? "border-slate-700" : "border-slate-300";
-  const bgHeader = isDark ? "bg-slate-950" : "bg-slate-100";
-  const borderHeader = isDark ? "border-slate-800" : "border-slate-300";
-  const textTitle = isDark ? "text-white" : "text-slate-900";
-  const textSub = isDark ? "text-slate-400" : "text-slate-600";
-  const bgChatArea = isDark ? "bg-slate-900" : "bg-slate-50";
-  const bgCard = isDark ? "bg-slate-950 border-slate-800 text-slate-100" : "bg-white border-slate-300 text-slate-900";
-  const bgFooter = isDark ? "bg-slate-950" : "bg-slate-100";
-  const inputBg = isDark
-    ? "bg-slate-900 border-slate-700 text-white placeholder-slate-400"
-    : "bg-white border-slate-300 text-slate-900 placeholder-slate-500";
-
-  const headerBtnBase = "h-[32px] sm:h-[34px] px-2.5 sm:px-3 rounded-md text-[11px] sm:text-xs font-bold border transition flex items-center justify-center gap-1.5 whitespace-nowrap";
-  const headerBtnInactive = isDark
-    ? "bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800 hover:text-white"
-    : "bg-white border-slate-300 text-slate-700 hover:bg-slate-200";
-  const headerBtnActive = "bg-[#0ea5e9] border-[#0ea5e9] text-slate-950 font-extrabold";
-
-  const displayMandantName =
-    dossier?.unsere_firma ||
-    (isPrimaryOwner ? "Jens Wilsdorf" : sessionUserMeta?.firma || "Unternehmen");
-
-  const kanzleiStations = [
-    { id: 1, title: "1. Erstentwurf", shortTitle: "1. Entwurf", desc: "Struktur & Kernaussage ausarbeiten" },
-    { id: 2, title: "2. Gegenprüfung", shortTitle: "2. Prüfung", desc: `Fakten-, Fristen- & Risiko-Check (Runde ${liveRound}/${liveMaxRounds})` },
-    { id: 3, title: "3. Feinabgleich", shortTitle: "3. Abgleich", desc: "Präzisions-Korrekturen einbauen" },
-    { id: 4, title: "4. Endfreigabe", shortTitle: "4. Freigabe", desc: "Qualitätsabnahme für das Cockpit" }
-  ];
-
-  const allFourGreen = !isLoading && liveStage === 5 && isJudgeApproved;
-  const visibleChatMessages = messages.filter(
-    (m, idx) =>
-      !(
-        idx === 0 &&
-        m.role === "user" &&
-        (m.content.includes("Analysiere diese vollständige") || m.content.includes("Analysiere dieses vollständige"))
-      )
+  // Schlichtes Line-Icon für Kalender (exakt passend zur bestehenden Icon-Komponente)
+  const renderCalendarIcon = (size = 16) => (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+      <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+      <line x1="16" y1="2" x2="16" y2="6" />
+      <line x1="8" y1="2" x2="8" y2="6" />
+      <line x1="3" y1="10" x2="21" y2="10" />
+    </svg>
   );
-  const hasDraftMessages = visibleChatMessages.some((m) => m.role === "assistant");
 
-  const counselBadgeLabel = strategyBriefing?.counsel_type === "STEUERBERATER"
-    ? "STEUERBERATER-PFLICHT / DRINGENDE MANDATIERUNG"
-    : strategyBriefing?.counsel_type === "RECHTSANWALT_UND_STEUERBERATER"
-    ? "RECHTSANWALTS- & STEUERBERATER-PFLICHT"
-    : "GESETZLICHER ANWALTSZWANG / BERUFSTRÄGER-PFLICHT";
+  // --- STATES FÜR DIE ZWEISTUFIGE GEGNER- & ANSPRECHPARTNER-ZUWEISUNG ---
+  const [promptTargetGegnerId, setPromptTargetGegnerId] = useState('__NEU__');
+  const [promptSelectedApMode, setPromptSelectedApMode] = useState('new');
+  const [promptNewAbteilung, setPromptNewAbteilung] = useState('');
+  const [promptNewName, setPromptNewName] = useState('');
+  const [promptNewTel, setPromptNewTel] = useState('');
+  const [promptNewEmail, setPromptNewEmail] = useState('');
+
+  // --- STATES FÜR DAS AUFGABEN-, ZAHLUNGS- & TERMIN-MODUL ---
+  const [showTaskPanel, setShowTaskPanel] = useState(false);
+  const [taskType, setTaskType] = useState('Zahlung / Überweisung');
+  const [taskDate, setTaskDate] = useState('');
+  const [taskBetrag, setTaskBetrag] = useState('');
+  const [taskEmpfaenger, setTaskEmpfaenger] = useState('');
+  const [taskIban, setTaskIban] = useState('');
+  const [taskVwz, setTaskVwz] = useState('');
+  const [taskNotiz, setTaskNotiz] = useState('');
+
+  // Synchronisiere Standardwerte für das Termin-Panel, wenn es geöffnet wird
+  useEffect(() => {
+    if (showTaskPanel) {
+      if (!taskDate) {
+        setTaskDate(wiedervorlage || fristExtern || new Date().toISOString().split('T')[0]);
+      }
+      if (!taskEmpfaenger && gegnerName) {
+        setTaskEmpfaenger(gegnerName);
+      }
+      if (!taskVwz && aktenzeichen) {
+        setTaskVwz(aktenzeichen);
+      }
+    }
+  }, [showTaskPanel, wiedervorlage, fristExtern, gegnerName, aktenzeichen]);
+
+  // Hilfsfunktion: Baut den strukturierten Aufgabentext und übernimmt alles in die Akten-Maske
+  const applyTaskToForm = () => {
+    const zielDatum = taskDate || wiedervorlage || new Date().toISOString().split('T')[0];
+    setTyp('Intern');
+    handleWVChange(zielDatum);
+
+    const empf = taskEmpfaenger || gegnerName || 'Gegenseite';
+    let neuAktion = '';
+    let blockLines = [];
+
+    if (taskType === 'Zahlung / Überweisung') {
+      neuAktion = `TERMIN ZAHLUNG: ${taskBetrag ? taskBetrag + ' € ' : ''}an ${empf} (Fällig: ${formatDatum(zielDatum)})`;
+      blockLines = [
+        `=== INTERNE ZAHLUNGSANWEISUNG / TERMIN ===`,
+        `Aufgabe: ${taskType}`,
+        `Fälligkeitsdatum (WV): ${formatDatum(zielDatum)}`,
+        `Empfänger: ${empf}`,
+        `Betrag: ${taskBetrag ? taskBetrag + ' €' : 'siehe Dokument'}`,
+        `IBAN: ${taskIban || '-'}`,
+        `Verwendungszweck / Kassenzeichen: ${taskVwz || aktenzeichen || '-'}`,
+        `Mandant / Zahler: ${unsereFirma || '-'}`,
+        taskNotiz ? `Hinweis / Bedingung: ${taskNotiz}` : null,
+        `==========================================`
+      ].filter(Boolean);
+    } else {
+      neuAktion = `INTERNER TERMIN (${taskType}): ${taskNotiz || thema || empf} (WV: ${formatDatum(zielDatum)})`;
+      blockLines = [
+        `=== INTERNER TERMIN / AUFGABE ===`,
+        `Aufgabe: ${taskType}`,
+        `Termin / Wiedervorlage: ${formatDatum(zielDatum)}`,
+        `Bezug / Gegner: ${empf}`,
+        `Aktenzeichen: ${aktenzeichen || '-'}`,
+        taskNotiz ? `Arbeitsanweisung / Details: ${taskNotiz}` : null,
+        `=================================`
+      ].filter(Boolean);
+    }
+
+    setAktion(neuAktion);
+    const blockText = blockLines.join('\n');
+    setBriefEntwurf(prev => (prev && prev.trim() !== '' ? `${blockText}\n\n${prev}` : blockText));
+    showToast('Termin & Anweisung in Maske (Typ: Intern + WV) übernommen!', 'success');
+  };
+
+  // Hilfsfunktion: Öffnet Google Kalender mit vorbefülltem Ganztagestermin
+  const pushToGoogleCalendar = () => {
+    const zielDatum = taskDate || wiedervorlage || fristExtern || new Date().toISOString().split('T')[0];
+    const startObj = new Date(zielDatum);
+    if (isNaN(startObj.getTime())) {
+      showToast('Bitte wähle zuerst ein gültiges Termin-Datum!', 'warning');
+      return;
+    }
+    const endObj = new Date(startObj);
+    endObj.setDate(endObj.getDate() + 1);
+
+    const fmtDate = (d) => d.toISOString().split('T')[0].replace(/-/g, '');
+    const datesParam = `${fmtDate(startObj)}/${fmtDate(endObj)}`;
+
+    const zeichenPrefix = unserZeichen ? `[${unserZeichen}] ` : '';
+    const empf = taskEmpfaenger || gegnerName || 'Akte';
+    const titleStr = taskType === 'Zahlung / Überweisung'
+      ? `${zeichenPrefix}ZAHLUNG ${taskBetrag ? taskBetrag + ' € ' : ''}— ${empf}`
+      : `${zeichenPrefix}${taskType}: ${empf} (${thema || 'Vorgang'})`;
+
+    const detailsLines = [
+      `SONAR AKTEN-TERMIN (${taskType})`,
+      `Unser Zeichen: ${unserZeichen || '-'}`,
+      `Mandant: ${unsereFirma || '-'}`,
+      `Gegner / Behörde: ${empf}`,
+      `Gegenstand: ${thema || '-'}`,
+      `Aktenzeichen: ${aktenzeichen || '-'}`,
+      taskType === 'Zahlung / Überweisung' ? `\n--- ZAHLUNGSDATEN ---\nBetrag: ${taskBetrag ? taskBetrag + ' €' : '-'}\nIBAN: ${taskIban || '-'}\nVerwendungszweck: ${taskVwz || aktenzeichen || '-'}` : null,
+      taskNotiz ? `\nNotiz / Bedingung:\n${taskNotiz}` : null,
+      briefEntwurf ? `\n--- AKTEN-TEXT / ENTWURF ---\n${briefEntwurf}` : null
+    ].filter(Boolean).join('\n');
+
+    const gcalUrl = `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(titleStr)}&dates=${datesParam}&details=${encodeURIComponent(detailsLines)}`;
+    window.open(gcalUrl, '_blank', 'noopener,noreferrer');
+  };
+
+  // Hilfsfunktion: Kontakte eines Gegners aus dem JSON-Feld "notizen" lesen
+  const getContactsForGegner = (gObj) => {
+    if (!gObj) return [];
+    try {
+      const parsed = typeof gObj.notizen === 'string' ? JSON.parse(gObj.notizen) : gObj.notizen;
+      if (Array.isArray(parsed)) return parsed;
+    } catch (e) {}
+    return [];
+  };
+
+  // Initialisierung, sobald ein neuer gegnerPrompt reinkommt
+  useEffect(() => {
+    if (gegnerPrompt) {
+      const firstId = gegnerPrompt.vorschlaege && gegnerPrompt.vorschlaege.length > 0
+        ? String(gegnerPrompt.vorschlaege[0].id)
+        : '__NEU__';
+      setPromptTargetGegnerId(firstId);
+
+      const detectedAP = (gegnerPrompt.obj?.ansprechpartner || '').trim();
+      setPromptNewAbteilung('');
+      setPromptNewName(detectedAP);
+      setPromptNewTel(gegnerPrompt.obj?.telefon || '');
+      setPromptNewEmail(gegnerPrompt.obj?.email || '');
+
+      if (firstId !== '__NEU__') {
+        const gObj = gegnerListe.find(g => String(g.id) === firstId);
+        const contacts = getContactsForGegner(gObj);
+        const cleanAP = detectedAP.toLowerCase();
+
+        if (!cleanAP || cleanAP === 'zentrale' || cleanAP === 'poststelle') {
+          setPromptSelectedApMode('existing_zentrale');
+        } else {
+          const foundIdx = contacts.findIndex(c => {
+            const cName = (c.name || '').trim().toLowerCase();
+            const cAbt = (c.abteilung || '').trim().toLowerCase();
+            return (cName && (cName.includes(cleanAP) || cleanAP.includes(cName))) ||
+                   (cAbt && (cAbt.includes(cleanAP) || cleanAP.includes(cAbt)));
+          });
+          if (foundIdx !== -1) {
+            setPromptSelectedApMode(`existing_${foundIdx}`);
+          } else {
+            setPromptSelectedApMode('new');
+          }
+        }
+      } else {
+        setPromptSelectedApMode('new');
+      }
+    }
+  }, [gegnerPrompt, gegnerListe]);
+
+  // Wenn der Nutzer im ersten Dropdown die Behörde wechselt, Kontakte neu abgleichen
+  const handlePromptGegnerChange = (newId) => {
+    setPromptTargetGegnerId(newId);
+    if (newId === '__NEU__') {
+      setPromptSelectedApMode('new');
+      return;
+    }
+    const gObj = gegnerListe.find(g => String(g.id) === String(newId));
+    const contacts = getContactsForGegner(gObj);
+    const cleanAP = (gegnerPrompt?.obj?.ansprechpartner || '').trim().toLowerCase();
+
+    if (!cleanAP || cleanAP === 'zentrale' || cleanAP === 'poststelle') {
+      setPromptSelectedApMode('existing_zentrale');
+    } else {
+      const foundIdx = contacts.findIndex(c => {
+        const cName = (c.name || '').trim().toLowerCase();
+        const cAbt = (c.abteilung || '').trim().toLowerCase();
+        return (cName && (cName.includes(cleanAP) || cleanAP.includes(cName))) ||
+               (cAbt && (cAbt.includes(cleanAP) || cleanAP.includes(cAbt)));
+      });
+      if (foundIdx !== -1) {
+        setPromptSelectedApMode(`existing_${foundIdx}`);
+      } else {
+        setPromptSelectedApMode('new');
+      }
+    }
+  };
+
+  const executeGegnerPromptSubmit = () => {
+    if (promptTargetGegnerId === '__NEU__') {
+      handleGegnerPromptAccept('neu', null, {
+        mode: 'new',
+        abteilung: promptNewAbteilung,
+        name: promptNewName,
+        telefon: promptNewTel,
+        email: promptNewEmail
+      });
+    } else {
+      if (promptSelectedApMode.startsWith('existing_')) {
+        const idxKey = promptSelectedApMode.replace('existing_', '');
+        handleGegnerPromptAccept('zuweisen', promptTargetGegnerId, {
+          mode: 'existing',
+          index: idxKey
+        });
+      } else {
+        handleGegnerPromptAccept('zuweisen', promptTargetGegnerId, {
+          mode: 'new',
+          abteilung: promptNewAbteilung,
+          name: promptNewName,
+          telefon: promptNewTel,
+          email: promptNewEmail
+        });
+      }
+    }
+  };
+
+  // Prüft nur für reine Demo-Tester (!isFullAccessUser) das löschsichere 10-Vorgänge-Kontingent und delegiert danach an useAktenActions
+  const handleProtectedSubmit = async (e) => {
+    e.preventDefault();
+
+    if (!isFullAccessUser && modus === 'neu') {
+      try {
+        const { count: aktenCount } = await supabase
+          .from('akten')
+          .select('id', { count: 'exact', head: true })
+          .eq('user_id', session.user.id)
+          .eq('is_demo_showcase', false);
+
+        const { count: logCount } = await supabase
+          .from('demo_usage_log')
+          .select('id', { count: 'exact', head: true })
+          .eq('user_id', session.user.id);
+
+        const usedTotal = Math.max(aktenCount || 0, logCount || 0);
+        if (usedTotal >= MAX_DEMO_AKTEN_LIMIT) {
+          showToast(
+            `Demo-Limit erreicht: In der kostenfreien Testversion können maximal ${MAX_DEMO_AKTEN_LIMIT} Vorgänge angelegt werden (auch das Löschen von Akten setzt den Zähler nicht zurück).`,
+            'error'
+          );
+          return;
+        }
+
+        await supabase.from('demo_usage_log').insert([
+          { user_id: session.user.id, action_mode: 'akte_create' }
+        ]);
+      } catch (quotaErr) {
+        console.warn('Fehler beim Prüfen des Demo-Aktenlimits:', quotaErr);
+      }
+    }
+
+    setShowTaskPanel(false);
+    setTaskBetrag('');
+    setTaskIban('');
+    setTaskVwz('');
+    setTaskNotiz('');
+    setIsLegalConfirmed(false);
+
+    if (typeof handleSpeichernCheck === 'function') {
+      handleSpeichernCheck(e);
+    }
+  };
+
+  // Aktuell im Gegner-Prompt ausgewählte Behörde + deren gespeicherte Kontakte
+  const currentSelectedGegnerObj = gegnerPrompt && promptTargetGegnerId !== '__NEU__'
+    ? gegnerListe.find(g => String(g.id) === String(promptTargetGegnerId))
+    : null;
+  const currentPromptContacts = getContactsForGegner(currentSelectedGegnerObj);
+
+  const demoTargetLabel = pendingDemoKanal === 'email'
+    ? (gegnerEmail || 'Unbekannte E-Mail')
+    : (gegnerFax || 'Unbekannte Faxnummer');
+  const demoBehoerdenLabel = gegnerName || 'die eingetragene Behörde / Gegenpartei';
+  const demoKanalLabel = pendingDemoKanal === 'email' ? 'E-Mail' : 'E-Fax';
+  const testerLoginEmailPreview = session?.user?.email ? String(session.user.email).trim() : '';
+
+  const activeVorgaengeCount =
+    activeAkteObj && Array.isArray(activeAkteObj.akten_historie)
+      ? activeAkteObj.akten_historie.length
+      : 0;
+
+  // Geladenen Einzelschritt (bezugId) inkl. seiner verknüpften Dokumente direkt sichtbar machen
+  const loadedBezugHistObj =
+    bezugId && activeAkteObj && Array.isArray(activeAkteObj.akten_historie)
+      ? activeAkteObj.akten_historie.find((h) => String(h.id) === String(bezugId)) || null
+      : null;
+
+  const loadedBezugDocUrls = loadedBezugHistObj?.dokument_url
+    ? String(loadedBezugHistObj.dokument_url)
+        .split(',')
+        .map((u) => u.trim())
+        .filter((u) => u !== '' && !u.toLowerCase().split('?')[0].split('#')[0].endsWith('.md'))
+    : [];
 
   return (
-    <div
-      style={desktopHelpSplitActive ? { right: "33.333%" } : undefined}
-      className="fixed inset-y-0 left-0 right-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-1.5 sm:p-4"
-    >
-      <div className={`flex flex-col w-full max-w-6xl h-[96dvh] sm:h-[94vh] max-h-[96dvh] ${bgModal} border ${borderModal} rounded-xl shadow-2xl overflow-hidden`}>
-
-        {/* 1. HEADER */}
-        <div className={`flex flex-wrap items-center justify-between gap-2 px-3.5 sm:px-6 py-2.5 sm:py-3.5 border-b ${borderHeader} ${bgHeader} flex-shrink-0`}>
-          <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span
-                className="inline-block w-2.5 h-2.5 rounded-full flex-shrink-0"
-                style={{
-                  backgroundColor: isLoading ? "#f59e0b" : (allFourGreen ? "#10b981" : "#0ea5e9")
-                }}
-              />
-              <h2 className={`text-sm sm:text-lg font-extrabold ${textTitle} tracking-wide uppercase truncate`}>
-                {isMobileScreen ? "STRATEGIE- & PRÜF-CENTER" : "SMARTSONAR – STRATEGIE- & PRÜF-CENTER"}
-              </h2>
-              {!hasFullAccess && !isMobileScreen && (
-                <span className="px-2.5 py-1 rounded text-[11px] font-extrabold bg-slate-800 text-amber-400 border border-amber-500/50 whitespace-nowrap">
-                  DEMO-MODUS (Max. 10 Test-Akten • Kopier- & Muster-Branding aktiv)
-                </span>
-              )}
-            </div>
-            {(!isMobileScreen || mobileHeaderExpanded) && (
-              <p className={`text-[11px] sm:text-xs ${textSub} truncate`}>
-                Akte aktiv | AZ/Ref: {dossier?.aktenzeichen || "Neu"} | Gegenpartei: {dossier?.kontakt || "Kontakt"} | Absender: {displayMandantName} | Quellen: {loadedDocsCount}
-              </p>
-            )}
-          </div>
-
-          {/* Steuer-Buttons rechts */}
-          <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap justify-end">
-            {isMobileScreen && (
-              <button
-                type="button"
-                onClick={() => setMobileHeaderExpanded(!mobileHeaderExpanded)}
-                className={`${headerBtnBase} ${headerBtnInactive} cursor-pointer`}
-                title="Kopf- & Stationsdetails ein-/ausklappen"
-              >
-                <span>{mobileHeaderExpanded ? "Kompakt ▲" : "Stationen ▼"}</span>
-              </button>
-            )}
-
-            {(!isMobileScreen || mobileHeaderExpanded) && (
+    <>
+      {/* --- ZWEISTUFIGES SICHERHEITS-WARN-MODAL FÜR REINE DEMO-TESTER VOR E-MAIL- / FAX-VERSAND --- */}
+      {!isFullAccessUser && demoVersandWarningStep > 0 && (
+        <div
+          style={{
+            position: 'fixed',
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            backgroundColor: 'rgba(0,0,0,0.88)',
+            zIndex: 10050,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '20px'
+          }}
+        >
+          <div
+            style={{
+              background: theme.cardBg || '#0f172a',
+              border: demoVersandWarningStep === 2 ? '3px solid #dc2626' : '2px solid #f59e0b',
+              borderRadius: '14px',
+              padding: '28px',
+              maxWidth: demoVersandWarningStep === 2 ? '500px' : '620px',
+              width: '100%',
+              boxShadow: '0 20px 50px rgba(0,0,0,0.75)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '18px',
+              textAlign: 'left'
+            }}
+          >
+            {demoVersandWarningStep === 1 ? (
               <>
-                <button
-                  type="button"
-                  onClick={() => setSelectedEngine("gemini")}
-                  className={`${headerBtnBase} ${selectedEngine === "gemini" ? headerBtnActive : headerBtnInactive} cursor-pointer`}
-                >
-                  <span>Gemini Pro</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!hasFullAccess) return;
-                    setSelectedEngine("claude");
+                <div
+                  style={{
+                    background: '#f59e0b',
+                    color: '#000000',
+                    padding: '10px 14px',
+                    borderRadius: '8px',
+                    fontWeight: 900,
+                    fontSize: '14px',
+                    textTransform: 'uppercase',
+                    letterSpacing: '0.5px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px'
                   }}
-                  disabled={!hasFullAccess}
-                  className={`${headerBtnBase} ${
-                    !hasFullAccess
-                      ? "bg-slate-900 border-slate-800 text-slate-500 cursor-not-allowed opacity-70"
-                      : selectedEngine === "claude"
-                      ? headerBtnActive
-                      : headerBtnInactive
-                  }`}
-                  title={!hasFullAccess ? "Claude Sonnet ist exklusiv in der Vollversion freigeschaltet" : "Anthropic Claude Sonnet verwenden"}
                 >
-                  <span>Claude Sonnet {!hasFullAccess ? "(Pro)" : ""}</span>
-                </button>
+                  <Icon name="alert" size={20} />
+                  ACHTUNG: SIE BEFINDEN SICH IM DEMO- / TESTMODUS!
+                </div>
 
-                <button
-                  type="button"
-                  onClick={handleResetChatMemory}
-                  disabled={isLoading}
-                  className={`${headerBtnBase} ${headerBtnInactive} cursor-pointer disabled:opacity-50`}
+                <div style={{ color: theme.textMain, fontSize: '15px', lineHeight: '1.6' }}>
+                  Sie sind im Begriff, dieses Schreiben per <strong>{demoKanalLabel}</strong> abzusenden.
+                  <br /><br />
+                  Beachten Sie, dass im Empfängerfeld aktuell folgende Adresse hinterlegt ist:
+                  <div
+                    style={{
+                      marginTop: '10px',
+                      marginBottom: '10px',
+                      padding: '12px 14px',
+                      background: 'rgba(220, 38, 38, 0.14)',
+                      border: '1px solid #dc2626',
+                      borderRadius: '8px',
+                      color: theme.textMain,
+                      fontWeight: 'bold',
+                      fontSize: '14px'
+                    }}
+                  >
+                    Empfänger / Behörde: <span style={{ color: '#f87171' }}>{demoBehoerdenLabel}</span><br />
+                    Ziel-Adresse ({pendingDemoKanal === 'email' ? 'E-Mail' : 'Fax'}): <span style={{ color: '#fbbf24', fontFamily: 'monospace', fontSize: '15px' }}>{demoTargetLabel}</span>
+                  </div>
+                  Da Ihr Entwurf im Demo-Modus deutliche <strong>„MUSTER / DEMO-ANSICHT“</strong>-Aufdrucke enthält, sollte dieses Testschreiben <strong>nicht an echte Behörden, Gerichte oder Finanzämter</strong> versendet werden!
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginTop: '6px' }}>
+                  <button
+                    type="button"
+                    onClick={handleAbortDemoVersandAndFocusField}
+                    style={{
+                      background: '#10b981',
+                      color: '#000000',
+                      border: 'none',
+                      padding: '16px 20px',
+                      borderRadius: '8px',
+                      cursor: 'pointer',
+                      fontWeight: 900,
+                      fontSize: '15px',
+                      textAlign: 'center',
+                      boxShadow: '0 4px 14px rgba(16, 185, 129, 0.35)'
+                    }}
+                  >
+                    {testerLoginEmailPreview
+                      ? `Abbrechen & meine Login-E-Mail (${testerLoginEmailPreview}) automatisch eintragen`
+                      : 'Abbrechen & im Empfängerfeld meine eigene Test-Adresse eintragen (Empfohlen)'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setDemoVersandWarningStep(2)}
+                    style={{
+                      background: 'transparent',
+                      color: theme.textMuted,
+                      border: `1px solid ${theme.border}`,
+                      padding: '10px 14px',
+                      borderRadius: '6px',
+                      cursor: 'pointer',
+                      fontWeight: 'bold',
+                      fontSize: '12px',
+                      textAlign: 'center'
+                    }}
+                  >
+                    Nein, die eingetragene Adresse ({demoTargetLabel}) ist meine Test-Adresse – weiter zum Versand
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div
+                  style={{
+                    background: '#dc2626',
+                    color: '#ffffff',
+                    padding: '10px 14px',
+                    borderRadius: '8px',
+                    fontWeight: 900,
+                    fontSize: '14px',
+                    textTransform: 'uppercase',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px'
+                  }}
                 >
-                  <span>Neu starten</span>
-                </button>
+                  <Icon name="alert" size={20} />
+                  LETZTE BESTÄTIGUNG VOR DEM VERSAND
+                </div>
+
+                <div style={{ color: theme.textMain, fontSize: '15px', lineHeight: '1.5' }}>
+                  Sind Sie sich sicher, dass Sie dieses Test-Musterschreiben jetzt wirklich an <strong>{demoTargetLabel}</strong> senden wollen?
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginTop: '4px' }}>
+                  <button
+                    type="button"
+                    onClick={handleAbortDemoVersandAndFocusField}
+                    style={{
+                      background: '#10b981',
+                      color: '#000000',
+                      border: 'none',
+                      padding: '15px 18px',
+                      borderRadius: '8px',
+                      cursor: 'pointer',
+                      fontWeight: 900,
+                      fontSize: '15px',
+                      textAlign: 'center',
+                      boxShadow: '0 4px 14px rgba(16, 185, 129, 0.35)'
+                    }}
+                  >
+                    Nein, abbrechen & meine Login-E-Mail eintragen
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => executeActualVersand(pendingDemoKanal)}
+                    style={{
+                      background: 'transparent',
+                      color: theme.textMuted,
+                      border: `1px solid ${theme.border}`,
+                      padding: '9px 14px',
+                      borderRadius: '6px',
+                      cursor: 'pointer',
+                      fontWeight: 'bold',
+                      fontSize: '12px',
+                      textAlign: 'center'
+                    }}
+                  >
+                    Ja, jetzt an {demoTargetLabel} senden
+                  </button>
+                </div>
               </>
             )}
-
-            <button
-              type="button"
-              onClick={onClose}
-              className={`${headerBtnBase} ${headerBtnInactive} cursor-pointer px-2.5 sm:px-3`}
-              title="Schließen"
-            >
-              <span>✕</span>
-            </button>
           </div>
         </div>
+      )}
 
-        {/* 2. KNALLROTER RDG- & StBG-WARNHINWEIS */}
-        <div
-          style={{ backgroundColor: "#dc2626", color: "#ffffff" }}
-          className="px-3.5 sm:px-6 py-1.5 sm:py-2.5 border-b border-red-800 text-[11px] sm:text-[13px] font-bold leading-snug text-left shadow-sm flex-shrink-0"
-        >
-          {isMobileScreen && !mobileHeaderExpanded
-            ? "HINWEIS GEMÄSS RDG & StBG: Technisches KI-Assistenzwerkzeug – KEINE Rechts- oder Steuerberatung (Eigenprüfung Pflicht)."
-            : "WICHTIGER HINWEIS GEMÄSS RDG & StBG: Dieses System ist ein technisches KI-Assistenz- und Textanalyse-Werkzeug für Unternehmen. Die generierten Analysen, Lagebesprechungen und Textmuster stellen KEINE Rechts- oder Steuerberatung dar und ersetzen keine Prüfung durch einen zugelassenen Rechtsanwalt oder Steuerberater."}
-        </div>
-
-        {/* TOAST-WARNUNG BEI KOPIERVERSUCH IM DEMO-MODUS */}
-        {copyWarningToast && (
-          <div style={{ backgroundColor: "#b91c1c", color: "#ffffff" }} className="px-4 py-1.5 text-xs font-extrabold text-center flex-shrink-0">
-            Kopieren, Markieren und Ausschneiden ist in der kostenfreien Demo-Version gesperrt. In der Vollversion sind alle Texte frei nutzbar.
+      <form onSubmit={handleProtectedSubmit} style={panelStyle}>
+        {(!Array.isArray(mandanten) || mandanten.length === 0) && (
+          <div
+            style={{
+              background: 'rgba(245, 158, 11, 0.12)',
+              border: '1.5px solid #f59e0b',
+              color: theme.textMain,
+              padding: '14px 16px',
+              borderRadius: '8px',
+              marginBottom: '20px',
+              textAlign: 'left',
+              fontSize: '13px',
+              lineHeight: '1.55'
+            }}
+          >
+            <strong style={{ color: '#f59e0b', display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
+              <Icon name="shield" size={16} /> Datenschutz-Schranke aktiv (Erst-Einrichtung): Stammdaten im Reiter „WIR“ erforderlich
+            </strong>
+            <span>
+              Damit das System deine sensiblen Klardaten (Namen, Anschrift, Steuernummer, IBAN, E-Mail) vor jeder KI-Übergabe automatisch schwärzen und danach wieder zurückübersetzen kann, speichere bitte zuerst im Reiter <strong>„WIR“</strong> dein eigenes Unternehmens- bzw. Mandantenprofil. Erst danach sind KI-Scan, War-Room und Direktversand freigeschaltet.
+            </span>
           </div>
         )}
 
-        {/* 3. DIE 4 PFLICHT-STATIONEN */}
+        {/* --- NEUES ZWEISTUFIGES GEGNER- & ANSPRECHPARTNER-ASSIGNMENT UI --- */}
+        {gegnerPrompt && (
+          <div style={{ background: theme.gegnerAccent || '#f43f5e', color: '#fff', padding: '18px 20px', borderRadius: '8px', marginBottom: '25px', textAlign: 'left' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <strong style={{ fontSize: '15px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Icon name="alert" size={16} />
+                Gegner / Kontakt erkannt: "{gegnerPrompt.obj.name}" {gegnerPrompt.obj.ansprechpartner ? `(Sachbearbeiter: ${gegnerPrompt.obj.ansprechpartner})` : ''}
+              </strong>
+
+              {/* STUFE 1: BEHÖRDE IM CRM WÄHLEN ODER NEU ANLEGEN */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: '12px', background: 'rgba(0,0,0,0.18)', padding: '12px', borderRadius: '6px' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '11px', fontWeight: 'bold', textTransform: 'uppercase', marginBottom: '4px', color: 'rgba(255,255,255,0.85)' }}>
+                    1. Behörde / Gegner im CRM wählen:
+                  </label>
+                  <select
+                    value={promptTargetGegnerId}
+                    onChange={(e) => handlePromptGegnerChange(e.target.value)}
+                    style={{ width: '100%', padding: '9px', borderRadius: '4px', border: 'none', color: '#000', fontWeight: 'bold', fontSize: '13px' }}
+                  >
+                    {gegnerPrompt.vorschlaege && gegnerPrompt.vorschlaege.length > 0 && (
+                      <optgroup label="Gefundene Vorschläge im CRM">
+                        {gegnerPrompt.vorschlaege.map(v => (
+                          <option key={v.id} value={String(v.id)}>{v.name} {v.adresse ? `(${v.adresse})` : ''}</option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {gegnerListe.length > 0 && (
+                      <optgroup label="Alle gespeicherten Behörden im CRM">
+                        {gegnerListe
+                          .filter(g => !(gegnerPrompt.vorschlaege || []).some(v => String(v.id) === String(g.id)))
+                          .map(g => (
+                            <option key={g.id} value={String(g.id)}>{g.name}</option>
+                          ))}
+                      </optgroup>
+                    )}
+                    <option value="__NEU__">+ Komplett neue Behörde anlegen: "{gegnerPrompt.obj.name}"</option>
+                  </select>
+                </div>
+
+                {/* STUFE 2: ANSPRECHPARTNER WÄHLEN ODER NEU HINZUFÜGEN */}
+                {promptTargetGegnerId !== '__NEU__' && (
+                  <div>
+                    <label style={{ display: 'block', fontSize: '11px', fontWeight: 'bold', textTransform: 'uppercase', marginBottom: '4px', color: 'rgba(255,255,255,0.85)' }}>
+                      2. Hinterlegte Ansprechpartner / Abteilungen:
+                    </label>
+                    <select
+                      value={promptSelectedApMode}
+                      onChange={(e) => setPromptSelectedApMode(e.target.value)}
+                      style={{ width: '100%', padding: '9px', borderRadius: '4px', border: 'none', color: '#000', fontWeight: 'bold', fontSize: '13px' }}
+                    >
+                      <option value="existing_zentrale">🏢 Zentrale / Allgemein ({currentSelectedGegnerObj?.email || currentSelectedGegnerObj?.fax || 'Hauptkontakt'})</option>
+                      {currentPromptContacts.map((c, idx) => {
+                        const labelAbt = c.abteilung ? `${c.abteilung}: ` : '';
+                        const labelName = c.name || 'Ohne Namen';
+                        const labelExtra = c.telefon || c.email ? ` (${[c.telefon, c.email].filter(Boolean).join(', ')})` : '';
+                        return (
+                          <option key={idx} value={`existing_${idx}`}>
+                            👤 {labelAbt}{labelName}{labelExtra}
+                          </option>
+                        );
+                      })}
+                      <option value="new">
+                        ➕ Neuen Ansprechpartner hinzufügen {gegnerPrompt.obj.ansprechpartner ? `("${gegnerPrompt.obj.ansprechpartner}")` : ''}
+                      </option>
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              {/* EINGABEFELDER FÜR NEUEN ANSPRECHPARTNER (WENN "NEU" GEWÄHLT ODER NEUE BEHÖRDE) */}
+              {(promptTargetGegnerId === '__NEU__' || promptSelectedApMode === 'new') && (
+                <div style={{ background: 'rgba(0,0,0,0.25)', padding: '12px', borderRadius: '6px', border: '1px dashed rgba(255,255,255,0.4)' }}>
+                  <div style={{ fontSize: '12px', fontWeight: 'bold', marginBottom: '8px', color: '#fff' }}>
+                    Kontaktdaten des neuen Ansprechpartners (wird dauerhaft bei dieser Behörde im CRM gespeichert):
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 160px), 1fr))', gap: '8px' }}>
+                    <div>
+                      <label style={{ fontSize: '10px', textTransform: 'uppercase', display: 'block', marginBottom: '2px' }}>Abteilung</label>
+                      <input
+                        type="text"
+                        value={promptNewAbteilung}
+                        onChange={(e) => setPromptNewAbteilung(e.target.value)}
+                        placeholder="z.B. Gewerbesteuer"
+                        style={{ width: '100%', padding: '7px', borderRadius: '4px', border: 'none', color: '#000', fontSize: '13px', boxSizing: 'border-box' }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ fontSize: '10px', textTransform: 'uppercase', display: 'block', marginBottom: '2px' }}>Name Sachbearbeiter</label>
+                      <input
+                        type="text"
+                        value={promptNewName}
+                        onChange={(e) => setPromptNewName(e.target.value)}
+                        placeholder="z.B. Frau Stellmach"
+                        style={{ width: '100%', padding: '7px', borderRadius: '4px', border: 'none', color: '#000', fontSize: '13px', boxSizing: 'border-box' }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ fontSize: '10px', textTransform: 'uppercase', display: 'block', marginBottom: '2px' }}>Durchwahl / Telefon</label>
+                      <input
+                        type="text"
+                        value={promptNewTel}
+                        onChange={(e) => setPromptNewTel(e.target.value)}
+                        placeholder="z.B. 0351 488..."
+                        style={{ width: '100%', padding: '7px', borderRadius: '4px', border: 'none', color: '#000', fontSize: '13px', boxSizing: 'border-box' }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ fontSize: '10px', textTransform: 'uppercase', display: 'block', marginBottom: '2px' }}>E-Mail</label>
+                      <input
+                        type="text"
+                        spellCheck={false}
+                        value={promptNewEmail}
+                        onChange={(e) => setPromptNewEmail(e.target.value)}
+                        placeholder="z.B. steueramt@..."
+                        style={{ width: '100%', padding: '7px', borderRadius: '4px', border: 'none', color: '#000', fontSize: '13px', boxSizing: 'border-box' }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* AKTION-BUTTONS */}
+              <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  onClick={executeGegnerPromptSubmit}
+                  style={{ background: '#fff', color: theme.gegnerAccent || '#f43f5e', border: 'none', padding: '9px 18px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold', fontSize: '13px' }}
+                >
+                  {promptTargetGegnerId === '__NEU__'
+                    ? '+ Als neue Behörde im CRM anlegen & übernehmen'
+                    : (promptSelectedApMode === 'new' ? '✓ Kontakt zu Behörde hinzufügen & übernehmen' : '✓ Ausgewählten Kontakt übernehmen')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGegnerPrompt(null)}
+                  style={{ background: 'transparent', border: '1px solid #fff', color: '#fff', padding: '9px 16px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold', fontSize: '13px' }}
+                >
+                  Ignorieren
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* --- NEUES INTELLIGENTES TRESOR-ASSIGNMENT UI --- */}
+        {tresorPrompt && (
+          <div style={{ background: theme.accent, color: '#000', padding: '18px 20px', borderRadius: '8px', marginBottom: '25px', textAlign: 'left' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <strong style={{ fontSize: '15px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Icon name="alert" size={16} />
+                {tresorPrompt.typ === 'auswahl' ? `Mandant "${tresorPrompt.obj.unsere_firma}" erkannt. Bitte im Tresor zuweisen:` : `Unbekannter Mandant: "${tresorPrompt.obj.unsere_firma}" neu in den Tresor aufnehmen?`}
+              </strong>
+
+              <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginTop: '5px' }}>
+                {tresorPrompt.typ === 'auswahl' ? (
+                  <>
+                    <select id="tresor-match-select" style={{ padding: '8px', borderRadius: '4px', border: '1px solid #000', color: '#000', flex: '1 1 200px' }} defaultValue={tresorPrompt.vorschlaege[0]?.id}>
+                      {tresorPrompt.vorschlaege.map(v => <option key={v.id} value={v.id}>{v.firmenname}</option>)}
+                    </select>
+                    <button type="button" onClick={() => handleTresorPromptAccept('zuweisen', document.getElementById('tresor-match-select').value)} style={{ background: '#000', color: theme.accent, border: 'none', padding: '8px 16px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}>Zuweisen</button>
+                    <button type="button" onClick={() => handleTresorPromptAccept('neu')} style={{ background: 'transparent', color: '#000', border: '1px solid #000', padding: '8px 16px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}>+ Neu anlegen</button>
+                  </>
+                ) : (
+                  <button type="button" onClick={() => handleTresorPromptAccept('neu')} style={{ background: '#000', color: theme.accent, border: 'none', padding: '8px 16px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}>Ja, anlegen</button>
+                )}
+                <button type="button" onClick={() => setTresorPrompt(null)} style={{ background: 'transparent', border: '1px solid #000', color: '#000', padding: '8px 16px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}>Ignorieren</button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* --- MODUS-WAHL: NEUE AKTE VS. ZU BESTEHENDER AKTE HINZUFÜGEN (+ SCHNELLÖFFNER FALLAKTE) --- */}
         <div
-          data-help="warroom_stations"
-          className={`px-3.5 sm:px-6 py-2 sm:py-3 border-b ${borderHeader} ${bgHeader} flex-shrink-0`}
+          data-help="akten_modus_wahl"
+          style={{ display: 'flex', gap: '20px', marginBottom: '25px', borderBottom: `1px solid ${theme.border}`, paddingBottom: '20px', textAlign: 'left', flexWrap: 'wrap', alignItems: 'center' }}
         >
-          <div className="mb-1.5 text-left">
-            {isLoading ? (
-              <span style={{ color: "#f59e0b" }} className="text-[11px] sm:text-xs font-extrabold uppercase tracking-wider">
-                {isMobileScreen
-                  ? `PRÜFKETTE LÄUFT (STATION ${liveStage}/4)...`
-                  : "ENTWURF, GEGENPRÜFUNG & QUALITÄTSABGLEICH LAUFEN – ÜBERGABE WIRD NACH FREIGABE (4X GRÜN) AKTIVIERT..."}
-              </span>
-            ) : allFourGreen ? (
-              <span style={{ color: "#10b981" }} className="text-[11px] sm:text-xs font-extrabold uppercase tracking-wider">
-                {isMobileScreen
-                  ? "4/4 GRÜN – FREIGABE ERTEILT!"
-                  : "ALLE 4 STATIONEN GRÜN & QUALITÄTSGEPRÜFT – ÜBERGABE ANS COCKPIT IST FREIGESCHALTET!"}
-              </span>
-            ) : (
-              <span className={`text-[11px] sm:text-xs font-extrabold uppercase tracking-wider ${textTitle}`}>
-                {isMobileScreen
-                  ? "SCHRITT 1: UNTEN GEWÜNSCHTE OPTION WÄHLEN:"
-                  : "SCHRITT 1: BITTE WÄHLEN SIE UNTEN IN DER AUSWERTUNG DIE GEWÜNSCHTE HANDLUNGSOPTION AUS!"}
+          <label style={{ fontWeight: 'bold', cursor: 'pointer', color: modus === 'neu' ? theme.accent : theme.textMuted, display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <input type="radio" checked={modus === 'neu'} onChange={() => setModus('neu')} />
+            <Icon name="folder" size={16} /> Neue Akte / Hülle anlegen
+          </label>
+          <label style={{ fontWeight: 'bold', cursor: 'pointer', color: modus === 'bestehend' ? theme.accent : theme.textMuted, display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <input type="radio" checked={modus === 'bestehend'} onChange={() => setModus('bestehend')} />
+            <Icon name="folder" size={16} /> Zu bestehender Akte hinzufügen
+          </label>
+          {modus === 'bestehend' && (
+            <div style={{ flex: '1 1 min(100%, 260px)', marginLeft: 'auto', display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+              <select value={selectedAkteId || ''} onChange={handleAkteAuswahl} required style={{ ...inputStyle, padding: '8px', fontSize: '13px', flex: '1 1 200px' }}>
+                <option value="">-- Ziel-Akte wählen --</option>
+                {sortedAktenForDropdown.map(a => <option key={a.id} value={a.id}>{getAkteDropdownText(a)}</option>)}
+              </select>
+              {selectedAkteId && typeof onOpenFallakte === 'function' && (
+                <button
+                  type="button"
+                  onClick={() => onOpenFallakte(selectedAkteId)}
+                  style={{
+                    background: theme.accent,
+                    color: btnTextColor,
+                    border: 'none',
+                    borderRadius: '6px',
+                    padding: '8px 14px',
+                    fontSize: '12.5px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    whiteSpace: 'nowrap'
+                  }}
+                  title="Komplette chronologische Fallakte dieser Akte öffnen"
+                >
+                  <Icon name="cabinet" size={15} /> Fallakte öffnen ({activeVorgaengeCount})
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+          {modus === 'neu' && (
+            <>
+              {/* --- 1. AKTEN-STAMMDATEN --- */}
+              <div
+                data-help="akten_stammdaten_1"
+                style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))', gap: '20px' }}
+              >
+                <div style={{ gridColumn: '1 / -1', textAlign: 'left', marginTop: '6px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', borderBottom: `1px solid ${theme.border}`, paddingBottom: '8px', flexWrap: 'wrap', gap: '10px' }}>
+                    <h4 style={{ margin: 0, color: theme.textMain }}>1. Akten-Stammdaten</h4>
+                  </div>
+                </div>
+                <div><label style={labelStyle}>Unser Zeichen</label><input type="text" value={unserZeichen} onChange={(e) => setUnserZeichen(e.target.value)} placeholder="z.B. 0001-UBN-Finanzamt" style={inputStyle} /></div>
+                <div><label style={labelStyle}>Gegenstand (Thema)*</label><input type="text" value={thema} onChange={(e) => setThema(e.target.value)} required style={inputStyle} /></div>
+                <div><label style={labelStyle}>Aktenzeichen (Behörde)</label><input type="text" value={aktenzeichen} onChange={(e) => setAktenzeichen(e.target.value)} style={inputStyle} /></div>
+              </div>
+
+              {/* --- 2. GEGENPARTEI / BEHÖRDE --- */}
+              <div
+                data-help="akten_gegner_2"
+                style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))', gap: '20px' }}
+              >
+                <div style={{ gridColumn: '1 / -1', textAlign: 'left', marginTop: '6px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: `1px solid ${theme.border}`, paddingBottom: '8px', flexWrap: 'wrap', gap: '10px' }}>
+                    <h4 style={{ margin: 0, color: theme.textMain }}>2. Gegenpartei / Behörde</h4>
+                    {gegnerListe.length > 0 && (
+                      <select onChange={handleGegnerAuswahl} style={{ padding: '6px 10px', borderRadius: '4px', border: `1px solid ${theme.border}`, fontSize: '13px', background: theme.inputBg, color: theme.textMain, flex: '1 1 250px', maxWidth: '350px' }}>
+                        <option value="">+ Aus Gegner-CRM laden...</option>
+                        {gegnerListe.map(g => {
+                          let ansList = [];
+                          try { const parsed = typeof g.notizen === 'string' ? JSON.parse(g.notizen) : g.notizen; if (Array.isArray(parsed)) ansList = parsed; } catch (e) {}
+                          if (ansList.length > 0) { return ansList.map((ans, idx) => (<option key={`${g.id}-${idx}`} value={`${g.id}|${idx}`}>{g.name} — {ans.abteilung ? `${ans.abteilung}: ` : ''}{ans.name || 'Zentrale'}</option>)); }
+                          return <option key={g.id} value={`${g.id}|0`}>{g.name}</option>;
+                        })}
+                      </select>
+                    )}
+                  </div>
+                </div>
+                <div><label style={labelStyle}>Behörde / Gegner*</label><input type="text" value={gegnerName} onChange={(e) => setGegnerName(e.target.value)} required style={inputStyle} /></div>
+                <div><label style={labelStyle}>Ansprechpartner</label><input type="text" value={gegnerAnsprechpartner} onChange={(e) => setGegnerAnsprechpartner(e.target.value)} style={inputStyle} /></div>
+                <div><label style={labelStyle}>Telefon</label><input type="text" value={gegnerTelefon} onChange={(e) => setGegnerTelefon(e.target.value)} onBlur={(e) => setGegnerTelefon(formatRufnummer(e.target.value))} style={inputStyle} /></div>
+                <div><label style={labelStyle}>Faxnummer</label><input type="text" value={gegnerFax} onChange={(e) => setGegnerFax(e.target.value)} onBlur={(e) => setGegnerFax(formatRufnummer(e.target.value))} style={inputStyle} /></div>
+                <div style={{ gridColumn: '1 / -1' }}><label style={labelStyle}>E-Mail (mehrere Empfänger mit , oder ; trennbar)</label><input type="text" spellCheck={false} value={gegnerEmail} onChange={(e) => setGegnerEmail(e.target.value)} placeholder="z.B. poststelle@amt.de, sachbearbeiter@amt.de" style={inputStyle} /></div>
+              </div>
+
+              {/* --- 3. WIR (MANDANT) --- */}
+              <div
+                data-help="akten_mandant_3"
+                style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))', gap: '20px' }}
+              >
+                <div style={{ gridColumn: '1 / -1', textAlign: 'left', marginTop: '6px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: `1px solid ${theme.border}`, paddingBottom: '8px', flexWrap: 'wrap', gap: '10px' }}>
+                    <h4 style={{ margin: 0, color: theme.textMain }}>3. Wir (Mandant)</h4>
+                    {mandanten.length > 0 && (
+                      <select onChange={handleTresorAuswahl} style={{ padding: '6px 10px', borderRadius: '4px', border: `1px solid ${theme.border}`, fontSize: '13px', background: theme.inputBg, color: theme.textMain, flex: '1 1 250px', maxWidth: '350px' }}>
+                        <option value="">+ Aus Firmen-Tresor laden...</option>
+                        {mandanten.map(m => <option key={m.id} value={m.id}>{m.firmenname}</option>)}
+                      </select>
+                    )}
+                  </div>
+                </div>
+                <div><label style={labelStyle}>Firma / Person*</label><input type="text" value={unsereFirma} onChange={(e) => setUnsereFirma(e.target.value)} required style={inputStyle} /></div>
+                <div><label style={labelStyle}>Ansprechpartner</label><input type="text" value={unserAnsprechpartner} onChange={(e) => setUnserAnsprechpartner(e.target.value)} style={inputStyle} /></div>
+                <div><label style={labelStyle}>E-Mail (Mandant)</label><input type="text" spellCheck={false} value={unserEmail} onChange={(e) => setUnserEmail(e.target.value)} style={inputStyle} /></div>
+                <div><label style={labelStyle}>Telefon (Mandant)</label><input type="text" value={unserTelefon} onChange={(e) => setUnserTelefon(e.target.value)} onBlur={(e) => setUnserTelefon(formatRufnummer(e.target.value))} style={inputStyle} /></div>
+              </div>
+            </>
+          )}
+
+          {/* --- DOKUMENT-EINTRAG, AKTION & BEZUG --- */}
+          <div
+            data-help="akten_vorgang_bezug"
+            style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))', gap: '20px' }}
+          >
+            <div style={{ gridColumn: '1 / -1', textAlign: 'left', marginTop: '6px' }}><h4 style={h4StyleAkten}>Dokument-Eintrag / Arbeitsanweisung</h4></div>
+            <div><label style={labelStyle}>Typ*</label><select value={typ} onChange={(e) => setTyp(e.target.value)} style={inputStyle}><option value="Eingang">Eingang</option><option value="Ausgang">Ausgang</option><option value="Intern">Intern</option></select></div>
+            <div><label style={labelStyle}>Datum</label><input type="date" value={datum} onChange={(e) => setDatum(e.target.value)} style={inputStyle} /></div>
+
+            <div style={{ gridColumn: '1 / -1' }}>
+              <label style={labelStyle}>Vorgang / Betreff / Aktion</label>
+              <input type="text" value={aktion} onChange={(e) => setAktion(e.target.value)} placeholder="z.B. Rechnung Landesjustizkasse / Überweisung fällig" style={inputStyle} />
+            </div>
+
+            {activeAkteObj && activeAkteObj.akten_historie && activeAkteObj.akten_historie.length > 0 && (
+              <div style={{ gridColumn: '1 / -1', padding: '12px', background: 'rgba(14, 165, 233, 0.1)', border: '1px dashed #0ea5e9', borderRadius: '8px', textAlign: 'left' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', flexWrap: 'wrap', gap: '6px' }}>
+                  <label style={{ ...labelStyle, color: theme.textMain, margin: 0 }}>Ist eine Antwort auf / Geladener Akten-Schritt (Bezug & Auto-Kill Frist):</label>
+                  {bezugId && (
+                    <span style={{ fontSize: '11px', background: '#0ea5e9', color: '#ffffff', padding: '2px 8px', borderRadius: '4px', fontWeight: 'bold' }}>
+                      ★ Schritt geladen &amp; verknüpft
+                    </span>
+                  )}
+                </div>
+                <select value={bezugId} onChange={(e) => setBezugId(e.target.value)} style={{ ...inputStyle, borderColor: '#0ea5e9' }}>
+                  <option value="">-- Kein direkter Bezug --</option>
+                  {activeAkteObj.akten_historie.map(h => {
+                    const briefSnippet = h.brief_entwurf ? ` | "${h.brief_entwurf.substring(0, 40).replace(/\n/g, ' ')}..."` : '';
+                    const aktionSnippet = h.aktion ? ` | ${h.aktion}` : '';
+                    const isSuggested = (String(h.id) === String(bezugId));
+                    return (
+                      <option key={h.id} value={h.id}>
+                        {isSuggested ? '★ ' : ''}{formatDatum(h.datum)} | {h.typ}{briefSnippet}{aktionSnippet}
+                      </option>
+                    );
+                  })}
+                </select>
+
+                {/* Direkt-Anzeige der Dokumente des geladenen Schritts */}
+                {loadedBezugHistObj && loadedBezugDocUrls.length > 0 && (
+                  <div style={{ marginTop: '10px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: '12px', fontWeight: 'bold', color: theme.textMuted }}>
+                      Dokumente dieses Schritts:
+                    </span>
+                    {loadedBezugDocUrls.map((url, idx) => {
+                      const fName = extractFilename(url);
+                      return (
+                        <a
+                          key={idx}
+                          href={url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            background: theme.cardBg,
+                            color: theme.accent,
+                            border: `1px solid ${theme.accent}`,
+                            borderRadius: '6px',
+                            padding: '4px 10px',
+                            fontSize: '12px',
+                            fontWeight: 'bold',
+                            textDecoration: 'none'
+                          }}
+                          title="Originaldokument des geladenen Schritts im neuen Tab öffnen"
+                        >
+                          <Icon name="file" size={13} />
+                          <span>{fName}</span>
+                        </a>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* --- FRIST (BEHÖRDE) VS. WIEDERVORLAGE (INTERN) --- */}
+          <div
+            data-help="akten_fristen_wv"
+            style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))', gap: '20px' }}
+          >
+            <div>
+              <label style={labelStyle}>Frist (Behörde)</label>
+              <input type="date" value={fristExtern} onChange={(e) => handleFristChange(e.target.value)} style={inputStyle} />
+            </div>
+            <div>
+              <label style={labelStyle}>WV (Intern)</label>
+              <input type="date" value={wiedervorlage} onChange={(e) => handleWVChange(e.target.value)} style={inputStyle} />
+              <div style={{ display: 'flex', gap: '6px', marginTop: '6px', flexWrap: 'wrap' }}>
+                <button type="button" onClick={() => setzeWV(3)} style={quickBtnStyle}>+3T</button>
+                <button type="button" onClick={() => setzeWV(7)} style={quickBtnStyle}>+1W</button>
+                <button type="button" onClick={() => setzeWV(14)} style={quickBtnStyle}>+2W</button>
+                <button type="button" onClick={() => setzeWV(0, 1)} style={quickBtnStyle}>+1M</button>
+              </div>
+            </div>
+
+            {modus === 'bestehend' && (
+              <div style={{ gridColumn: '1 / -1', marginTop: '2px', padding: '10px', background: 'rgba(16, 185, 129, 0.1)', border: '1px dashed #10b981', borderRadius: '6px' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px', color: theme.textMain, fontWeight: 'bold' }}>
+                  <input type="checkbox" checked={clearOldFristen} onChange={(e) => setClearOldFristen(e.target.checked)} style={{ accentColor: '#10b981', width: '16px', height: '16px', flexShrink: 0 }} />
+                  <span>Alle bisherigen Fristen & Wiedervorlagen dieser Akte als erledigt markieren</span>
+                </label>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* --- VERSAND-COCKPIT & SCHREIBFENSTER --- */}
+        <div style={{ background: theme.inputBg, padding: '20px', border: `1px solid ${theme.border}`, borderRadius: '8px', marginTop: '25px', textAlign: 'left' }}>
+
+          {/* --- EMPFÄNGER-ROUTING (E-MAIL, FAX & Z. HD.) --- */}
+          <div
+            data-help="akten_versand_adressen"
+            style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: '15px', marginBottom: '20px', padding: '15px', background: theme.cardBg, borderRadius: '8px', border: `1px dashed ${theme.border}` }}
+          >
+            <div>
+              <label style={{ ...labelStyle, color: theme.textMain }}>Versand-E-Mail (Gegner – mehrere mit , oder ; trennen)</label>
+              <input
+                ref={versandEmailInputRef}
+                type="text"
+                spellCheck={false}
+                value={gegnerEmail}
+                onChange={(e) => setGegnerEmail(e.target.value)}
+                placeholder="z.B. poststelle@..., sb@... (Komma oder Semikolon)"
+                style={{ ...inputStyle, padding: '8px' }}
+              />
+            </div>
+            <div>
+              <label style={{ ...labelStyle, color: theme.textMain }}>Versand-Faxnummer (Gegner)</label>
+              <input
+                ref={versandFaxInputRef}
+                type="text"
+                value={gegnerFax}
+                onChange={(e) => setGegnerFax(e.target.value)}
+                onBlur={(e) => setGegnerFax(formatRufnummer(e.target.value))}
+                placeholder="z.B. 0351 123456"
+                style={{ ...inputStyle, padding: '8px' }}
+              />
+            </div>
+            <div>
+              <label style={{ ...labelStyle, color: theme.textMain }}>z. Hd. (Fax-Deckblatt)</label>
+              <input type="text" value={faxZhd} onChange={(e) => setFaxZhd(e.target.value)} placeholder="z.B. Frau Klemmer" style={{ ...inputStyle, padding: '8px' }} title="Dieser Name wird exklusiv für den Fax-Versand genutzt und überschreibt nicht das CRM." />
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '15px', flexWrap: 'wrap', gap: '10px' }}>
+            <label style={{ ...labelStyle, color: theme.accent, margin: 0, display: 'flex', alignItems: 'center', gap: '6px' }}><Icon name="file" size={16} /> Textentwurf / Schreiben verfassen / Arbeitsanweisung & Notizen</label>
+
+            {/* --- VERPFLICHTENDE CLICK-WRAP-CHECKBOX UNMITTELBAR VOR DEN VERSAND-BUTTONS --- */}
+            <div
+              data-help="akten_clickwrap_confirm"
+              style={{
+                width: '100%',
+                padding: '12px 14px',
+                borderRadius: '8px',
+                background: isLegalConfirmed ? 'rgba(16, 185, 129, 0.1)' : 'rgba(245, 158, 11, 0.12)',
+                border: isLegalConfirmed ? '1px solid #10b981' : '1px solid #f59e0b',
+                marginBottom: '6px',
+                transition: 'all 0.2s ease'
+              }}
+            >
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: '10px',
+                  cursor: 'pointer',
+                  fontSize: '12.5px',
+                  lineHeight: '1.5',
+                  color: theme.textMain,
+                  fontWeight: 'bold'
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={isLegalConfirmed}
+                  onChange={(e) => setIsLegalConfirmed(e.target.checked)}
+                  style={{
+                    marginTop: '3px',
+                    width: '18px',
+                    height: '18px',
+                    accentColor: '#10b981',
+                    cursor: 'pointer',
+                    flexShrink: 0
+                  }}
+                />
+                <span>
+                  Pflicht-Bestätigung vor Versand (Human-in-the-Loop): Ich bestätige als vertretungsberechtigter Erklärender, dass ich den durch das KI-System unverbindlich vorbereiteten Schriftsatzentwurf, sämtliche darin genannten Fakten, Anträge und Fristen sowie die Empfängeradresse eigenverantwortlich geprüft habe und dieses Schreiben hiermit als meine eigene rechtsverbindliche Erklärung absende (§ 2 Lizenz- & Haftungsbedingungen).
+                </span>
+              </label>
+            </div>
+
+            {/* --- DIE 5 AKTIONS- & VERSAND-BUTTONS (JEDER MIT EIGENEM LIVE-HILFE-ANKER) --- */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 190px), 1fr))', gap: '12px', width: '100%' }}>
+              <div data-help="akten_btn_versandhistorie" style={{ width: '100%' }}>
+                <button type="button" onClick={() => setShowVersandHistorie(true)} style={{ width: '100%', background: theme.accent, color: btnTextColor, border: 'none', borderRadius: '6px', padding: '12px 14px', minHeight: '44px', fontSize: '13px', cursor: 'pointer', fontWeight: 'bold', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }} title="Sendeliste und Nachweise einsehen"><Icon name="folder" size={16} /> Versandhistorie</button>
+              </div>
+
+              <div data-help="akten_btn_email_send" style={{ width: '100%' }}>
+                <button
+                  type="button"
+                  disabled={!isLegalConfirmed}
+                  onClick={() => handleProtectedVersand('email')}
+                  className={!isLegalConfirmed ? 'opacity-50 cursor-not-allowed' : ''}
+                  style={{
+                    width: '100%',
+                    background: theme.accent,
+                    color: btnTextColor,
+                    border: 'none',
+                    borderRadius: '6px',
+                    padding: '12px 14px',
+                    minHeight: '44px',
+                    fontSize: '13px',
+                    cursor: isLegalConfirmed ? 'pointer' : 'not-allowed',
+                    opacity: isLegalConfirmed ? 1 : 0.5,
+                    fontWeight: 'bold',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '6px'
+                  }}
+                  title={!isLegalConfirmed ? 'Bitte bestätigen Sie zuerst die eigenverantwortliche Prüfung des Entwurfs.' : 'Schreiben per E-Mail versenden'}
+                >
+                  <Icon name="send" size={16} /> E-Mail senden
+                </button>
+              </div>
+
+              <div data-help="akten_btn_fax_send" style={{ width: '100%' }}>
+                <button
+                  type="button"
+                  disabled={!isLegalConfirmed}
+                  onClick={() => handleProtectedVersand('fax')}
+                  className={!isLegalConfirmed ? 'opacity-50 cursor-not-allowed' : ''}
+                  style={{
+                    width: '100%',
+                    background: theme.accent,
+                    color: btnTextColor,
+                    border: 'none',
+                    borderRadius: '6px',
+                    padding: '12px 14px',
+                    minHeight: '44px',
+                    fontSize: '13px',
+                    cursor: isLegalConfirmed ? 'pointer' : 'not-allowed',
+                    opacity: isLegalConfirmed ? 1 : 0.5,
+                    fontWeight: 'bold',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '6px'
+                  }}
+                  title={!isLegalConfirmed ? 'Bitte bestätigen Sie zuerst die eigenverantwortliche Prüfung des Entwurfs.' : 'Schreiben per E-Fax versenden'}
+                >
+                  <Icon name="phone" size={16} /> E-Fax
+                </button>
+              </div>
+
+              {/* KONSISTENTER BUTTON: DURCHGEHEND BLAU MIT DUNKLER SCHRIFT & SCHLICHTEM LINE-ICON */}
+              <div data-help="akten_btn_termin_zahlung" style={{ width: '100%' }}>
+                <button
+                  type="button"
+                  onClick={() => setShowTaskPanel(!showTaskPanel)}
+                  style={{ width: '100%', background: theme.accent, color: btnTextColor, border: 'none', borderRadius: '6px', padding: '12px 14px', minHeight: '44px', fontSize: '13px', cursor: 'pointer', fontWeight: 'bold', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+                  title="Internen Termin, Zahlungsziel oder Aufgabe inkl. Google Kalender Push anlegen"
+                >
+                  {renderCalendarIcon(16)} Termin / Zahlung
+                </button>
+              </div>
+
+              <div data-help="akten_btn_warroom" style={{ width: '100%' }}>
+                <button type="button" onClick={() => {
+                  if (tresorPrompt || gegnerPrompt) {
+                    const promptMsg =
+                      'DATENSCHUTZ-SCHRANKE (Offene Stammdaten-Zuweisung):\n\n' +
+                      'Bitte bestätige zuerst oben im Formular die erkannten Stammdaten (Mandant im Tresor bzw. Behörde/Gegner im CRM speichern), damit alle relevanten Daten für die KI-Schwärzung in der Datenbank gesichert sind.';
+                    window.alert(promptMsg);
+                    if (typeof showToast === 'function') {
+                      showToast('Bitte zuerst oben die erkannten Tresor-/CRM-Stammdaten speichern, bevor der War-Room startet.', 'warning');
+                    }
+                    return;
+                  }
+
+                  const effectiveFirma = unsereFirma || activeAkteObj?.unsere_firma || '';
+                  const effectiveGegner = gegnerName || activeAkteObj?.gegner_name || '';
+
+                  const warRoomGate = checkPrivacyGateForWarRoom({
+                    mandanten,
+                    unsereFirma: effectiveFirma,
+                    gegnerName: effectiveGegner,
+                    activeAkteObj
+                  });
+
+                  if (!warRoomGate.allowed) {
+                    window.alert(warRoomGate.reason);
+                    if (typeof showToast === 'function') {
+                      showToast('War-Room gesperrt: Bitte zuerst Stammdaten in „WIR“ / Formular sichern (für datenschutzkonforme KI-Schwärzung).', 'warning');
+                    }
+                    return;
+                  }
+
+                  setActiveWarRoomDossier({
+                    akte_id: selectedAkteId,
+                    is_demo_showcase: Boolean(activeAkteObj?.is_demo_showcase),
+                    unser_zeichen: unserZeichen || activeAkteObj?.unser_zeichen || '',
+                    unsere_firma: effectiveFirma,
+                    unser_ansprechpartner: unserAnsprechpartner || activeAkteObj?.unser_ansprechpartner || '',
+                    unser_email: unserEmail || '',
+                    unser_telefon: unserTelefon || '',
+                    aktenzeichen: aktenzeichen || activeAkteObj?.aktenzeichen || '',
+                    kontakt: effectiveGegner,
+                    ansprechpartner: gegnerAnsprechpartner || activeAkteObj?.gegner_ansprechpartner || '',
+                    gegner_telefon: gegnerTelefon || activeAkteObj?.gegner_telefon || '',
+                    gegner_fax: gegnerFax || '',
+                    gegner_email: gegnerEmail || activeAkteObj?.gegner_email || '',
+                    thema: thema || activeAkteObj?.thema || '',
+                    frist_extern: fristExtern,
+                    brief_entwurf: briefEntwurf || "Kein Volltext hinterlegt. Bitte auf Basis der Fallakte & Metadaten analysieren.",
+                    raw_text: rawText || briefEntwurf || "Kein Volltext hinterlegt.",
+                    mandanten_snapshot: mandanten,
+                    gegner_snapshot: gegnerListe
+                  });
+                  setIsWarRoomOpen(true);
+                }} style={{ width: '100%', background: '#b91c1c', color: '#fff', border: 'none', borderRadius: '6px', padding: '12px 14px', minHeight: '44px', fontSize: '13px', cursor: 'pointer', fontWeight: 'bold', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }} title="Diesen Vorgang samt Fallakte datenschutzkonform (lokal geschwärzt) zur strategischen Analyse in den War-Room schicken">
+                  <Icon name="alert" size={16} /> In War-Room senden
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* --- AUFKLAPPBARES AUFGABEN-, ZAHLUNGS- & TERMIN-MODUL --- */}
+          {showTaskPanel && (
+            <div
+              data-help="akten_btn_termin_zahlung"
+              style={{ marginBottom: '18px', padding: '16px', background: theme.cardBg, border: `1px solid ${theme.accent}`, borderRadius: '8px', display: 'flex', flexDirection: 'column', gap: '12px' }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: `1px dashed ${theme.border}`, paddingBottom: '8px', flexWrap: 'wrap', gap: '8px' }}>
+                <strong style={{ color: theme.accent, fontSize: '14px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  {renderCalendarIcon(16)} Interne Aufgabe / Zahlung / Termin planen (Wiedervorlage & Google Kalender)
+                </strong>
+                <button type="button" onClick={() => setShowTaskPanel(false)} style={{ background: 'transparent', border: 'none', color: theme.textMuted, cursor: 'pointer', fontSize: '13px', fontWeight: 'bold' }}>✕ Schließen</button>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: '12px' }}>
+                <div>
+                  <label style={labelStyle}>Aufgaben-Typ</label>
+                  <select value={taskType} onChange={(e) => setTaskType(e.target.value)} style={{ ...inputStyle, padding: '8px' }}>
+                    <option value="Zahlung / Überweisung">Zahlung / Überweisung</option>
+                    <option value="Wiedervorlage / Abwarten">Wiedervorlage / Schreiben abwarten</option>
+                    <option value="Telefonat / Rückruf">Telefonat / Rückruf</option>
+                    <option value="Interne Prüfung / Aufgabe">Interne Prüfung / Aufgabe</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label style={labelStyle}>Fälligkeit / Termin (WV)</label>
+                  <input type="date" value={taskDate} onChange={(e) => setTaskDate(e.target.value)} style={{ ...inputStyle, padding: '8px' }} />
+                  <div style={{ display: 'flex', gap: '6px', marginTop: '6px', flexWrap: 'wrap' }}>
+                    <button type="button" onClick={() => { const d = new Date(); d.setDate(d.getDate() + 3); setTaskDate(d.toISOString().split('T')[0]); }} style={quickBtnStyle}>+3T</button>
+                    <button type="button" onClick={() => { const d = new Date(); d.setDate(d.getDate() + 7); setTaskDate(d.toISOString().split('T')[0]); }} style={quickBtnStyle}>+1W</button>
+                    <button type="button" onClick={() => { const d = new Date(); d.setDate(d.getDate() + 14); setTaskDate(d.toISOString().split('T')[0]); }} style={quickBtnStyle}>+2W</button>
+                    <button type="button" onClick={() => { const d = new Date(); d.setMonth(d.getMonth() + 1); setTaskDate(d.toISOString().split('T')[0]); }} style={quickBtnStyle}>+1M</button>
+                  </div>
+                </div>
+
+                {taskType === 'Zahlung / Überweisung' && (
+                  <>
+                    <div>
+                      <label style={labelStyle}>Betrag (in €)</label>
+                      <input type="text" value={taskBetrag} onChange={(e) => setTaskBetrag(e.target.value)} placeholder="z.B. 142,50" style={{ ...inputStyle, padding: '8px' }} />
+                    </div>
+                    <div>
+                      <label style={labelStyle}>Zahlungsempfänger</label>
+                      <input type="text" value={taskEmpfaenger} onChange={(e) => setTaskEmpfaenger(e.target.value)} placeholder="z.B. Landesjustizkasse" style={{ ...inputStyle, padding: '8px' }} />
+                    </div>
+                    <div>
+                      <label style={labelStyle}>IBAN Empfänger</label>
+                      <input type="text" value={taskIban} onChange={(e) => setTaskIban(e.target.value)} placeholder="DE..." style={{ ...inputStyle, padding: '8px', fontFamily: 'monospace' }} />
+                    </div>
+                    <div>
+                      <label style={labelStyle}>Zeichen Gegner</label>
+                      <input type="text" value={taskVwz} onChange={(e) => setTaskVwz(e.target.value)} placeholder="Kassenzeichen / AZ" style={{ ...inputStyle, padding: '8px' }} />
+                    </div>
+                  </>
+                )}
+
+                <div style={{ gridColumn: '1 / -1' }}>
+                  <label style={labelStyle}>Hinweis / Bedingung (z.B. "Abwarten ob Bescheid kommt, sonst überweisen")</label>
+                  <input type="text" value={taskNotiz} onChange={(e) => setTaskNotiz(e.target.value)} placeholder="Optionale Arbeitsanweisung für diesen Termin..." style={{ ...inputStyle, padding: '8px' }} />
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginTop: '4px' }}>
+                <button
+                  type="button"
+                  onClick={applyTaskToForm}
+                  style={{ background: theme.accent, color: btnTextColor, border: 'none', padding: '10px 16px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold', fontSize: '13px', flex: '1 1 220px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+                >
+                  <Icon name="check" size={16} /> In Maske & Wiedervorlage übernehmen (Typ: Intern)
+                </button>
+                <button
+                  type="button"
+                  onClick={pushToGoogleCalendar}
+                  style={{ background: 'transparent', color: theme.accent, border: `1px solid ${theme.accent}`, padding: '10px 16px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold', fontSize: '13px', flex: '1 1 220px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+                >
+                  {renderCalendarIcon(16)} Direkt im Google Kalender öffnen
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* --- VERSAND-DATEIANHÄNGE --- */}
+          <div
+            data-help="akten_versand_anhaenge"
+            style={{ marginBottom: '15px', padding: '12px', background: theme.cardBg, border: `1px dashed ${theme.border}`, borderRadius: '6px' }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+              <label style={{ ...labelStyle, margin: 0, color: theme.textMain, display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <Icon name="paperclip" size={14} /> Versand-Dateianhänge ({emailAnhaenge.length})
+              </label>
+              <label style={{ background: theme.accent, color: btnTextColor, border: 'none', padding: '8px 14px', borderRadius: '4px', cursor: 'pointer', fontSize: '12px', fontWeight: 'bold', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                <Icon name="paperclip" size={14} /> Datei(en) anhängen
+                <input
+                  id="email-anhaenge-upload"
+                  type="file"
+                  multiple
+                  style={{ display: 'none' }}
+                  onChange={(e) => {
+                    const files = Array.from(e.target.files);
+                    setEmailAnhaenge(prev => [...prev, ...files]);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+            </div>
+            {emailAnhaenge.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '10px' }}>
+                {emailAnhaenge.map((f, idx) => (
+                  <div key={idx} style={{ display: 'flex', alignItems: 'center', background: theme.inputBg, border: `1px solid ${theme.border}`, borderRadius: '4px', padding: '4px 8px', fontSize: '12px', color: theme.textMain }}>
+                    <span style={{ marginRight: '6px', display: 'flex', alignItems: 'center', gap: '4px' }}><Icon name="paperclip" size={12} /> {f.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => setEmailAnhaenge(prev => prev.filter((_, i) => i !== idx))}
+                      style={{ background: 'transparent', border: 'none', color: theme.warningBorder, cursor: 'pointer', padding: '0 2px', fontWeight: 'bold' }}
+                      title="Anhang entfernen"
+                    >
+                      <Icon name="x" size={12} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* KNALLROTER RDG- & StBG-WARNHINWEIS ÜBER DEM TEXTENTWURF-FELD (Weiße Schrift auf Rot – für Hell & Dunkel identisch) */}
+          <div style={{ marginBottom: '10px', padding: '10px 14px', borderRadius: '6px', backgroundColor: '#dc2626', border: '1px solid #991b1b', fontSize: '12px', color: '#ffffff', fontWeight: 'bold', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+            <span>
+              WICHTIGER HINWEIS (RDG / StBG): KI-generierte Entwürfe sind technische Textmuster zur internen Vorbereitung und stellen KEINE Rechts- oder Steuerberatung dar. Vor Versand eigenverantwortlich prüfen!
+            </span>
+            {!isFullAccessUser && (
+              <span style={{ background: '#0f172a', color: '#fbbf24', padding: '3px 8px', borderRadius: '4px', fontWeight: 'bold', fontSize: '11px', whiteSpace: 'nowrap' }}>
+                DEMO-KOPIERSCHUTZ & MUSTER-BRANDING AKTIV
               </span>
             )}
           </div>
 
-          {isMobileScreen && !mobileHeaderExpanded ? (
-            <div className="grid grid-cols-4 gap-1.5">
-              {kanzleiStations.map((st) => {
-                const isActive = isLoading && liveStage === st.id;
-                const isDone = allFourGreen || (isLoading && liveStage > st.id);
-                return (
-                  <div
-                    key={st.id}
-                    style={{
-                      borderColor: isActive ? "#f59e0b" : isDone ? "#10b981" : (isDark ? "#334155" : "#cbd5e1"),
-                      backgroundColor: isActive
-                        ? "rgba(245, 158, 11, 0.16)"
-                        : isDone
-                        ? "rgba(16, 185, 129, 0.16)"
-                        : (isDark ? "#0f172a" : "#ffffff"),
-                      opacity: isActive || isDone ? 1 : 0.7
-                    }}
-                    className="px-2 py-1 rounded border text-[10px] font-extrabold text-center truncate"
-                  >
-                    <span className={textTitle}>{st.shortTitle}</span>
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-2.5">
-              {kanzleiStations.map((st) => {
-                const isActive = isLoading && liveStage === st.id;
-                const isDone = allFourGreen || (isLoading && liveStage > st.id);
-
-                let boxStyle = {
-                  borderColor: isDark ? "#334155" : "#cbd5e1",
-                  backgroundColor: isDark ? "#0f172a" : "#ffffff",
-                  opacity: 0.65
-                };
-
-                if (isActive) {
-                  boxStyle = {
-                    borderColor: "#f59e0b",
-                    backgroundColor: isDark ? "rgba(245, 158, 11, 0.12)" : "rgba(245, 158, 11, 0.1)",
-                    opacity: 1
-                  };
-                } else if (isDone) {
-                  boxStyle = {
-                    borderColor: "#10b981",
-                    backgroundColor: isDark ? "rgba(16, 185, 129, 0.14)" : "rgba(16, 185, 129, 0.12)",
-                    opacity: 1
-                  };
-                }
-
-                return (
-                  <div
-                    key={st.id}
-                    style={boxStyle}
-                    className="p-2 sm:p-2.5 rounded-lg border transition-all flex flex-col justify-between gap-1 text-left"
-                  >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <div className={`text-[11px] sm:text-xs font-extrabold truncate ${textTitle}`}>{st.title}</div>
-                      {isActive && (
-                        <span
-                          style={{ backgroundColor: "#f59e0b", color: "#000000" }}
-                          className="px-1.5 py-0.5 rounded text-[9px] sm:text-[10px] font-extrabold uppercase flex-shrink-0"
-                        >
-                          PRÜFT...
-                        </span>
-                      )}
-                      {isDone && !isActive && (
-                        <span
-                          style={{ backgroundColor: "#10b981", color: "#000000" }}
-                          className="px-1.5 py-0.5 rounded text-[9px] sm:text-[10px] font-extrabold uppercase flex-shrink-0"
-                        >
-                          GRÜN
-                        </span>
-                      )}
-                    </div>
-                    <div className={`text-[10px] sm:text-[11px] truncate ${textSub}`}>{st.desc}</div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        {/* 4. HAUPTBEREICH */}
-        <div
-          ref={scrollContainerRef}
-          onCopy={handleProtectedCopyAttempt}
-          onCut={handleProtectedCopyAttempt}
-          onContextMenu={handleProtectedCopyAttempt}
-          onDragStart={handleProtectedCopyAttempt}
-          style={{ WebkitOverflowScrolling: "touch" }}
-          className={`flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-6 space-y-5 text-sm font-sans ${bgChatArea} ${!hasFullAccess ? "select-none" : ""}`}
-        >
-          {/* INTERAKTIVE KANZLEI-LAGEBESPRECHUNG */}
-          {strategyBriefing && (
-            <div
-              data-help="warroom_briefing_options"
-              className={`rounded-xl border p-3.5 sm:p-5 text-left space-y-4 ${bgCard}`}
-            >
-              <div className={`flex items-center justify-between flex-wrap gap-2 border-b pb-3 ${borderHeader}`}>
-                <div>
-                  <h3 className={`text-sm sm:text-base font-extrabold uppercase tracking-wide ${textTitle}`}>
-                    SACHSTANDS-AUSWERTUNG & STRATEGIE-WAHL
-                  </h3>
-                  <p className={`text-xs ${textSub}`}>
-                    Strukturierte Vorprüfung der gesamten Akte (bitte genau 1 Option auswählen)
-                  </p>
-                </div>
-                <span className={`px-2.5 py-1 rounded text-xs font-bold border ${borderModal} ${textSub}`}>
-                  {selectedOptionIds.length > 0 ? "1 Option gewählt" : "Bitte Option wählen"}
-                </span>
-              </div>
-
-              {/* GESETZLICHE VERTRETUNGSZWANG- & BERUFSTRÄGER-WARNBOX */}
-              {Boolean(strategyBriefing.mandatory_counsel_required) && (
+          {/* TEXTAREA MIT DIAGONALEM MUSTER-WASSERZEICHEN & HARTEM KOPIER-/MARKIER-SCHUTZ NUR FÜR REINE DEMO-TESTER */}
+          <div
+            data-help="akten_textentwurf_box"
+            onCopy={handleDemoCopyBlock}
+            onCut={handleDemoCopyBlock}
+            onContextMenu={handleDemoCopyBlock}
+            style={{ position: 'relative', width: '100%', userSelect: isFullAccessUser ? 'text' : 'none', WebkitUserSelect: isFullAccessUser ? 'text' : 'none' }}
+          >
+            {!isFullAccessUser && (
+              <div
+                style={{
+                  pointerEvents: 'none',
+                  userSelect: 'none',
+                  position: 'absolute',
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  overflow: 'hidden',
+                  zIndex: 2,
+                  opacity: 0.16
+                }}
+              >
                 <div
                   style={{
-                    borderColor: "#dc2626",
-                    backgroundColor: isDark ? "rgba(220, 38, 38, 0.16)" : "rgba(220, 38, 38, 0.1)"
+                    transform: 'rotate(-12deg)',
+                    border: '4px solid #dc2626',
+                    color: '#dc2626',
+                    fontWeight: 900,
+                    fontSize: '26px',
+                    padding: '10px 24px',
+                    textTransform: 'uppercase',
+                    letterSpacing: '2px',
+                    textAlign: 'center'
                   }}
-                  className="p-3.5 sm:p-4 rounded-lg border-2 space-y-2 text-left"
                 >
-                  <div className="flex items-center justify-between flex-wrap gap-2">
-                    <span
-                      style={{ backgroundColor: "#dc2626", color: "#ffffff" }}
-                      className="px-2.5 py-1 rounded text-[11px] font-extrabold uppercase tracking-wide"
-                    >
-                      ACHTUNG: {counselBadgeLabel} ERKANNT!
-                    </span>
-                    <span className="text-[11px] font-bold text-red-400 uppercase">
-                      Gesetzliche Vertretungspflicht / Vorbehaltsaufgabe beachten
-                    </span>
-                  </div>
-                  <p className={`text-xs sm:text-[13px] font-bold leading-relaxed ${isDark ? "text-red-200" : "text-red-900"}`}>
-                    {strategyBriefing.counsel_reason ||
-                      "In diesem Verfahren bzw. für das weiterführende Rechtsmittel besteht gesetzlicher Vertretungszwang oder akuter Beratungsbedarf durch einen zugelassenen Rechtsanwalt bzw. Steuerberater. Nutzen Sie den untenstehenden Entwurf als strukturierte Sachverhalts- und Argumentationsvorbereitung für Ihren Berufsträger."}
-                  </p>
-                </div>
-              )}
-
-              <div className="flex flex-col gap-3.5">
-                <div className={`w-full p-3.5 sm:p-4 rounded-lg border ${borderModal} ${isDark ? "bg-slate-900" : "bg-slate-50"} space-y-2`}>
-                  <div className={`text-xs font-extrabold uppercase tracking-wide ${textTitle}`}>
-                    1. Sachverhalt & Aktenlage auf den Punkt:
-                  </div>
-                  <p className={`text-xs sm:text-[13px] leading-relaxed whitespace-pre-wrap break-words ${isDark ? "text-slate-200" : "text-slate-800"}`}>
-                    {cleanCaseSummaryText(strategyBriefing.case_summary)}
-                  </p>
-                </div>
-
-                <div className={`w-full p-3.5 sm:p-4 rounded-lg border ${borderModal} ${isDark ? "bg-slate-900" : "bg-slate-50"} space-y-2`}>
-                  <div className={`text-xs font-extrabold uppercase tracking-wide ${textTitle}`}>
-                    2. Wichtige Ansatzpunkte & Wirtschaftlichkeits-Check:
-                  </div>
-                  <ul className={`text-xs sm:text-[13px] leading-relaxed space-y-1.5 list-disc pl-5 break-words ${isDark ? "text-slate-200" : "text-slate-800"}`}>
-                    {(strategyBriefing.weaknesses_found || []).map((w, idx) => (
-                      <li key={idx}>{w}</li>
-                    ))}
-                  </ul>
+                  MUSTER • DEMO-ANSICHT • KEINE RECHTSBERATUNG
                 </div>
               </div>
-
-              {strategyBriefing.recommended_combination_hint && (
-                <div
-                  style={{
-                    borderColor: "#10b981",
-                    backgroundColor: isDark ? "rgba(16, 185, 129, 0.1)" : "rgba(16, 185, 129, 0.08)"
-                  }}
-                  className="p-3.5 rounded-lg border text-xs sm:text-[13px] leading-relaxed"
-                >
-                  <strong style={{ color: "#10b981" }} className="uppercase">Strategie-Empfehlung: </strong>
-                  <span className={isDark ? "text-slate-200" : "text-slate-800"}>
-                    {strategyBriefing.recommended_combination_hint}
-                  </span>
-                </div>
-              )}
-
-              <div>
-                <div className={`text-xs font-bold uppercase tracking-wider mb-2.5 ${textSub}`}>
-                  Wählen Sie die gewünschte Handlungsoption durch Antippen / Anklicken aus:
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                  {(strategyBriefing.options || []).map((opt) => {
-                    const isSelected = selectedOptionIds.includes(opt.id);
-                    return (
-                      <div
-                        key={opt.id}
-                        onClick={() => toggleOptionSelection(opt.id)}
-                        style={{
-                          borderColor: isSelected ? "#fbbf24" : (isDark ? "#334155" : "#cbd5e1"),
-                          backgroundColor: isSelected
-                            ? (isDark ? "rgba(251, 191, 36, 0.12)" : "rgba(251, 191, 36, 0.08)")
-                            : (isDark ? "#0f172a" : "#ffffff")
-                        }}
-                        className="p-3.5 sm:p-4 rounded-lg border-2 cursor-pointer transition-all select-none flex flex-col justify-between gap-3"
-                      >
-                        <div className="space-y-1.5">
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <input
-                                type="radio"
-                                name="sonar_strategy_single_option"
-                                checked={isSelected}
-                                onChange={() => toggleOptionSelection(opt.id)}
-                                className="w-4 h-4 accent-[#fbbf24] cursor-pointer flex-shrink-0"
-                              />
-                              <span className={`font-extrabold text-sm break-words ${textTitle}`}>{opt.title}</span>
-                            </div>
-                            {opt.is_recommended && (
-                              <span
-                                style={{ backgroundColor: "#10b981", color: "#000000" }}
-                                className="px-2 py-0.5 rounded text-[10px] font-extrabold uppercase whitespace-nowrap flex-shrink-0"
-                              >
-                                Empfehlung
-                              </span>
-                            )}
-                          </div>
-                          {opt.subtitle && (
-                            <div className={`text-xs font-bold sm:pl-6 break-words ${textSub}`}>{opt.subtitle}</div>
-                          )}
-                          <p className={`text-xs leading-relaxed sm:pl-6 break-words ${isDark ? "text-slate-200" : "text-slate-700"}`}>
-                            {opt.impact}
-                          </p>
-                        </div>
-
-                        <div className={`grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2.5 border-t ${borderHeader} text-[11px] sm:pl-6`}>
-                          <div className={`p-2 rounded border ${borderModal} ${isDark ? "bg-slate-950" : "bg-slate-50"}`}>
-                            <span className={`block text-[10px] uppercase font-bold mb-0.5 ${textSub}`}>Kostenrisiko</span>
-                            <span className={`font-bold leading-snug break-words block ${textTitle}`}>{opt.costs || "-"}</span>
-                          </div>
-                          <div className={`p-2 rounded border ${borderModal} ${isDark ? "bg-slate-950" : "bg-slate-50"}`}>
-                            <span className={`block text-[10px] uppercase font-bold mb-0.5 ${textSub}`}>Dauer</span>
-                            <span className={`font-bold leading-snug break-words block ${textTitle}`}>{opt.duration || "-"}</span>
-                          </div>
-                          <div className={`p-2 rounded border ${borderModal} ${isDark ? "bg-slate-950" : "bg-slate-50"}`}>
-                            <span className={`block text-[10px] uppercase font-bold mb-0.5 ${textSub}`}>Bewertung</span>
-                            <span className={`font-bold leading-snug break-words block ${textTitle}`}>{opt.success_chance || "-"}</span>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="pt-2 space-y-2.5">
-                <input
-                  type="text"
-                  value={briefingCustomNote}
-                  onChange={(e) => setBriefingCustomNote(e.target.value)}
-                  disabled={isLoading}
-                  placeholder="Optionaler Zusatz für die Ausarbeitung (z. B. besondere Details, Tonfall oder konkrete Vorgaben)..."
-                  className={`w-full rounded-lg px-3.5 py-2.5 text-xs border focus:outline-none focus:border-[#fbbf24] ${inputBg}`}
-                />
-
-                <button
-                  type="button"
-                  disabled={isLoading || selectedOptionIds.length === 0}
-                  onClick={handleExecuteBriefingSelection}
-                  style={{
-                    backgroundColor: "#fbbf24",
-                    color: "#000000",
-                    border: "2px solid #f59e0b",
-                    boxShadow: "0 4px 14px rgba(245, 158, 11, 0.35)"
-                  }}
-                  className="w-full py-3.5 px-4 sm:px-5 rounded-lg font-extrabold text-xs sm:text-sm hover:opacity-95 transition disabled:opacity-50 cursor-pointer flex items-center justify-center uppercase tracking-wide text-center"
-                >
-                  Ausgewählte Option jetzt ausarbeiten & prüfen lassen
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Kommunikations- & Schriftsatz-Verlauf */}
-          {visibleChatMessages.map((m, idx) => {
-            const isUser = m.role === "user";
-            return (
-              <div key={idx} className="flex flex-col w-full items-start relative">
-                <div className={`text-xs font-bold ${textSub} mb-1.5 px-1 uppercase tracking-wider text-left`}>
-                  {isUser
-                    ? "Vorgabe / Gewählte Strategie"
-                    : `Ausgearbeiteter & geprüfter Entwurf (${hasFullAccess && selectedEngine === "claude" ? "Claude Sonnet" : "Gemini Pro"})`}
-                </div>
-                <div
-                  className={`w-full text-left rounded-lg px-4 sm:px-6 py-4 sm:py-5 whitespace-pre-wrap break-words leading-relaxed border relative overflow-hidden ${bgCard}`}
-                >
-                  {!hasFullAccess && !isUser && (
-                    <div className="pointer-events-none select-none absolute inset-0 flex items-center justify-center opacity-15">
-                      <div className="transform -rotate-12 border-4 border-red-600 text-red-600 font-black text-xl sm:text-4xl px-4 sm:px-6 py-3 uppercase tracking-widest text-center">
-                        MUSTER • DEMO-ANSICHT • KEINE RECHTSBERATUNG
-                      </div>
-                    </div>
-                  )}
-                  <div className="relative z-10">{m.content}</div>
-                </div>
-              </div>
-            );
-          })}
-
-          {isLoading && (
-            <div
+            )}
+            <textarea
+              value={briefEntwurf}
+              onChange={(e) => setBriefEntwurf(e.target.value)}
+              onCopy={handleDemoCopyBlock}
+              onCut={handleDemoCopyBlock}
+              onContextMenu={handleDemoCopyBlock}
+              onDragStart={handleDemoCopyBlock}
+              onSelect={handleDemoSelectBlock}
+              onKeyDown={handleDemoKeyDownBlock}
+              placeholder="Trage hier deinen Brief- oder E-Mail-Text, Arbeitsanweisungen oder Notizen ein..."
               style={{
-                borderColor: "#f59e0b",
-                backgroundColor: isDark ? "rgba(245, 158, 11, 0.1)" : "rgba(245, 158, 11, 0.08)",
-                color: isDark ? "#fcd34d" : "#b45309"
+                ...inputStyle,
+                minHeight: '180px',
+                fontFamily: 'monospace',
+                background: 'transparent',
+                position: 'relative',
+                zIndex: 1,
+                userSelect: isFullAccessUser ? 'text' : 'none',
+                WebkitUserSelect: isFullAccessUser ? 'text' : 'none'
               }}
-              className="p-3.5 sm:p-4 rounded-lg border flex items-center space-x-3 text-xs sm:text-sm font-extrabold uppercase tracking-wider text-left"
-            >
-              <span className="inline-block w-2.5 h-2.5 rounded-full bg-[#f59e0b] animate-ping flex-shrink-0" />
-              <span>{loadingPhaseText}</span>
-            </div>
-          )}
-
-          {allFourGreen && (
-            <div
-              style={{
-                borderColor: "#10b981",
-                backgroundColor: isDark ? "rgba(16, 185, 129, 0.1)" : "rgba(16, 185, 129, 0.08)"
-              }}
-              className="p-4 sm:p-5 rounded-xl border-2 text-left space-y-3"
-            >
-              <div className="flex items-center justify-between flex-wrap gap-2">
-                <h3 style={{ color: "#10b981" }} className="text-sm sm:text-base font-extrabold uppercase tracking-wide">
-                  ALLE 4 STATIONEN GRÜN – ENTWURF GEPRÜFT & FREIGEGEBEN
-                </h3>
-                <span
-                  style={{ backgroundColor: "#10b981", color: "#000000" }}
-                  className="px-3 py-1 rounded text-xs font-extrabold uppercase"
-                >
-                  FREIGABE ERTEILT
-                </span>
-              </div>
-
-              <p className={`text-xs leading-relaxed ${isDark ? "text-slate-200" : "text-slate-800"}`}>
-                Ihr Antwortschreiben wurde auf Basis der gesamten Akte ausgearbeitet, gegen Fakten und Fristen geprüft und freigegeben. Klicken Sie jetzt auf „Ins Cockpit übergeben“, um den Entwurf direkt in die Aktenansicht zu übernehmen.
-              </p>
-
-              <div className="flex flex-wrap gap-2.5 pt-1">
-                <button
-                  type="button"
-                  onClick={handleExtractAndApplyJSON}
-                  style={{ backgroundColor: "#10b981", color: "#000000" }}
-                  className="px-5 py-3 rounded-lg font-extrabold text-sm hover:opacity-90 transition cursor-pointer"
-                >
-                  Ins Cockpit übergeben
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (isMobileScreen) setMobileCorrectionOpen(true);
-                    setTimeout(() => inputFieldRef.current?.focus(), 60);
-                  }}
-                  className={`px-4 py-3 rounded-lg border font-bold text-xs sm:text-sm transition cursor-pointer ${headerBtnInactive}`}
-                >
-                  Noch eine Änderung anweisen (startet Nachprüfung)
-                </button>
-              </div>
-            </div>
-          )}
-
-          {errorMsg && (
-            <div className="p-4 bg-red-100 border border-red-400 text-red-900 rounded-lg text-sm w-full font-bold text-left">
-              {errorMsg}
-            </div>
-          )}
-          <div ref={chatBottomRef} />
-        </div>
-
-        {/* 5. FOOTER */}
-        <div
-          data-help="warroom_footer_transfer"
-          className={`p-3 sm:p-4 border-t ${borderHeader} ${bgFooter} space-y-2.5 flex-shrink-0`}
-        >
-          {(!isMobileScreen || mobileCorrectionOpen || hasDraftMessages) && (
-            <form onSubmit={handleSendMessage} className="flex flex-wrap sm:flex-nowrap gap-2 items-center">
-              <label
-                className={`flex items-center justify-center h-[38px] sm:h-[42px] w-[38px] sm:w-[42px] rounded-lg cursor-pointer border transition flex-shrink-0 ${headerBtnInactive}`}
-                title="Fehlendes Dokument (PDF/MD) nachladen (löst automatisch erneute Prüfung aus)"
-              >
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
-                </svg>
-                <input
-                  type="file"
-                  accept=".pdf,.md,.txt"
-                  className="hidden"
-                  onChange={handleFileUpload}
-                  disabled={isLoading}
-                />
-              </label>
-
-              <input
-                ref={inputFieldRef}
-                type="text"
-                value={inputPrompt}
-                onChange={(e) => setInputPrompt(e.target.value)}
-                placeholder={
-                  isMobileScreen
-                    ? "Korrektur-Anweisung eingeben..."
-                    : "Optionale Korrektur-Anweisung zum Entwurf (startet automatisch eine erneute Qualitätsprüfung)..."
-                }
-                disabled={isLoading}
-                className={`flex-1 min-w-[160px] rounded-lg px-3.5 h-[38px] sm:h-[42px] text-xs sm:text-sm border focus:outline-none focus:border-[#fbbf24] transition disabled:opacity-50 ${inputBg}`}
-              />
-              <button
-                type="submit"
-                disabled={isLoading || !inputPrompt.trim()}
-                style={{ backgroundColor: "#fbbf24", color: "#000000" }}
-                className="font-extrabold px-3.5 sm:px-5 h-[38px] sm:h-[42px] rounded-lg text-xs sm:text-sm hover:opacity-90 transition disabled:opacity-50 flex-shrink-0 cursor-pointer"
-              >
-                {isMobileScreen ? "Senden" : "Anweisung senden & neu prüfen"}
-              </button>
-            </form>
-          )}
-
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className={`text-xs px-3 sm:px-4 py-2 sm:py-2.5 rounded-lg border font-bold cursor-pointer ${headerBtnInactive}`}
-              >
-                {isMobileScreen ? "Schließen" : "Schließen (Verlauf bleibt gespeichert)"}
-              </button>
-
-              {isMobileScreen && !hasDraftMessages && (
-                <button
-                  type="button"
-                  onClick={() => setMobileCorrectionOpen(!mobileCorrectionOpen)}
-                  className={`text-xs px-3 py-2 rounded-lg border font-bold cursor-pointer ${headerBtnInactive}`}
-                >
-                  {mobileCorrectionOpen ? "Eingabe ausblenden" : "+ Anlage / Korrektur"}
-                </button>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={handleExtractAndApplyJSON}
-              disabled={!allFourGreen}
-              style={
-                allFourGreen
-                  ? { backgroundColor: "#10b981", color: "#000000" }
-                  : undefined
-              }
-              className={`font-extrabold px-4 sm:px-6 py-2 sm:py-2.5 rounded-lg text-xs sm:text-sm transition flex items-center justify-center ${
-                allFourGreen
-                  ? "cursor-pointer hover:opacity-90 shadow"
-                  : "bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed opacity-60"
-              }`}
-              title={
-                allFourGreen
-                  ? "Entwurf ist geprüft und freigegeben – jetzt ins Cockpit übergeben"
-                  : "Wird freigeschaltet, sobald Ausarbeitung und Qualitätsprüfung abgeschlossen sind (4x Grün)"
-              }
-            >
-              {allFourGreen
-                ? "Ins Cockpit übergeben"
-                : (isMobileScreen ? "Erst 4x Grün abwarten" : "Ins Cockpit übergeben (Erst Option wählen & 4x Grün)")}
-            </button>
+            />
           </div>
+
+          {versandPdfUrl && typ === 'Ausgang' && (<div style={{ marginTop: '15px', padding: '10px', background: 'rgba(16, 185, 129, 0.1)', border: '1px dashed #10b981', color: '#10b981', borderRadius: '6px', fontSize: '13px', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '8px' }}><Icon name="check" size={16} /> Versand-PDF generiert & verschickt! Vergiss nicht, unten auf "+ In Akte abheften" zu klicken.</div>)}
+          {versandPdfUrl && typ !== 'Ausgang' && (<div style={{ marginTop: '15px', padding: '10px', background: 'rgba(14, 165, 233, 0.1)', border: '1px dashed #0ea5e9', color: '#0ea5e9', borderRadius: '6px', fontSize: '13px', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '8px' }}><Icon name="check" size={16} /> Scan-PDF erfolgreich verknüpft! Bereit zum Abheften.</div>)}
         </div>
 
-      </div>
-    </div>
+        {/* --- ABSCHLUSS-BUTTON: IN AKTE ABHEFTEN --- */}
+        <div data-help="akten_manuell_upload_save" style={{ marginTop: '25px', width: '100%' }}>
+          <button
+            type="submit"
+            disabled={laedt}
+            style={{
+              padding: '15px',
+              background: theme.accent,
+              color: btnTextColor,
+              border: 'none',
+              borderRadius: '8px',
+              cursor: laedt ? 'wait' : 'pointer',
+              fontWeight: 'bold',
+              width: '100%',
+              fontSize: '16px',
+              opacity: laedt ? 0.75 : 1
+            }}
+          >
+            {laedt ? 'Speichere Eintrag & Fallakte...' : '+ In Akte abheften'}
+          </button>
+        </div>
+      </form>
+    </>
   );
 }
