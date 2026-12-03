@@ -343,11 +343,33 @@ export function useAktenActions({
     setFristExtern(hist.frist_extern || '');
     setWiedervorlage(hist.wiedervorlage || '');
     setBriefEntwurf(hist.brief_entwurf || '');
+    setRawText(hist.brief_entwurf || '');
+    setVersandPdfUrl('');
+    setTresorPrompt(null);
+    setGegnerPrompt(null);
     setDateien([]);
     setEmailAnhaenge([]);
 
+    // Falls der geladene Schritt keinen direkten brief_entwurf hat, Text automatisch aus dem .md-Zwilling nachladen
+    if ((!hist.brief_entwurf || !String(hist.brief_entwurf).trim()) && hist.dokument_url) {
+      const urls = String(hist.dokument_url).split(',').map((u) => u.trim()).filter(Boolean);
+      const mdDirect = urls.find((u) => u.toLowerCase().split('?')[0].endsWith('.md'));
+      const pdfDirect = urls.find((u) => u.toLowerCase().split('?')[0].endsWith('.pdf'));
+      const twinCandidate = mdDirect || (pdfDirect ? pdfDirect.replace(/\.[^/.]+(\?.*)?$/, '.md') : null);
+      if (twinCandidate) {
+        fetch(twinCandidate)
+          .then((r) => (r.ok ? r.text() : ''))
+          .then((txt) => {
+            if (txt && txt.trim()) {
+              setBriefEntwurf(txt.trim());
+              setRawText(txt.trim());
+            }
+          })
+          .catch(() => {});
+      }
+    }
+
     setOpenMenuId(null);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
     showToast(`Vorgang "${hist.aktion || hist.typ}" in Maske geladen! Bezug gesetzt.`, 'success');
   };
 
@@ -391,7 +413,6 @@ export function useAktenActions({
     setBriefEntwurf(template);
 
     setOpenMenuId(null);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
     showToast('Akte geladen & Follow-Up Vorlage eingefügt!', 'success');
   };
 
