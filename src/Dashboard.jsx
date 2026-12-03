@@ -10,6 +10,7 @@ import RssFeedHealthAlert from './RssFeedHealthAlert';
 import InteractiveHelpDock from './InteractiveHelpDock';
 import SupportCenterModal from './SupportCenterModal';
 import LegalModal from './LegalModal';
+import OnboardingConversionModal from './OnboardingConversionModal';
 import { getActiveLegalOperator } from './config/sonarLegalConfig';
 import { isFullAccessSession } from './config/authRoles';
 
@@ -177,6 +178,16 @@ export default function Dashboard({ session }) {
   const showToast = (message, type = 'success') => {
     const id = Date.now() + Math.random();
     setToasts(prev => [...prev, { id, message, type, fadingOut: false }]);
+
+    if (
+      isDemoUser &&
+      typeof window !== 'undefined' &&
+      String(message || '').includes('Demo-Limit erreicht')
+    ) {
+      window.dispatchEvent(
+        new CustomEvent('sonar:open-upgrade-modal', { detail: { mode: 'callback' } })
+      );
+    }
 
     setTimeout(() => {
       setToasts(prev => prev.map(t => t.id === id ? { ...t, fadingOut: true } : t));
@@ -858,6 +869,16 @@ export default function Dashboard({ session }) {
             )}
           </div>
         )}
+
+        {/* --- DEMO-CONVERSION-BANNER (AB 5 AKTEN), 10-AKTEN-WEICHE & KOMBI-ONBOARDING (SAAS / ENTERPRISE) --- */}
+        <OnboardingConversionModal
+          session={session}
+          theme={theme}
+          isDarkMode={isDarkMode}
+          akten={akten}
+          mandanten={mandanten}
+          showToast={showToast}
+        />
 
         {/* --- TAB NAVIGATION (AKTEN – WIR – GEGNER – COMPLIANCE – WISSEN) --- */}
         <div
