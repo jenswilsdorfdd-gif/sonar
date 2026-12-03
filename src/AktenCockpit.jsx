@@ -23,6 +23,8 @@ import AktenAlarme from './AktenAlarme';
 import AktenListe from './AktenListe';
 import AktenFormular from './AktenFormular';
 import AktenModals from './AktenModals';
+import InboundPosteingang from './InboundPosteingang';
+import { supabase } from './supabaseClient';
 
 export default function AktenCockpit({
   session,
@@ -114,6 +116,8 @@ export default function AktenCockpit({
   // --- KOMPAKT-STARTANSICHT: EINGABEMASKE STANDARDMÄSSIG ZUGEKLAPPT & JSON-BOX NUR FÜR OWNER AUF ABRUF ---
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [showOwnerJsonBox, setShowOwnerJsonBox] = useState(false);
+  const [activeInboundEmailId, setActiveInboundEmailId] = useState(null);
+  const pendingInboundSaveRef = useRef(null);
   const formWrapperRef = useRef(null);
   const prevLaedtRef = useRef(false);
 
@@ -226,14 +230,28 @@ export default function AktenCockpit({
     }
   }, [hasActiveFormPayload]);
 
-  // Schließt die Akten-Maske nach erfolgreichem Abheften automatisch wieder, damit die Aktenliste sofort wieder oben steht
+  // Schließt die Akten-Maske nach erfolgreichem Abheften automatisch wieder & hakt übernommene Inbound-Mail ab
   useEffect(() => {
     if (prevLaedtRef.current && !laedt && !hasActiveFormPayload && !showTriageModal && !showUploadReminder) {
+      if (pendingInboundSaveRef.current && session?.user?.id) {
+        const finishedMailId = pendingInboundSaveRef.current;
+        pendingInboundSaveRef.current = null;
+        setActiveInboundEmailId(null);
+        supabase
+          .from('inbound_emails')
+          .update({
+            status: 'uebernommen',
+            processed_at: new Date().toISOString()
+          })
+          .eq('id', finishedMailId)
+          .eq('user_id', session.user.id)
+          .then(() => {});
+      }
       setIsFormOpen(false);
       setShowOwnerJsonBox(false);
     }
     prevLaedtRef.current = laedt;
-  }, [laedt, hasActiveFormPayload, showTriageModal, showUploadReminder]);
+  }, [laedt, hasActiveFormPayload, showTriageModal, showUploadReminder, session?.user?.id]);
 
   // Öffnet die Akten-Übersicht automatisch, wenn oben ein Suchbegriff eingegeben oder eine Akte gezielt fokussiert wird
   useEffect(() => {
@@ -494,6 +512,25 @@ export default function AktenCockpit({
     setEmailAnhaenge([]);
     setTresorPrompt(null);
     setGegnerPrompt(null);
+    setActiveInboundEmailId(null);
+    pendingInboundSaveRef.current = null;
+  };
+
+  // Übernimmt eine geprüfte E-Mail aus dem Inbound-Posteingang samt Bestandsakten-Abgleich & Anhängen in die Maske
+  const handleImportInboundPayload = (parsedPayload, emailRow, extraFiles = []) => {
+    if (!parsedPayload) return;
+    setIsFormOpen(true);
+    if (emailRow?.id) {
+      setActiveInboundEmailId(emailRow.id);
+      pendingInboundSaveRef.current = emailRow.id;
+    }
+    handleJsonImport({ target: { value: JSON.stringify(parsedPayload) } });
+    if (Array.isArray(extraFiles) && extraFiles.length > 0) {
+      setDateien(extraFiles);
+    }
+    setTimeout(() => {
+      formWrapperRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 80);
   };
 
   // Öffnet den War-Room direkt aus einer bestehenden Akte / Fallakte heraus
@@ -827,6 +864,18 @@ export default function AktenCockpit({
         onOpenWarRoom={openWarRoomFromAkte}
         onSyncFallakte={syncFallakteDocument}
         showToast={showToast}
+      />
+
+      {/* --- MANDANTENFÄHIGER E-MAIL-POSTEINGANG (STÜCK-FÜR-STÜCK-PRÜFUNG MIT LOKALER KI-SCHWÄRZUNG) --- */}
+      <InboundPosteingang
+        session={session}
+        theme={theme}
+        btnTextColor={btnTextColor}
+        mandanten={mandanten}
+        gegnerListe={gegnerListe}
+        showToast={showToast}
+        activeInboundEmailId={activeInboundEmailId}
+        onImportInboundPayload={handleImportInboundPayload}
       />
 
       {/* --- KOMPAKTE DOKUMENTEN-ERFASSUNGSLEISTE (SAAS-CLEAN OHNE JSON-BOX FÜR TESTER/MANDANTEN) --- */}
