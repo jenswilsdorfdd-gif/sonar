@@ -1,6 +1,6 @@
 // src/OnboardingConversionModal.jsx
 // DEMO-CONVERSION-BANNER (AB 5 AKTEN), 10-AKTEN-WEICHE, 1-KLICK-PRIORITÄTS-RÜCKRUF &
-// KOMBI-ONBOARDING-FORMULAR (PAKET 1: MANAGED SAAS vs. PAKET 2: ENTERPRISE / BYOK)
+// KOMBI-ONBOARDING-FORMULAR (PAKET 1: MANAGED SAAS BRONZE/SILBER/GOLD vs. PAKET 2: ENTERPRISE / BYOK)
 // Speichert zentral in public.customer_onboarding (für das Management-Cockpit),
 // erzeugt sofort ein Prioritäts-Ticket im Support-Center und versendet E-Mail-Alarm via sonar-send-email.
 
@@ -12,6 +12,57 @@ import { isFullAccessSession } from './config/authRoles';
 
 const DEMO_BANNER_THRESHOLD = 5;
 const DEMO_HARD_LIMIT = 10;
+
+const DEFAULT_SAAS_TIERS = {
+  bronze: {
+    id: 'bronze',
+    name: 'Bronze (Standard)',
+    badge: 'BELIEBT FÜR EINZEL-KMU',
+    regularPrice: 250,
+    promoPrice: 125,
+    promoMonths: 6,
+    setupFee: 0,
+    maxCompanies: 1,
+    maxMailboxes: 3,
+    warroomLimit: 20,
+    scanLimit: 150,
+    faxPagesLimit: 100,
+    dedicatedFaxIncluded: false,
+    subtitle: 'Ideal für Einzelunternehmen, Freiberufler & KMU mit 1 operativen Firma.'
+  },
+  silber: {
+    id: 'silber',
+    name: 'Silber (Business)',
+    badge: 'PREIS-LEISTUNGS-TIPP',
+    regularPrice: 450,
+    promoPrice: 225,
+    promoMonths: 6,
+    setupFee: 0,
+    maxCompanies: 3,
+    maxMailboxes: 8,
+    warroomLimit: 40,
+    scanLimit: 400,
+    faxPagesLimit: 300,
+    dedicatedFaxIncluded: false,
+    subtitle: 'Für Wachstums-KMU, Verwaltungen & kleine Gruppen mit bis zu 3 Firmen.'
+  },
+  gold: {
+    id: 'gold',
+    name: 'Gold (Gruppe)',
+    badge: 'INKL. EIGENER FAXNUMMER',
+    regularPrice: 750,
+    promoPrice: 375,
+    promoMonths: 6,
+    setupFee: 0,
+    maxCompanies: 10,
+    maxMailboxes: 20,
+    warroomLimit: 80,
+    scanLimit: 800,
+    faxPagesLimit: 500,
+    dedicatedFaxIncluded: true,
+    subtitle: 'Für Unternehmensgruppen, Holdings & Vielnutzer mit bis zu 10 Firmen.'
+  }
+};
 
 export default function OnboardingConversionModal({
   session,
@@ -26,10 +77,11 @@ export default function OnboardingConversionModal({
   const userEmail = (session?.user?.email || '').trim().toLowerCase();
   const legalOp = getActiveLegalOperator();
 
-  // --- CONVERSION- & ONBOARDING-SERVERSTATUS ---
+  // --- CONVERSION-, TARIF- & ONBOARDING-SERVERSTATUS ---
   const [loadedOnce, setLoadedOnce] = useState(false);
   const [serverDemoCount, setServerDemoCount] = useState(0);
   const [onboardingRow, setOnboardingRow] = useState(null);
+  const [tierCatalog, setTierCatalog] = useState(DEFAULT_SAAS_TIERS);
 
   // --- UI-STEUERUNG (MODAL & AKTIVER TAB: 'callback' | 'onboarding') ---
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -44,8 +96,10 @@ export default function OnboardingConversionModal({
   const [cbSlot, setCbSlot] = useState('Schnellstmöglich (Priorität)');
   const [cbNote, setCbNote] = useState('');
 
-  // --- TAB 2: KOMBI-ONBOARDING (PAKET 1: SAAS MANAGED vs. PAKET 2: ENTERPRISE / BYOK) ---
-  const [selectedPackage, setSelectedPackage] = useState('saas_managed');
+  // --- TAB 2: KOMBI-ONBOARDING (MANAGED SAAS BRONZE/SILBER/GOLD vs. ENTERPRISE / BYOK) ---
+  const [selectedPackage, setSelectedPackage] = useState('saas_managed'); // 'saas_managed' | 'enterprise_byok'
+  const [selectedSaasTier, setSelectedSaasTier] = useState('bronze'); // 'bronze' | 'silber' | 'gold'
+  const [promo50Pct6m, setPromo50Pct6m] = useState(true); // true = 50% Rabatt in Monat 1-6 (12 Mo. Bindung) | false = monatlich flexibel
   const [partnerRef, setPartnerRef] = useState('');
 
   // Vertrags- & Rechnungsdaten
@@ -113,12 +167,52 @@ export default function OnboardingConversionModal({
     };
   }, []);
 
+  // Synchronisiert optional live die Werte aus public.saas_tier_catalog (Single Source of Truth)
+  useEffect(() => {
+    if (!userId || hasFullAccess) return;
+    let active = true;
+    supabase
+      .from('saas_tier_catalog')
+      .select('*')
+      .in('tier_id', ['bronze', 'silber', 'gold'])
+      .then(({ data, error }) => {
+        if (!active || error || !Array.isArray(data) || data.length === 0) return;
+        setTierCatalog((prev) => {
+          const next = { ...prev };
+          data.forEach((row) => {
+            if (next[row.tier_id]) {
+              next[row.tier_id] = {
+                ...next[row.tier_id],
+                name: row.display_name || next[row.tier_id].name,
+                regularPrice: Number(row.regular_price_eur ?? next[row.tier_id].regularPrice),
+                promoPrice: Number(row.promo_50pct_price_eur ?? next[row.tier_id].promoPrice),
+                promoMonths: Number(row.promo_months ?? next[row.tier_id].promoMonths),
+                setupFee: Number(row.setup_fee_eur ?? 0),
+                maxCompanies: Number(row.max_companies ?? next[row.tier_id].maxCompanies),
+                maxMailboxes: Number(row.max_mailboxes ?? next[row.tier_id].maxMailboxes),
+                warroomLimit: Number(row.warroom_monthly_limit ?? next[row.tier_id].warroomLimit),
+                scanLimit: Number(row.scan_monthly_limit ?? next[row.tier_id].scanLimit),
+                faxPagesLimit: Number(row.fax_pages_monthly_limit ?? next[row.tier_id].faxPagesLimit),
+                dedicatedFaxIncluded: Boolean(row.dedicated_fax_number_included)
+              };
+            }
+          });
+          return next;
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [userId, hasFullAccess]);
+
   // Eigene echte Akten im Frontend (ohne schreibgeschützte MUSTER-Showcase-Akten)
   const ownLocalAktenCount = Array.isArray(akten)
     ? akten.filter((a) => !a?.is_demo_showcase).length
     : 0;
 
   const effectiveDemoCount = Math.max(serverDemoCount, ownLocalAktenCount);
+  const activeTierSpec = tierCatalog[selectedSaasTier] || tierCatalog.bronze;
 
   // Vorbefüllung aus gespeichertem Onboarding-Datensatz, B2B-Anfrage, Reiter WIR & Auth-Metadaten
   const hydrateFormFields = useCallback(
@@ -166,6 +260,17 @@ export default function OnboardingConversionModal({
 
       setPartnerRef((prev) => prev || fallbackRef);
       if (existingRow?.selected_package) setSelectedPackage(existingRow.selected_package);
+      if (existingRow?.saas_tier && ['bronze', 'silber', 'gold'].includes(existingRow.saas_tier)) {
+        setSelectedSaasTier(existingRow.saas_tier);
+      } else if (Array.isArray(mandanten) && mandanten.length > 3 && !existingRow?.saas_tier) {
+        setSelectedSaasTier('gold');
+      } else if (Array.isArray(mandanten) && mandanten.length > 1 && !existingRow?.saas_tier) {
+        setSelectedSaasTier('silber');
+      }
+
+      if (typeof existingRow?.promo_50pct_6m === 'boolean') {
+        setPromo50Pct6m(existingRow.promo_50pct_6m);
+      }
 
       setCompanyName((prev) => prev || fallbackCompany);
       if (existingRow?.legal_form) setLegalForm(existingRow.legal_form);
@@ -300,11 +405,15 @@ export default function OnboardingConversionModal({
     };
   }, [userId, hasFullAccess]);
 
-  // Globaler Event-Listener (ermöglicht das Öffnen auch aus AktenFormular bei 10/10 Limit)
+  // Globaler Event-Listener (ermöglicht Öffnen bei 10/10 Demo-Limit oder späterem Tarif-Upgrade)
   useEffect(() => {
     if (typeof window === 'undefined' || hasFullAccess) return;
     const handleOpenEvent = (ev) => {
       const requestedMode = ev?.detail?.mode === 'onboarding' ? 'onboarding' : 'callback';
+      if (ev?.detail?.tier && ['bronze', 'silber', 'gold'].includes(ev.detail.tier)) {
+        setSelectedPackage('saas_managed');
+        setSelectedSaasTier(ev.detail.tier);
+      }
       setActiveMode(requestedMode);
       setIsModalOpen(true);
     };
@@ -315,7 +424,11 @@ export default function OnboardingConversionModal({
   // Einmalige sanfte Öffnung der Gesprächs-/Upgrade-Weiche beim erstmaligen Erreichen von 10/10 Akten
   useEffect(() => {
     if (!loadedOnce || hasFullAccess || !userId) return;
-    const alreadyActed = Boolean(onboardingRow?.onboarding_completed || onboardingRow?.callback_requested);
+    const isAlreadyLive =
+      onboardingRow?.lead_status === 'aktiv' || onboardingRow?.lead_status === 'eingerichtet';
+    const alreadyActed = Boolean(
+      isAlreadyLive || onboardingRow?.onboarding_completed || onboardingRow?.callback_requested
+    );
     if (effectiveDemoCount >= DEMO_HARD_LIMIT && !alreadyActed) {
       const storageKey = `sonar_10_weiche_shown_${userId}`;
       try {
@@ -504,7 +617,7 @@ export default function OnboardingConversionModal({
     }
   };
 
-  // --- SUBMIT TAB 2: KOMBI-ONBOARDING (MANAGED SAAS ODER ENTERPRISE / BYOK) ---
+  // --- SUBMIT TAB 2: KOMBI-ONBOARDING (MANAGED SAAS BRONZE/SILBER/GOLD ODER ENTERPRISE / BYOK) ---
   const handleOnboardingSubmit = async (e) => {
     e.preventDefault();
 
@@ -528,19 +641,23 @@ export default function OnboardingConversionModal({
         }))
         .filter((m) => m.person_or_dept || m.email);
 
-      const byokPayload =
-        selectedPackage === 'enterprise_byok'
-          ? {
-              transfer_mode: byokTransferMode,
-              ai_provider: byokAiProvider,
-              gemini_key_hint: byokTransferMode === 'direct_entry' ? byokGeminiKey.trim() : null,
-              claude_key_hint: byokTransferMode === 'direct_entry' ? byokClaudeKey.trim() : null,
-              supabase_url: byokSupabaseUrl.trim() || null,
-              mail_provider: byokMailProvider.trim() || null,
-              mail_api_or_host: byokMailApiOrHost.trim() || null,
-              fax_provider: byokFaxProvider.trim() || null
-            }
-          : {};
+      const isEnterprise = selectedPackage === 'enterprise_byok';
+      const effectiveSaasTier = isEnterprise ? 'enterprise_byok' : selectedSaasTier;
+      const tierObj = tierCatalog[selectedSaasTier] || tierCatalog.bronze;
+      const bindingMonths = isEnterprise ? 12 : promo50Pct6m ? 12 : 1;
+
+      const byokPayload = isEnterprise
+        ? {
+            transfer_mode: byokTransferMode,
+            ai_provider: byokAiProvider,
+            gemini_key_hint: byokTransferMode === 'direct_entry' ? byokGeminiKey.trim() : null,
+            claude_key_hint: byokTransferMode === 'direct_entry' ? byokClaudeKey.trim() : null,
+            supabase_url: byokSupabaseUrl.trim() || null,
+            mail_provider: byokMailProvider.trim() || null,
+            mail_api_or_host: byokMailApiOrHost.trim() || null,
+            fax_provider: byokFaxProvider.trim() || null
+          }
+        : {};
 
       const combinedCustomerNotes = [
         `Testdaten-Wunsch: ${keepDemoDataWish === 'behalten' ? 'Bisherige Akten & Stammdaten übernehmen' : 'Sauber bei 0 starten'}`,
@@ -548,6 +665,36 @@ export default function OnboardingConversionModal({
       ]
         .filter(Boolean)
         .join(' | ');
+
+      const pricingSummaryObj = !isEnterprise
+        ? {
+            package_label: `Managed SaaS – ${tierObj.name}`,
+            tier: tierObj.id,
+            setup_fee_eur: 0,
+            regular_monthly_eur: tierObj.regularPrice,
+            promo_monthly_eur: promo50Pct6m ? tierObj.promoPrice : tierObj.regularPrice,
+            promo_50pct_applied: Boolean(promo50Pct6m),
+            promo_months: promo50Pct6m ? tierObj.promoMonths : 0,
+            binding_months: bindingMonths,
+            included_quotas: {
+              max_companies: tierObj.maxCompanies,
+              max_mailboxes: tierObj.maxMailboxes,
+              warroom_monthly: tierObj.warroomLimit,
+              scans_monthly: tierObj.scanLimit,
+              fax_pages_monthly: tierObj.faxPagesLimit,
+              dedicated_fax_included: tierObj.dedicatedFaxIncluded
+            }
+          }
+        : {
+            package_label: 'Paket 2: Enterprise / Eigenbetrieb (BYOK)',
+            tier: 'enterprise_byok',
+            pricing_mode: 'individual_enterprise'
+          };
+
+      const effectiveNeedsNewFax =
+        !isEnterprise && tierObj.dedicatedFaxIncluded && !existingFaxNumber.trim()
+          ? true
+          : Boolean(needsNewFaxNumber);
 
       const upsertPayload = {
         user_id: userId,
@@ -557,18 +704,10 @@ export default function OnboardingConversionModal({
         lead_status: 'onboarding_eingereicht',
         demo_akten_count_at_request: effectiveDemoCount,
         selected_package: selectedPackage,
-        pricing_summary:
-          selectedPackage === 'saas_managed'
-            ? {
-                package_label: 'Paket 1: Managed SaaS (SONAR Cloud)',
-                setup_fee_eur: 3500,
-                monthly_fee_eur: 250,
-                early_bird_free_months: 6
-              }
-            : {
-                package_label: 'Paket 2: Enterprise / Eigenbetrieb (BYOK)',
-                pricing_mode: 'individual_enterprise'
-              },
+        saas_tier: effectiveSaasTier,
+        promo_50pct_6m: !isEnterprise ? Boolean(promo50Pct6m) : false,
+        billing_binding_months: bindingMonths,
+        pricing_summary: pricingSummaryObj,
         partner_ref_code: partnerRef.trim() || null,
         company_name: companyName.trim(),
         legal_form: legalForm,
@@ -588,7 +727,7 @@ export default function OnboardingConversionModal({
         desired_mailboxes: cleanedMailboxes,
         desired_fax_sender_name: desiredFaxSenderName.trim() || companyName.trim(),
         existing_fax_number: existingFaxNumber.trim() || null,
-        needs_new_fax_number: Boolean(needsNewFaxNumber),
+        needs_new_fax_number: effectiveNeedsNewFax,
         byok_config: byokPayload,
         avv_requested: Boolean(avvRequested),
         agb_accepted: true,
@@ -605,15 +744,19 @@ export default function OnboardingConversionModal({
       if (dbErr) throw new Error(dbErr.message);
       setOnboardingRow(savedRow);
 
-      const pkgLabel =
-        selectedPackage === 'saas_managed'
-          ? 'PAKET 1: MANAGED SAAS (3.500 € Setup • Early-Bird 6 Monate 0 €, danach 250 €/Monat)'
-          : 'PAKET 2: ENTERPRISE / EIGENBETRIEB (BYOK – Eigene Infrastruktur / Keys)';
+      const pkgLabel = !isEnterprise
+        ? promo50Pct6m
+          ? `MANAGED SAAS – ${tierObj.name.toUpperCase()} (${tierObj.promoPrice} €/Mo. in Monat 1–6, danach ${tierObj.regularPrice} €/Mo. • 0 € Einrichtung • 12 Mo. Laufzeit)`
+          : `MANAGED SAAS – ${tierObj.name.toUpperCase()} (${tierObj.regularPrice} €/Mo. ab Tag 1 • 0 € Einrichtung • monatlich flexibel)`
+        : 'PAKET 2: ENTERPRISE / EIGENBETRIEB (BYOK – Eigene Infrastruktur / Keys)';
 
       const onboardingSummary = [
-        '🚀 VOLLVERSION-ONBOARDING EINGEREICHT (BEREIT FÜR MANAGEMENT-TOOL & RECHNUNG)',
-        '==============================================================================',
-        `Gewähltes Paket:   ${pkgLabel}`,
+        '🚀 VOLLVERSION-ONBOARDING EINGEREICHT (BEREIT FÜR MANAGEMENT-TOOL & FREISCHALTUNG)',
+        '==================================================================================',
+        `Gewählter Tarif:   ${pkgLabel}`,
+        !isEnterprise
+          ? `Kontingente:       ${tierObj.maxCompanies} Firma/Firmen • ${tierObj.maxMailboxes} Postfächer • ${tierObj.warroomLimit} Claude-War-Rooms • ${tierObj.scanLimit} Scans • ${tierObj.faxPagesLimit} Fax-Seiten`
+          : null,
         `Unternehmen:       ${companyName.trim()} (${legalForm})`,
         `Ansprechpartner:   ${contactPerson.trim()} (${contactRole || '-'})`,
         `Rechnungsadresse:  ${billingStreet.trim()}, ${billingZip.trim()} ${billingCity.trim()} (${billingCountry})`,
@@ -630,8 +773,8 @@ export default function OnboardingConversionModal({
         '--- CLOUD-FAX-EINRICHTUNG ---',
         `Fax-Kopfzeile:     ${desiredFaxSenderName.trim() || companyName.trim()}`,
         `Bestehendes Fax:   ${existingFaxNumber.trim() || '-'}`,
-        `Neue Faxnummer:    ${needsNewFaxNumber ? 'JA, gewünscht' : 'Nein'}`,
-        selectedPackage === 'enterprise_byok'
+        `Neue Faxnummer:    ${effectiveNeedsNewFax ? 'JA, gewünscht / im Tarif enthalten' : 'Nein'}`,
+        isEnterprise
           ? `\n--- ENTERPRISE / BYOK ---\nÜbergabe-Modus: ${byokTransferMode} | KI: ${byokAiProvider} | Mail: ${byokMailProvider} | Fax: ${byokFaxProvider}`
           : null,
         `\nAVV gewünscht:     ${avvRequested ? 'Ja' : 'Nein'}`,
@@ -641,7 +784,7 @@ export default function OnboardingConversionModal({
         .join('\n');
 
       await dispatchPriorityLeadAlert({
-        subject: `[VOLLVERSION-ONBOARDING] ${companyName.trim()} (${selectedPackage === 'saas_managed' ? 'Managed SaaS' : 'Enterprise/BYOK'})`,
+        subject: `[VOLLVERSION-ONBOARDING] ${companyName.trim()} (${!isEnterprise ? tierObj.name : 'Enterprise/BYOK'})`,
         messageText: onboardingSummary,
         senderName: contactPerson.trim(),
         senderCompany: companyName.trim()
@@ -649,7 +792,7 @@ export default function OnboardingConversionModal({
 
       setIsModalOpen(false);
       showToast(
-        'Onboarding erfolgreich übermittelt! Ihre Daten liegen jetzt im Management-System zur Rechnungsstellung und Einrichtung bereit.',
+        `Onboarding (${!isEnterprise ? tierObj.name : 'Enterprise / BYOK'}) erfolgreich übermittelt! Wir schalten Ihre Vollversion inkl. Kontingenten, E-Mail & Cloud-Fax kurzfristig frei.`,
         'success'
       );
     } catch (err) {
@@ -663,20 +806,23 @@ export default function OnboardingConversionModal({
   // Vollzugänge (Jens & Nico) sehen weder Demo-Banner noch Demo-Limits
   if (hasFullAccess || !userId) return null;
 
-  // Wenn Account bereits auf produktiv "aktiv" oder "eingerichtet" geschaltet wurde, nichts mehr einblenden
-  if (onboardingRow?.lead_status === 'aktiv' || onboardingRow?.lead_status === 'eingerichtet') {
-    return null;
-  }
+  const isAlreadyLiveAccount =
+    onboardingRow?.lead_status === 'aktiv' || onboardingRow?.lead_status === 'eingerichtet';
 
-  const isMandatoryGate = Boolean(onboardingRow?.onboarding_gate_required && !onboardingRow?.onboarding_completed);
+  const isMandatoryGate = Boolean(
+    !isAlreadyLiveAccount && onboardingRow?.onboarding_gate_required && !onboardingRow?.onboarding_completed
+  );
   const isOnboardingDone = Boolean(onboardingRow?.onboarding_completed);
   const isCallbackDone = Boolean(onboardingRow?.callback_requested);
   const isLimitReached = effectiveDemoCount >= DEMO_HARD_LIMIT;
+
+  // Bei bereits produktiv freigeschalteten Kunden wird kein Demo-Banner mehr gezeigt (Modal bleibt aber für spätere Tarif-Upgrades per Event erreichbar)
   const showConversionBanner =
-    isMandatoryGate ||
-    isOnboardingDone ||
-    isCallbackDone ||
-    effectiveDemoCount >= DEMO_BANNER_THRESHOLD;
+    !isAlreadyLiveAccount &&
+    (isMandatoryGate ||
+      isOnboardingDone ||
+      isCallbackDone ||
+      effectiveDemoCount >= DEMO_BANNER_THRESHOLD);
 
   const modalInputStyle = {
     width: '100%',
@@ -740,7 +886,14 @@ export default function OnboardingConversionModal({
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: '1 1 280px' }}>
                 <Icon name="check" size={20} style={{ color: '#10b981', flexShrink: 0 }} />
                 <div style={{ fontSize: '13.5px', lineHeight: 1.45 }}>
-                  <strong style={{ color: '#10b981' }}>Vollversions-Onboarding übermittelt:</strong> Ihre Vertrags- und Einrichtungsdaten liegen unserem Team vor. Nach Rechnungsfreigabe / Zahlungseingang schalten wir Ihre Produktivumgebung (inkl. E-Mail &amp; Cloud-Fax) umgehend frei.
+                  <strong style={{ color: '#10b981' }}>
+                    Vollversions-Onboarding übermittelt
+                    {onboardingRow?.saas_tier && onboardingRow.saas_tier !== 'enterprise_byok'
+                      ? ` (Tarif: ${String(onboardingRow.saas_tier).toUpperCase()})`
+                      : ''}
+                    :
+                  </strong>{' '}
+                  Ihre Vertrags- und Einrichtungsdaten liegen unserem Team vor. Wir schalten Ihre Produktivumgebung (inkl. E-Mail-Postfächern, Cloud-Fax &amp; vollem Claude-Sonnet-War-Room) kurzfristig frei.
                 </div>
               </div>
               <button
@@ -761,7 +914,7 @@ export default function OnboardingConversionModal({
                   whiteSpace: 'nowrap'
                 }}
               >
-                Angaben einsehen / anpassen
+                Tarif / Angaben anpassen
               </button>
             </div>
           ) : (
@@ -819,12 +972,12 @@ export default function OnboardingConversionModal({
                 {isLimitReached ? (
                   <>
                     <strong>Ihr Testkontingent von 10 Vorgängen ist ausgeschöpft – Ihre bisherigen Akten bleiben selbstverständlich einsehbar.</strong>{' '}
-                    Wechseln Sie jetzt nahtlos in den Echtbetrieb: ohne Muster-Wasserzeichen, mit freier Zwischenablage, Dual-KI (Gemini Pro &amp; Claude Sonnet), Anbindung Ihrer eigenen Mitarbeiter-E-Mail-Adressen und integriertem Cloud-Fax.
+                    Wechseln Sie jetzt ohne Einrichtungsgebühr (0 € Setup) in den Echtbetrieb: volle Claude-Sonnet-Dual-KI im War-Room, eigene Mitarbeiter-E-Mail-Adressen &amp; Cloud-Fax – <strong>jetzt mit 50 % Start-Vorteil in den ersten 6 Monaten (ab 125 €/Monat)</strong>.
                   </>
                 ) : (
                   <>
                     <strong>Überzeugt vom Workflow im SONAR Cockpit?</strong>{' '}
-                    Sichern Sie sich jetzt Ihren kurzen Beratungstermin zur Einrichtung Ihrer eigenen Firmen-E-Mails &amp; Fax-Anbindung – oder starten Sie direkt das Onboarding für die Vollversion (inkl. Early-Bird-Vorteil für die ersten 20 Mandanten).
+                    Fordern Sie mit 1 Klick Ihren kurzen Beratungstermin an oder wählen Sie direkt Ihren Wunschtarif (Bronze / Silber / Gold) – <strong>0 € Einrichtungsgebühr &amp; 50 % Rabatt in den ersten 6 Monaten</strong>.
                   </>
                 )}
               </div>
@@ -876,7 +1029,7 @@ export default function OnboardingConversionModal({
                   }}
                 >
                   <Icon name="check" size={15} />
-                  <span>Direkt Vollversion &amp; Onboarding starten</span>
+                  <span>Tarif wählen (Bronze / Silber / Gold) &amp; starten</span>
                 </button>
               </div>
             </>
@@ -884,7 +1037,7 @@ export default function OnboardingConversionModal({
         </div>
       )}
 
-      {/* --- 2. MODAL: 1-KLICK-RÜCKRUF & KOMBI-ONBOARDING (MANAGED SAAS / ENTERPRISE BYOK) --- */}
+      {/* --- 2. MODAL: 1-KLICK-RÜCKRUF & KOMBI-ONBOARDING (BRONZE / SILBER / GOLD / ENTERPRISE) --- */}
       {(isModalOpen || isMandatoryGate) && (
         <div
           data-sonar-modal-root="true"
@@ -906,7 +1059,7 @@ export default function OnboardingConversionModal({
           <div
             style={{
               width: '100%',
-              maxWidth: activeMode === 'callback' && !isMandatoryGate ? '580px' : '860px',
+              maxWidth: activeMode === 'callback' && !isMandatoryGate ? '580px' : '940px',
               maxHeight: '92dvh',
               background: theme.cardBg || '#0f172a',
               border: `1.5px solid ${theme.accent}`,
@@ -936,14 +1089,14 @@ export default function OnboardingConversionModal({
                   <Icon name="signal" size={18} style={{ color: theme.accent }} />
                   <span>
                     {isMandatoryGate
-                      ? 'Jetzt geht’s los: Einrichtungs- & Vertrags-Onboarding'
-                      : 'SONAR COCKPIT – Beratung & Wechsel in die Vollversion'}
+                      ? 'Jetzt geht’s los: Tarifwahl & Einrichtungs-Onboarding'
+                      : 'SONAR COCKPIT – Beratung, Tarifwahl & Vollversion'}
                   </span>
                 </div>
                 <div style={{ fontSize: '12px', color: theme.textMuted, marginTop: '2px' }}>
                   {isMandatoryGate
-                    ? 'Bitte vervollständigen Sie einmalig Ihre Angaben für Rechnungsstellung sowie E-Mail- & Fax-Einrichtung.'
-                    : 'Unverbindlicher Rückruf mit Priorität oder direktes Onboarding (SaaS Managed vs. Enterprise / BYOK)'}
+                    ? 'Bitte wählen Sie Ihren Tarif und vervollständigen Sie Ihre Angaben für E-Mail- & Cloud-Fax-Einrichtung.'
+                    : '0 € Einrichtungsgebühr • Volle Claude-Sonnet-Dual-KI in allen Tarifen • 50 % Rabatt in Monat 1–6'}
                 </div>
               </div>
 
@@ -967,7 +1120,7 @@ export default function OnboardingConversionModal({
               )}
             </div>
 
-            {/* UMSCHALTER ZWISCHEN TAB 1 (1-KLICK-RÜCKRUF) & TAB 2 (KOMBI-ONBOARDING) */}
+            {/* UMSCHALTER ZWISCHEN TAB 1 (1-KLICK-RÜCKRUF) & TAB 2 (TARIFWAHL & ONBOARDING) */}
             {!isMandatoryGate && (
               <div
                 style={{
@@ -1020,7 +1173,7 @@ export default function OnboardingConversionModal({
                   }}
                 >
                   <Icon name="check" size={15} />
-                  <span>2. Direkt Onboarding &amp; Paket wählen</span>
+                  <span>2. Tarif wählen (Bronze / Silber / Gold) &amp; starten</span>
                 </button>
               </div>
             )}
@@ -1043,7 +1196,7 @@ export default function OnboardingConversionModal({
                     }}
                   >
                     <strong style={{ color: '#10b981' }}>Persönliche Kurzberatung ohne Warteschleife:</strong>{' '}
-                    Prüfen Sie kurz Ihre vorausgefüllten Kontaktdaten und klicken Sie auf Absenden. Ihre Anfrage geht sofort als Prioritäts-Lead an unsere Projektleitung (inkl. Klärung Ihrer E-Mail-/Mitarbeiter-Einbindung, Fax-Anbindung und Early-Bird-Konditionen).
+                    Prüfen Sie kurz Ihre vorausgefüllten Kontaktdaten und klicken Sie auf Absenden. Ihre Anfrage geht sofort als Prioritäts-Lead an uns (inkl. Empfehlung zum passenden Bronze-/Silber-/Gold-Tarif, Mitarbeiter-E-Mail-Einbindung &amp; 50-%-Startvorteil).
                   </div>
 
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
@@ -1124,12 +1277,12 @@ export default function OnboardingConversionModal({
                   </div>
 
                   <div>
-                    <label style={modalLabelStyle}>Optionale Frage / Schwerpunkt (z. B. Anzahl Mitarbeiter-Postfächer)</label>
+                    <label style={modalLabelStyle}>Optionale Frage / Schwerpunkt (z. B. Anzahl Firmen oder Mitarbeiter)</label>
                     <textarea
                       rows={3}
                       value={cbNote}
                       onChange={(e) => setCbNote(e.target.value)}
-                      placeholder="Optional: z. B. Einbindung von 4 Mitarbeiter-E-Mail-Adressen, Übernahme bisheriger Test-Akten..."
+                      placeholder="Optional: z. B. Einbindung von 3 Mitarbeiter-E-Mail-Adressen, Übernahme bisheriger Test-Akten..."
                       style={{ ...modalInputStyle, resize: 'vertical' }}
                     />
                   </div>
@@ -1149,7 +1302,7 @@ export default function OnboardingConversionModal({
                         padding: 0
                       }}
                     >
-                      Oder direkt Einrichtungs- &amp; Vertragsdaten ausfüllen →
+                      Oder direkt Tarif wählen &amp; Onboarding ausfüllen →
                     </button>
 
                     <button
@@ -1173,14 +1326,14 @@ export default function OnboardingConversionModal({
                 </form>
               ) : (
                 /* =========================================================
-                   TAB 2: KOMBI-ONBOARDING (MANAGED SAAS vs. ENTERPRISE / BYOK)
+                   TAB 2: KOMBI-ONBOARDING (BRONZE / SILBER / GOLD vs. BYOK)
                    ========================================================= */
                 <form onSubmit={handleOnboardingSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                  {/* PAKET-WEICHE */}
-                  <div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap', gap: '8px' }}>
+                  {/* SEKTION 1: BETRIEBSMODELL & BRONZE / SILBER / GOLD TARIFWAHL */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
                       <span style={{ fontSize: '13px', fontWeight: 900, color: theme.accent, textTransform: 'uppercase' }}>
-                        1. Betriebsmodell / Paket wählen
+                        1. Betriebsmodell &amp; Tarifpaket wählen (0 € Einrichtungsgebühr)
                       </span>
                       {mandanten.length > 0 && (
                         <button
@@ -1202,69 +1355,239 @@ export default function OnboardingConversionModal({
                       )}
                     </div>
 
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '12px' }}>
-                      {/* PAKET 1: MANAGED SAAS */}
+                    {/* OBERE WEICHE: PAKET 1 (MANAGED SAAS) vs. PAKET 2 (ENTERPRISE / BYOK) */}
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '10px' }}>
                       <div
                         onClick={() => setSelectedPackage('saas_managed')}
                         style={{
-                          padding: '14px 16px',
-                          borderRadius: '12px',
+                          padding: '12px 15px',
+                          borderRadius: '10px',
                           border: selectedPackage === 'saas_managed' ? '2px solid #10b981' : `1px solid ${theme.border}`,
                           background: selectedPackage === 'saas_managed' ? 'rgba(16, 185, 129, 0.11)' : theme.inputBg,
                           cursor: 'pointer',
                           display: 'flex',
                           flexDirection: 'column',
-                          gap: '6px'
+                          gap: '4px'
                         }}
                       >
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-                          <strong style={{ fontSize: '14px', color: theme.textMain }}>
-                            Paket 1: Managed SaaS (Done-for-You)
+                          <strong style={{ fontSize: '13.5px', color: theme.textMain }}>
+                            Paket 1: Managed SaaS (Bronze / Silber / Gold)
                           </strong>
-                          <span style={{ background: '#10b981', color: '#020617', padding: '2px 8px', borderRadius: '999px', fontSize: '10.5px', fontWeight: 900 }}>
-                            EMPFOHLEN
+                          <span style={{ background: '#10b981', color: '#020617', padding: '2px 8px', borderRadius: '999px', fontSize: '10px', fontWeight: 900 }}>
+                            SCHLÜSSELFERTIG
                           </span>
                         </div>
-                        <div style={{ fontSize: '12.5px', color: theme.textMuted, lineHeight: 1.45 }}>
-                          Mandantenisoliert auf unserer gewarteten Infrastruktur – inkl. Updates, Dual-KI, E-Mail-Inbound/Outbound &amp; Cloud-Fax-Setup. Keine eigenen API-Keys nötig.
-                        </div>
-                        <div style={{ marginTop: '4px', paddingTop: '8px', borderTop: `1px dashed ${theme.border}`, fontSize: '12px', color: theme.textMain, fontWeight: 700 }}>
-                          • 3.500 € netto einmalige Komplett-Einrichtung<br />
-                          • <span style={{ color: '#10b981' }}>Early-Bird (erste 20 Kunden): 6 Monate 0 €/Monat</span>, danach 250 € netto/Monat
+                        <div style={{ fontSize: '12px', color: theme.textMuted, lineHeight: 1.4 }}>
+                          Komplett betreut auf unserer Infrastruktur inkl. Claude-Sonnet-War-Room, E-Mail &amp; Cloud-Fax – ohne eigene API-Keys und mit 0 € Setup.
                         </div>
                       </div>
 
-                      {/* PAKET 2: ENTERPRISE / BYOK */}
                       <div
                         onClick={() => setSelectedPackage('enterprise_byok')}
                         style={{
-                          padding: '14px 16px',
-                          borderRadius: '12px',
+                          padding: '12px 15px',
+                          borderRadius: '10px',
                           border: selectedPackage === 'enterprise_byok' ? `2px solid ${theme.accent}` : `1px solid ${theme.border}`,
                           background: selectedPackage === 'enterprise_byok' ? 'rgba(0, 229, 255, 0.10)' : theme.inputBg,
                           cursor: 'pointer',
                           display: 'flex',
                           flexDirection: 'column',
-                          gap: '6px'
+                          gap: '4px'
                         }}
                       >
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-                          <strong style={{ fontSize: '14px', color: theme.textMain }}>
+                          <strong style={{ fontSize: '13.5px', color: theme.textMain }}>
                             Paket 2: Enterprise / Eigenbetrieb (BYOK)
                           </strong>
-                          <span style={{ border: `1px solid ${theme.accent}`, color: theme.accent, padding: '2px 8px', borderRadius: '999px', fontSize: '10.5px', fontWeight: 800 }}>
-                            DEDIZIERT
+                          <span style={{ border: `1px solid ${theme.accent}`, color: theme.accent, padding: '2px 8px', borderRadius: '999px', fontSize: '10px', fontWeight: 800 }}>
+                            EIGENE INSTANZ
                           </span>
                         </div>
-                        <div style={{ fontSize: '12.5px', color: theme.textMuted, lineHeight: 1.45 }}>
-                          Auslagerung auf eigene Cloud-/Datenbank-Instanz mit Ihren eigenen API-Schlüsseln (Gemini, Claude, Mail/SMTP, Storage). Ideal für größere Gruppen &amp; Kanzleien.
-                        </div>
-                        <div style={{ marginTop: '4px', paddingTop: '8px', borderTop: `1px dashed ${theme.border}`, fontSize: '12px', color: theme.textMain, fontWeight: 700 }}>
-                          • Dediziertes Einzel-Deployment (Bring Your Own Key)<br />
-                          • Individuelle Projekt- &amp; Wartungsvereinbarung
+                        <div style={{ fontSize: '12px', color: theme.textMuted, lineHeight: 1.4 }}>
+                          Dediziertes Einzel-Deployment mit Ihren eigenen Cloud- &amp; API-Zugängen (Bring Your Own Key) nach individueller Projektvereinbarung.
                         </div>
                       </div>
                     </div>
+
+                    {/* BRONZE / SILBER / GOLD TARIF-KARTEN & 50%-STARTAKTIONS-SCHALTER (BEI MANAGED SAAS) */}
+                    {selectedPackage === 'saas_managed' && (
+                      <div
+                        style={{
+                          padding: '14px',
+                          borderRadius: '12px',
+                          background: theme.inputBg,
+                          border: `1px solid ${theme.border}`,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '12px'
+                        }}
+                      >
+                        {/* LAUFZEIT- & 50%-RABATT-UMSCHALTER */}
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            flexWrap: 'wrap',
+                            gap: '10px',
+                            paddingBottom: '10px',
+                            borderBottom: `1px dashed ${theme.border}`
+                          }}
+                        >
+                          <div style={{ fontSize: '12.5px', fontWeight: 800, color: theme.textMain }}>
+                            Abrechnungs- &amp; Einführungsvorteil wählen:
+                          </div>
+                          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                            <button
+                              type="button"
+                              onClick={() => setPromo50Pct6m(true)}
+                              style={{
+                                padding: '6px 12px',
+                                borderRadius: '999px',
+                                border: promo50Pct6m ? '1.5px solid #10b981' : `1px solid ${theme.border}`,
+                                background: promo50Pct6m ? 'rgba(16, 185, 129, 0.16)' : 'transparent',
+                                color: promo50Pct6m ? '#10b981' : theme.textMuted,
+                                fontSize: '12px',
+                                fontWeight: 900,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              🔥 Start-Aktion: 6 Monate -50 % Rabatt (12 Mo. Laufzeit)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPromo50Pct6m(false)}
+                              style={{
+                                padding: '6px 12px',
+                                borderRadius: '999px',
+                                border: !promo50Pct6m ? `1.5px solid ${theme.accent}` : `1px solid ${theme.border}`,
+                                background: !promo50Pct6m ? 'rgba(0, 229, 255, 0.12)' : 'transparent',
+                                color: !promo50Pct6m ? theme.accent : theme.textMuted,
+                                fontSize: '12px',
+                                fontWeight: 800,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              Monatlich kündbar (Regulärpreis ab Tag 1)
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* 3 SPALTEN: BRONZE, SILBER, GOLD */}
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '12px' }}>
+                          {['bronze', 'silber', 'gold'].map((tierKey) => {
+                            const t = tierCatalog[tierKey];
+                            const isSelected = selectedSaasTier === tierKey;
+                            const activePrice = promo50Pct6m ? t.promoPrice : t.regularPrice;
+                            const accentBorder =
+                              tierKey === 'gold' ? '#f59e0b' : tierKey === 'silber' ? theme.accent : '#10b981';
+
+                            return (
+                              <div
+                                key={tierKey}
+                                onClick={() => setSelectedSaasTier(tierKey)}
+                                style={{
+                                  padding: '14px',
+                                  borderRadius: '12px',
+                                  border: isSelected ? `2px solid ${accentBorder}` : `1px solid ${theme.border}`,
+                                  background: isSelected
+                                    ? isDarkMode
+                                      ? 'rgba(15, 23, 42, 0.95)'
+                                      : '#ffffff'
+                                    : 'transparent',
+                                  cursor: 'pointer',
+                                  display: 'flex',
+                                  flexDirection: 'column',
+                                  justifyContent: 'space-between',
+                                  gap: '10px',
+                                  boxShadow: isSelected ? '0 8px 22px rgba(0,0,0,0.28)' : 'none'
+                                }}
+                              >
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                    <strong style={{ fontSize: '14.5px', color: theme.textMain }}>{t.name}</strong>
+                                    <span
+                                      style={{
+                                        background: isSelected ? accentBorder : 'rgba(148, 163, 184, 0.16)',
+                                        color: isSelected ? '#020617' : theme.textMuted,
+                                        padding: '2px 7px',
+                                        borderRadius: '999px',
+                                        fontSize: '10px',
+                                        fontWeight: 900
+                                      }}
+                                    >
+                                      {t.badge}
+                                    </span>
+                                  </div>
+
+                                  <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px', flexWrap: 'wrap', marginTop: '2px' }}>
+                                    <span style={{ fontSize: '22px', fontWeight: 900, color: promo50Pct6m ? '#10b981' : theme.textMain }}>
+                                      {activePrice} €
+                                    </span>
+                                    <span style={{ fontSize: '12px', color: theme.textMuted, fontWeight: 700 }}>
+                                      netto / Monat
+                                    </span>
+                                    {promo50Pct6m && (
+                                      <span style={{ fontSize: '12px', color: theme.textMuted, textDecoration: 'line-through' }}>
+                                        {t.regularPrice} €
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <div style={{ fontSize: '11.5px', color: promo50Pct6m ? '#10b981' : theme.textMuted, fontWeight: 700 }}>
+                                    {promo50Pct6m
+                                      ? `In Monat 1–${t.promoMonths} (-50 %), ab Monat ${t.promoMonths + 1} regulär ${t.regularPrice} € • 0 € Setup`
+                                      : '0 € Einrichtungsgebühr • monatlich flexibel'}
+                                  </div>
+
+                                  <div style={{ fontSize: '11.5px', color: theme.textMuted, lineHeight: 1.4 }}>
+                                    {t.subtitle}
+                                  </div>
+
+                                  <div
+                                    style={{
+                                      marginTop: '4px',
+                                      paddingTop: '8px',
+                                      borderTop: `1px dashed ${theme.border}`,
+                                      fontSize: '12px',
+                                      lineHeight: 1.6,
+                                      color: theme.textMain
+                                    }}
+                                  >
+                                    • <strong>{t.maxCompanies === 1 ? '1 Firma' : `bis ${t.maxCompanies} Firmen`}</strong> im Tresor („WIR“)<br />
+                                    • <strong>bis {t.maxMailboxes} Mitarbeiter-Postfächer</strong><br />
+                                    • <strong>{t.warroomLimit} High-End War-Rooms / Mo.</strong> (volle Claude-Sonnet-Dual-KI)<br />
+                                    • <strong>{t.scanLimit} KI-Dokumenten- &amp; Mail-Scans / Mo.</strong><br />
+                                    • <strong>{t.faxPagesLimit} Cloud-Fax-Seiten / Mo.</strong>
+                                    {t.dedicatedFaxIncluded ? ' + eigene Faxnummer inkl.' : ' (inkl. Sendebericht)'}
+                                  </div>
+                                </div>
+
+                                <div
+                                  style={{
+                                    textAlign: 'center',
+                                    padding: '6px 10px',
+                                    borderRadius: '8px',
+                                    background: isSelected ? accentBorder : 'transparent',
+                                    border: `1px solid ${isSelected ? accentBorder : theme.border}`,
+                                    color: isSelected ? '#020617' : theme.textMuted,
+                                    fontSize: '12px',
+                                    fontWeight: 900
+                                  }}
+                                >
+                                  {isSelected ? `✓ ${t.name} ausgewählt` : `${t.name} wählen`}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        <div style={{ fontSize: '11.5px', color: theme.textMuted, lineHeight: 1.45 }}>
+                          <strong>Fair-Use-Sicherheit ohne Kostenfalle:</strong> Werbe-Mails im Posteingang verwerfen kostet 0 Scans. Bei Bedarf an Spitzenmonaten jederzeit flexibel nachbuchbar (+10 High-End War-Rooms: 39 € • +100 KI-Scans: 15 € • +100 Fax-Seiten: 19 €).
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* SEKTION 2: VERTRAGS- & RECHNUNGSDATEN */}
@@ -1339,6 +1662,7 @@ export default function OnboardingConversionModal({
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
                       <span style={{ fontSize: '13px', fontWeight: 900, color: theme.accent, textTransform: 'uppercase' }}>
                         3. Eigene Firmen- &amp; Mitarbeiter-E-Mails im Cockpit
+                        {selectedPackage === 'saas_managed' ? ` (bis ${activeTierSpec.maxMailboxes} Postfächer inklusive)` : ''}
                       </span>
                       <button
                         type="button"
@@ -1403,7 +1727,12 @@ export default function OnboardingConversionModal({
                     </div>
 
                     <div>
-                      <label style={modalLabelStyle}>Welche Mitarbeiter- / Abteilungs-Postfächer sollen angebunden werden?</label>
+                      <label style={modalLabelStyle}>
+                        Welche Mitarbeiter- / Abteilungs-Postfächer sollen angebunden werden?
+                        {selectedPackage === 'saas_managed'
+                          ? ` (${desiredMailboxes.length} / ${activeTierSpec.maxMailboxes} im Tarif ${activeTierSpec.name})`
+                          : ''}
+                      </label>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                         {desiredMailboxes.map((mb, idx) => (
                           <div key={idx} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: '8px', alignItems: 'center' }}>
@@ -1447,23 +1776,29 @@ export default function OnboardingConversionModal({
                             )}
                           </div>
                         ))}
-                        <div>
-                          <button
-                            type="button"
-                            onClick={() => setDesiredMailboxes((prev) => [...prev, { person_or_dept: '', email: '' }])}
-                            style={{
-                              background: 'transparent',
-                              border: `1px dashed ${theme.accent}`,
-                              color: theme.accent,
-                              borderRadius: '6px',
-                              padding: '6px 12px',
-                              fontSize: '12px',
-                              fontWeight: 800,
-                              cursor: 'pointer'
-                            }}
-                          >
-                            + Weiteres Mitarbeiter-Postfach hinzufügen
-                          </button>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                          {selectedPackage === 'enterprise_byok' || desiredMailboxes.length < activeTierSpec.maxMailboxes ? (
+                            <button
+                              type="button"
+                              onClick={() => setDesiredMailboxes((prev) => [...prev, { person_or_dept: '', email: '' }])}
+                              style={{
+                                background: 'transparent',
+                                border: `1px dashed ${theme.accent}`,
+                                color: theme.accent,
+                                borderRadius: '6px',
+                                padding: '6px 12px',
+                                fontSize: '12px',
+                                fontWeight: 800,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              + Weiteres Mitarbeiter-Postfach hinzufügen
+                            </button>
+                          ) : (
+                            <span style={{ fontSize: '12px', color: '#fbbf24', fontWeight: 700 }}>
+                              Max. Postfach-Anzahl ({activeTierSpec.maxMailboxes}) für {activeTierSpec.name} erreicht – für mehr Postfächer einfach oben Silber oder Gold wählen.
+                            </span>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1472,7 +1807,7 @@ export default function OnboardingConversionModal({
                   {/* SEKTION 4: CLOUD-FAX-EINRICHTUNG */}
                   <div style={{ padding: '16px', borderRadius: '12px', background: theme.inputBg, border: `1px solid ${theme.border}`, display: 'flex', flexDirection: 'column', gap: '10px' }}>
                     <div style={{ fontSize: '13px', fontWeight: 900, color: theme.accent, textTransform: 'uppercase' }}>
-                      4. Cloud-Fax-Kennung (Direktversand mit qualifiziertem Sendebericht)
+                      4. Cloud-Fax-Kennung ({selectedPackage === 'saas_managed' ? `${activeTierSpec.faxPagesLimit} Seiten/Monat inkl. Sendebericht` : 'Direktversand mit qualifiziertem Sendebericht'})
                     </div>
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
                       <div>
@@ -1496,15 +1831,21 @@ export default function OnboardingConversionModal({
                         />
                       </div>
                     </div>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', cursor: 'pointer', marginTop: '2px' }}>
-                      <input
-                        type="checkbox"
-                        checked={needsNewFaxNumber}
-                        onChange={(e) => setNeedsNewFaxNumber(e.target.checked)}
-                        style={{ width: '16px', height: '16px', accentColor: theme.accent }}
-                      />
-                      <span>Wir haben noch keine eigene Faxnummer – bitte im Rahmen der Einrichtung eine Cloud-Faxnummer bereitstellen.</span>
-                    </label>
+                    {selectedPackage === 'saas_managed' && activeTierSpec.dedicatedFaxIncluded ? (
+                      <div style={{ fontSize: '12.5px', color: '#10b981', fontWeight: 700 }}>
+                        ✓ Im gewählten Tarif Gold ist auf Wunsch bereits eine eigene dedizierte Cloud-Faxnummer inklusive.
+                      </div>
+                    ) : (
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', cursor: 'pointer', marginTop: '2px' }}>
+                        <input
+                          type="checkbox"
+                          checked={needsNewFaxNumber}
+                          onChange={(e) => setNeedsNewFaxNumber(e.target.checked)}
+                          style={{ width: '16px', height: '16px', accentColor: theme.accent }}
+                        />
+                        <span>Wir haben noch keine eigene Faxnummer – bitte optional eine eigene Cloud-Faxnummer anbieten (im Tarif Gold bereits inklusive).</span>
+                      </label>
+                    )}
                   </div>
 
                   {/* SEKTION 5 (EXKLUSIV BEI PAKET 2: ENTERPRISE / BYOK) */}
@@ -1632,7 +1973,11 @@ export default function OnboardingConversionModal({
                         style={{ marginTop: '3px', width: '18px', height: '18px', accentColor: '#10b981', flexShrink: 0 }}
                       />
                       <span>
-                        Ich übermittle diese Angaben verbindlich zur Erstellung der Vertrags-/Rechnungsunterlagen für das gewählte Paket. Die technische Einrichtung von E-Mail, Fax und Vollzugang erfolgt unmittelbar nach Freigabe bzw. Zahlungseingang.
+                        {selectedPackage === 'saas_managed'
+                          ? promo50Pct6m
+                            ? `Ich beauftrage verbindlich den Tarif ${activeTierSpec.name} für ${activeTierSpec.promoPrice} € netto/Monat in den ersten ${activeTierSpec.promoMonths} Monaten (danach ${activeTierSpec.regularPrice} € netto/Monat, 0 € Einrichtungsgebühr, 12 Monate Mindestlaufzeit).`
+                            : `Ich beauftrage verbindlich den Tarif ${activeTierSpec.name} für ${activeTierSpec.regularPrice} € netto/Monat (0 € Einrichtungsgebühr, monatlich kündbar).`
+                          : 'Ich übermittle diese Angaben verbindlich zur Erstellung der Enterprise-/BYOK-Projektvereinbarung und technischen Einrichtung.'}
                       </span>
                     </label>
                   </div>
@@ -1672,7 +2017,11 @@ export default function OnboardingConversionModal({
                         boxShadow: '0 6px 18px rgba(16, 185, 129, 0.35)'
                       }}
                     >
-                      {submitting ? 'Übermittle Onboarding-Daten...' : 'Onboarding verbindlich absenden & Einrichtung anstoßen'}
+                      {submitting
+                        ? 'Übermittle Tarif & Onboarding...'
+                        : selectedPackage === 'saas_managed'
+                          ? `${activeTierSpec.name} verbindlich buchen & Einrichtung starten`
+                          : 'Enterprise-Onboarding verbindlich absenden'}
                     </button>
                   </div>
                 </form>
