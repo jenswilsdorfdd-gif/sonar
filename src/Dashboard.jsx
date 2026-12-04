@@ -9,7 +9,7 @@ import ComplianceRadar from './ComplianceRadar';
 import RssFeedHealthAlert from './RssFeedHealthAlert';
 import InteractiveHelpDock from './InteractiveHelpDock';
 import SupportCenterModal from './SupportCenterModal';
-import LegalModal from './LegalModal';
+import LegalModal, { applyCockpitA11yPreferences } from './LegalModal';
 import OnboardingConversionModal from './OnboardingConversionModal';
 import QuotaTrafficLightModal from './QuotaTrafficLightModal';
 import { getActiveLegalOperator } from './config/sonarLegalConfig';
@@ -53,6 +53,11 @@ export default function Dashboard({ session }) {
   const [isCompactViewport, setIsCompactViewport] = useState(false);
 
   useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = 'de';
+    }
+    applyCockpitA11yPreferences();
+
     const handleResize = () => {
       setIsMobile(window.innerWidth <= 768);
       setIsCompactViewport(window.innerWidth <= 1024);
@@ -453,6 +458,27 @@ export default function Dashboard({ session }) {
       @keyframes slideInRight { from { opacity: 0; transform: translateX(100%); } to { opacity: 1; transform: translateX(0); } }
       @keyframes fadeOut { from { opacity: 1; transform: translateX(0); } to { opacity: 0; transform: translateX(100%); } }
 
+      .sonar-skip-link {
+        position: fixed;
+        top: -120px;
+        left: 16px;
+        z-index: 10200;
+        background: #0f172a;
+        color: #ffffff;
+        border: 2px solid #00e5ff;
+        padding: 10px 16px;
+        border-radius: 8px;
+        font-size: 13.5px;
+        font-weight: 800;
+        text-decoration: none;
+        box-shadow: 0 10px 25px rgba(0, 0, 0, 0.6);
+        transition: top 0.15s ease;
+      }
+      .sonar-skip-link:focus,
+      .sonar-skip-link:focus-visible {
+        top: 12px;
+      }
+
       .header-btn {
         padding: 8px 16px !important;
         gap: 8px !important;
@@ -730,6 +756,15 @@ export default function Dashboard({ session }) {
 
   const desktopSplitActive = isHelpOpen && !isCompactViewport;
 
+  const handleSkipToWorkspace = (e) => {
+    e.preventDefault();
+    const targetEl = document.getElementById('cockpit-hauptinhalt');
+    if (targetEl) {
+      targetEl.focus();
+      targetEl.scrollIntoView({ behavior: 'auto' });
+    }
+  };
+
   return (
     <div
       style={{
@@ -742,6 +777,14 @@ export default function Dashboard({ session }) {
         position: 'relative'
       }}
     >
+      {/* --- BARRIEREFREIER DIREKT-SPRUNGLINK ZUM ARBEITSBEREICH (WCAG 2.4.1) --- */}
+      <a
+        href="#cockpit-hauptinhalt"
+        className="sonar-skip-link"
+        onClick={handleSkipToWorkspace}
+      >
+        Direkt zum Arbeitsbereich springen
+      </a>
 
       {/* --- GLOBALER RSS-HEALTH-ALARM --- */}
       <RssFeedHealthAlert
@@ -764,6 +807,9 @@ export default function Dashboard({ session }) {
 
       {/* --- GLOBAL TOAST CONTAINER --- */}
       <div
+        role="region"
+        aria-label="Systemmeldungen"
+        aria-live="polite"
         style={{
           position: 'fixed',
           bottom: '20px',
@@ -827,17 +873,19 @@ export default function Dashboard({ session }) {
       >
 
         {/* --- HEADER: DURCHGÄNGIG REITER-KONSISTENTES OUTLINE-/AKTIV-PANEL --- */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', flexWrap: 'wrap', gap: '10px' }}>
+        <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', flexWrap: 'wrap', gap: '10px' }}>
           <h1 style={{ margin: 0, color: theme.textMain, fontSize: isMobile ? '20px' : '24px', display: 'flex', alignItems: 'center', gap: '8px' }}>
             <Icon name="signal" size={24} style={{ color: activeColor, transition: 'color 0.3s ease' }} /> SONAR COCKPIT
           </h1>
 
-          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+          <div role="toolbar" aria-label="Cockpit-Schnellfunktionen" style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
 
             {/* 1. LIVE-BEDIENHILFE */}
             <button
               type="button"
               data-sonar-help-ignore="true"
+              aria-pressed={isHelpOpen}
+              aria-label={isHelpOpen ? 'Interaktive Live-Bedienhilfe ausschalten' : 'Interaktive Live-Bedienhilfe einschalten'}
               title={isHelpOpen ? 'Interaktive Live-Bedienhilfe ausschalten' : 'Interaktive Live-Bedienhilfe einschalten'}
               onClick={() => setIsHelpOpen(!isHelpOpen)}
               style={getHeaderActionPillStyle(isHelpOpen)}
@@ -851,6 +899,7 @@ export default function Dashboard({ session }) {
               <button
                 type="button"
                 data-help="header_demo_reset"
+                aria-label="Alle eigenen Test-Daten und Dokumente dieses Demo-Zugangs löschen"
                 title="Alle eigenen Test-Daten und Dokumente dieses Demo-Zugangs löschen"
                 disabled={resetLoading}
                 onClick={handleDemoReset}
@@ -865,6 +914,12 @@ export default function Dashboard({ session }) {
             <button
               type="button"
               data-sonar-help-ignore="true"
+              aria-pressed={isSupportOpen}
+              aria-label={
+                supportUnreadCount > 0
+                  ? `Support und Mitteilungen (${supportUnreadCount} ungelesen)`
+                  : 'Support und Mitteilungen öffnen'
+              }
               title={
                 supportUnreadCount > 0
                   ? `Support & Mitteilungen (${supportUnreadCount} neu)`
@@ -881,6 +936,7 @@ export default function Dashboard({ session }) {
               {!isMobile && <span>Support</span>}
               {supportUnreadCount > 0 && (
                 <span
+                  aria-hidden="true"
                   style={{
                     position: 'absolute',
                     top: '-6px',
@@ -909,6 +965,8 @@ export default function Dashboard({ session }) {
             <button
               type="button"
               data-help="header_theme_toggle"
+              aria-pressed={!isDarkMode}
+              aria-label={isDarkMode ? 'Hellen Kontrastmodus (Light Mode) aktivieren' : 'Dunklen Kontrastmodus (Dark Mode) aktivieren'}
               title={isDarkMode ? 'Light Mode aktivieren' : 'Dark Mode aktivieren'}
               onClick={() => setIsDarkMode(!isDarkMode)}
               style={{
@@ -923,6 +981,7 @@ export default function Dashboard({ session }) {
             {/* 4. ABMELDEN */}
             <button
               type="button"
+              aria-label="Aus dem Cockpit abmelden"
               title="Abmelden"
               onClick={handleLogout}
               style={getHeaderDangerPillStyle(false)}
@@ -931,7 +990,7 @@ export default function Dashboard({ session }) {
               {!isMobile && <span>Abmelden</span>}
             </button>
           </div>
-        </div>
+        </header>
 
         {/* --- GLOBALER WARTUNGS- & UPDATE-HINWEIS IM COCKPIT (WENN IM SUPPORT-CENTER AKTIVIERT) --- */}
         {maintenanceActive && (
@@ -999,49 +1058,63 @@ export default function Dashboard({ session }) {
         />
 
         {/* --- TAB NAVIGATION (AKTEN – WIR – GEGNER – COMPLIANCE – WISSEN) --- */}
-        <div
+        <nav
+          aria-label="Hauptbereiche im Cockpit"
           data-help="nav_tabs"
           style={{ display: 'flex', flexWrap: 'wrap', gap: isMobile ? '10px' : '15px', marginBottom: '20px', width: '100%' }}
         >
           <button
+            type="button"
+            aria-current={activeTab === 'akten' ? 'page' : undefined}
             onClick={() => setActiveTab('akten')}
             style={{ flex: isMobile ? '1 1 calc(50% - 10px)' : '1 1 110px', padding: isMobile ? '12px 10px' : '15px', fontSize: isMobile ? '13px' : '15px', fontWeight: 'bold', borderRadius: '12px', border: activeTab === 'akten' ? `2px solid ${theme.accent}` : `1px solid ${theme.border}`, cursor: 'pointer', background: theme.cardBg, color: activeTab === 'akten' ? theme.accent : theme.textMuted, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px' }}>
             <Icon name="cabinet" size={22} /> AKTEN
           </button>
 
           <button
+            type="button"
+            aria-current={activeTab === 'tresor' ? 'page' : undefined}
             onClick={() => setActiveTab('tresor')}
             style={{ flex: isMobile ? '1 1 calc(50% - 10px)' : '1 1 110px', padding: isMobile ? '12px 10px' : '15px', fontSize: isMobile ? '13px' : '15px', fontWeight: 'bold', borderRadius: '12px', border: activeTab === 'tresor' ? `2px solid ${theme.tresorAccent}` : `1px solid ${theme.border}`, cursor: 'pointer', background: theme.cardBg, color: activeTab === 'tresor' ? theme.tresorAccent : theme.textMuted, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px' }}>
             <Icon name="building" size={22} /> WIR
           </button>
 
           <button
+            type="button"
+            aria-current={activeTab === 'gegner' ? 'page' : undefined}
             onClick={() => setActiveTab('gegner')}
             style={{ flex: isMobile ? '1 1 calc(50% - 10px)' : '1 1 110px', padding: isMobile ? '12px 10px' : '15px', fontSize: isMobile ? '13px' : '15px', fontWeight: 'bold', borderRadius: '12px', border: activeTab === 'gegner' ? `2px solid ${theme.gegnerAccent}` : `1px solid ${theme.border}`, cursor: 'pointer', background: theme.cardBg, color: activeTab === 'gegner' ? theme.gegnerAccent : theme.textMuted, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px' }}>
             <Icon name="shield" size={22} /> GEGNER
           </button>
 
           <button
+            type="button"
+            aria-current={activeTab === 'compliance' ? 'page' : undefined}
             onClick={() => setActiveTab('compliance')}
             style={{ flex: isMobile ? '1 1 calc(50% - 10px)' : '1 1 130px', padding: isMobile ? '12px 10px' : '15px', fontSize: isMobile ? '13px' : '15px', fontWeight: 'bold', borderRadius: '12px', border: activeTab === 'compliance' ? `2px solid ${theme.complianceAccent}` : `1px solid ${theme.border}`, cursor: 'pointer', background: theme.cardBg, color: activeTab === 'compliance' ? theme.complianceAccent : theme.textMuted, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px' }}>
             <Icon name="alert" size={22} /> COMPLIANCE
           </button>
 
           <button
+            type="button"
+            aria-current={activeTab === 'wissen' ? 'page' : undefined}
             onClick={() => setActiveTab('wissen')}
             style={{ flex: isMobile ? '1 1 100%' : '1 1 110px', padding: isMobile ? '12px 10px' : '15px', fontSize: isMobile ? '13px' : '15px', fontWeight: 'bold', borderRadius: '12px', border: activeTab === 'wissen' ? `2px solid ${theme.wissenAccent}` : `1px solid ${theme.border}`, cursor: 'pointer', background: theme.cardBg, color: activeTab === 'wissen' ? theme.wissenAccent : theme.textMuted, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px' }}>
             <Icon name="brain" size={22} /> WISSEN
           </button>
-        </div>
+        </nav>
 
         {/* --- DYNAMISCHE VOLLTEXT-SUCHLEISTE (GLOBAL) --- */}
         <div
+          role="search"
           data-help="global_search"
           style={{ background: theme.cardBg, borderRadius: '12px', padding: '12px 18px', marginBottom: '22px', display: 'flex', alignItems: 'center', gap: '12px', border: `1px solid ${activeColor}`, transition: 'border-color 0.3s ease' }}
         >
           <Icon name="search" size={20} style={{ color: activeColor, transition: 'color 0.3s ease', flexShrink: 0 }} />
           <input
-            type="text"
+            id="sonar-global-search-input"
+            type="search"
+            aria-label="Übergreifende Volltextsuche oder URL eingeben"
             placeholder="Übergreifende Volltextsuche oder URL eingeben (z.B. https://finanzamt.de...)"
             value={suchbegriff}
             onChange={(e) => {
@@ -1053,16 +1126,21 @@ export default function Dashboard({ session }) {
             }}
             style={{ width: '100%', minWidth: 0, background: 'transparent', border: 'none', color: theme.textMain, fontSize: isMobile ? '14px' : '15px', outline: 'none' }}
           />
-          {webFetchLoading && <span style={{ fontSize: '12px', color: activeColor, whiteSpace: 'nowrap' }}>Lade Webseite...</span>}
+          {webFetchLoading && <span role="status" style={{ fontSize: '12px', color: activeColor, whiteSpace: 'nowrap' }}>Lade Webseite...</span>}
           {suchbegriff && (
-            <button onClick={() => setSuchbegriff('')} style={{ background: 'transparent', border: 'none', color: theme.textMuted, cursor: 'pointer', flexShrink: 0 }}>
+            <button
+              type="button"
+              aria-label="Suchbegriff löschen"
+              onClick={() => setSuchbegriff('')}
+              style={{ background: 'transparent', border: 'none', color: theme.textMuted, cursor: 'pointer', flexShrink: 0 }}
+            >
               <Icon name="x" size={18} />
             </button>
           )}
         </div>
 
         {/* --- VIEWS ROUTING --- */}
-        <div style={{ flex: '1 0 auto', minWidth: 0 }}>
+        <main id="cockpit-hauptinhalt" tabIndex={-1} style={{ flex: '1 0 auto', minWidth: 0, outline: 'none' }}>
           {activeTab === 'akten' && (
             <AktenCockpit
               session={session}
@@ -1130,9 +1208,9 @@ export default function Dashboard({ session }) {
               />
             </div>
           )}
-        </div>
+        </main>
 
-        {/* --- DURCHGÄNGIGER RECHTS-, URHEBERRECHTS- & COMPLIANCE-FOOTER (STEUERBAR ÜBER SONARLEGALCONFIG.JS) --- */}
+        {/* --- DURCHGÄNGIGER RECHTS-, VERTRAUENS-, BARRIEREFREIHEITS- & COMPLIANCE-FOOTER --- */}
         <footer
           style={{
             marginTop: '48px',
@@ -1140,42 +1218,77 @@ export default function Dashboard({ session }) {
             paddingBottom: '14px',
             borderTop: `1px solid ${theme.border}`,
             display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: '12px',
+            flexDirection: 'column',
+            gap: '10px',
             fontSize: '12px',
             color: theme.textMuted
           }}
         >
-          <div style={{ fontWeight: 'bold', color: theme.textMain }}>
-            {legalOperator.footerCopyrightLine}
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: '12px',
+              alignItems: 'center',
+              fontSize: '11.5px',
+              color: theme.textMuted
+            }}
+          >
+            <span>✓ Lokaler Privacy-Shield (PII-Maskierung)</span>
+            <span aria-hidden="true">•</span>
+            <span>✓ Mandantenisolierte RLS-Datenbank &amp; TLS</span>
+            <span aria-hidden="true">•</span>
+            <span>✓ DSGVO &amp; Art. 50 EU-KI-VO konform</span>
+            <span aria-hidden="true">•</span>
+            <span>✓ Barrierearm orientiert an WCAG 2.1 AA</span>
           </div>
 
-          <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', alignItems: 'center' }}>
-            <button
-              type="button"
-              onClick={() => setLegalModalTab('impressum')}
-              style={footerLinkStyle}
-            >
-              Impressum (§ 5 DDG)
-            </button>
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '12px'
+            }}
+          >
+            <div style={{ fontWeight: 'bold', color: theme.textMain }}>
+              {legalOperator.footerCopyrightLine}
+            </div>
 
-            <button
-              type="button"
-              onClick={() => setLegalModalTab('datenschutz')}
-              style={footerLinkStyle}
-            >
-              Datenschutz &amp; Cloud-Architektur (DSGVO / KI-VO)
-            </button>
+            <nav aria-label="Rechtliche Informationen und Barrierefreiheit" style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', alignItems: 'center' }}>
+              <button
+                type="button"
+                onClick={() => setLegalModalTab('impressum')}
+                style={footerLinkStyle}
+              >
+                Impressum (§ 5 DDG)
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setLegalModalTab('haftung')}
-              style={footerLinkStyle}
-            >
-              Lizenz-, Haftungs- &amp; RDG/StBerG-Bedingungen
-            </button>
+              <button
+                type="button"
+                onClick={() => setLegalModalTab('datenschutz')}
+                style={footerLinkStyle}
+              >
+                Datenschutz &amp; Cloud-Architektur (DSGVO / KI-VO)
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setLegalModalTab('haftung')}
+                style={footerLinkStyle}
+              >
+                Lizenz-, Haftungs- &amp; RDG/StBerG-Bedingungen
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setLegalModalTab('barrierefreiheit')}
+                style={footerLinkStyle}
+              >
+                Barrierefreiheit (BFSG / WCAG 2.1 AA)
+              </button>
+            </nav>
           </div>
         </footer>
 
