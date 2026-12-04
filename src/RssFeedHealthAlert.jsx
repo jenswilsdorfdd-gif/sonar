@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { supabase } from './supabaseClient';
 import Icon from './Icon';
 
@@ -12,11 +12,27 @@ const KATEGORIEN = [
   'Europa_Ticker'
 ];
 
+// Cooldown- & Sperr-Konstanten für den vollautomatischen Hintergrund-Autopiloten
+const AUTO_HEAL_STORAGE_KEY = 'sonar_rss_auto_heal_last_ts';
+const AUTO_SYNC_STORAGE_KEY = 'sonar_rss_auto_sync_last_ts';
+const AUTO_HEAL_COOLDOWN_MS = 20 * 60 * 1000;        // 20 Min. Cooldown zwischen automatischen Reparatur-Läufen
+const AUTO_ROUTINE_SYNC_MS = 4 * 60 * 60 * 1000;     // 4 Std. Intervall für regulären Hintergrund-Abruf fälliger Feeds
+const PERSISTENT_ERROR_THRESHOLD = 6;                // Popup nur noch bei dauerhaft toten Quellen (>= 6 Fehlzyklen trotz Self-Healing)
+
+// Modulweite Laufzeit-Sperre verhindert doppelte Parallelläufe (da Popup + Monitor gleichzeitig gemountet sein können)
+let globalRssAutopilotRunning = false;
+
+function isVerifiedStorageMdLink(url) {
+  if (!url) return false;
+  const clean = String(url).split('?')[0].toLowerCase();
+  return clean.includes('/storage/v1/object/public/dokumente/') && clean.endsWith('.md');
+}
+
 export default function RssFeedHealthAlert({
   theme,
   showToast,
   ladeDaten,
-  mode = 'popup' // 'popup' = globales Fehler-Popup | 'monitor' = 25-Feeds-Übersichtskachel
+  mode = 'popup' // 'popup' = globales Fehler-Popup | 'monitor' = Übersichtskachel im Wissensspeicher
 }) {
   const [feeds, setFeeds] = useState([]);
   const [errorFeeds, setErrorFeeds] = useState([]);
@@ -26,6 +42,11 @@ export default function RssFeedHealthAlert({
   const [isMonitorExpanded, setIsMonitorExpanded] = useState(false);
   const [showAddForm, setShowAddForm] = useState(false);
   const [isOwnerUser, setIsOwnerUser] = useState(false);
+
+  // Autopilot-States (Hintergrund-Selbstheilung & .md-Zwillings-Prüfung)
+  const [isAutoHealing, setIsAutoHealing] = useState(false);
+  const [pendingMdCount, setPendingMdCount] = useState(0);
+  const [lastAutoRunSummary, setLastAutoRunSummary] = useState('');
 
   // States für "+ Neue RSS-Quelle hinzufügen"
   const [newName, setNewName] = useState('');
@@ -64,55 +85,228 @@ export default function RssFeedHealthAlert({
     whiteSpace: 'nowrap'
   };
 
-  const fetchFeedStatuses = async () => {
+  // Prüft im Hintergrund, ob RSS-Wissenseinträge noch keinen verifizierten .md-Zwilling im Storage besitzen
+  const checkPendingMdTwins = useCallback(async () => {
+    try {
+      const { data: recentRows, error } = await supabase
+        .from('wissensdatenbank')
+        .select('id, dokument_url, inhalt_text')
+        .or('datei_name.ilike.RSS_%,firma.eq."Allgemein (Gerichte/Behörden)"')
+        .order('created_at', { ascending: false })
+        .limit(120);
+
+      if (error || !Array.isArray(recentRows)) return 0;
+
+      const missing = recentRows.filter((row) => {
+        if (!isVerifiedStorageMdLink(row.dokument_url)) return true;
+        const txt = String(row.inhalt_text || '');
+        return !txt.includes('MD-Zwilling: Verifiziert') && !txt.includes('Volltext-Upgrade am:');
+      });
+
+      setPendingMdCount(missing.length);
+      return missing.length;
+    } catch (_e) {
+      return 0;
+    }
+  }, []);
+
+  const fetchFeedStatuses = useCallback(async () => {
     try {
       const { data: authData } = await supabase.auth.getUser();
       const uid = authData?.user?.id || '';
-      setIsOwnerUser(uid === OWNER_USER_ID);
+      const ownerFlag = uid === OWNER_USER_ID;
+      setIsOwnerUser(ownerFlag);
 
-      if (mode === 'popup') {
-        const { data, error } = await supabase
-          .from('rss_feed_status')
-          .select('*')
-          .eq('is_active', true)
-          .eq('status', 'error')
-          .order('consecutive_failures', { ascending: false });
+      const { data, error } = await supabase
+        .from('rss_feed_status')
+        .select('*')
+        .order('kategorie', { ascending: true })
+        .order('name', { ascending: true });
 
-        if (!error && Array.isArray(data)) {
-          setErrorFeeds(data);
-          const urlMap = {};
-          data.forEach((f) => {
-            urlMap[f.id] = f.url || '';
-          });
-          setEditedUrls((prev) => ({ ...urlMap, ...prev }));
-        }
-      } else {
-        const { data, error } = await supabase
-          .from('rss_feed_status')
-          .select('*')
-          .order('kategorie', { ascending: true })
-          .order('name', { ascending: true });
+      if (!error && Array.isArray(data)) {
+        setFeeds(data);
 
-        if (!error && Array.isArray(data)) {
-          setFeeds(data);
-          const errList = data.filter((f) => f.is_active && f.status === 'error');
-          setErrorFeeds(errList);
-          const urlMap = {};
-          data.forEach((f) => {
-            urlMap[f.id] = f.url || '';
-          });
-          setEditedUrls((prev) => ({ ...urlMap, ...prev }));
-        }
+        // Im Popup nur hartnäckige Dauerfehler anzeigen (>= PERSISTENT_ERROR_THRESHOLD),
+        // damit temporäre Ausfälle erst geräuschlos vom Autopiloten geheilt werden
+        const persistentErrors = data.filter(
+          (f) =>
+            f.is_active &&
+            f.status === 'error' &&
+            Number(f.consecutive_failures || 0) >= PERSISTENT_ERROR_THRESHOLD
+        );
+        setErrorFeeds(persistentErrors);
+
+        const urlMap = {};
+        data.forEach((f) => {
+          urlMap[f.id] = f.url || '';
+        });
+        setEditedUrls((prev) => ({ ...urlMap, ...prev }));
       }
+
+      const mdOpen = ownerFlag ? await checkPendingMdTwins() : 0;
+      return { ownerFlag, loadedFeeds: Array.isArray(data) ? data : [], mdOpen };
     } catch (e) {
       console.warn('RSS-Health-Status konnte nicht geladen werden:', e);
+      return { ownerFlag: false, loadedFeeds: [], mdOpen: 0 };
     }
-  };
+  }, [checkPendingMdTwins]);
 
+  // Startet den vollautomatischen Reparatur- & .md-Nachziehungs-Worker im Hintergrund
+  const triggerAutopilotRun = useCallback(
+    async ({ manual = false, reason = 'auto' } = {}) => {
+      if (globalRssAutopilotRunning) return;
+
+      const now = Date.now();
+      if (!manual) {
+        try {
+          const lastHealTs = Number(window.localStorage.getItem(AUTO_HEAL_STORAGE_KEY) || 0);
+          const lastSyncTs = Number(window.localStorage.getItem(AUTO_SYNC_STORAGE_KEY) || 0);
+
+          if (reason === 'heal' && now - lastHealTs < AUTO_HEAL_COOLDOWN_MS) {
+            return;
+          }
+          if (reason === 'routine' && now - lastSyncTs < AUTO_ROUTINE_SYNC_MS) {
+            return;
+          }
+        } catch (_storageErr) {
+          // Falls localStorage blockiert ist, schützt globalRssAutopilotRunning in-memory
+        }
+      }
+
+      globalRssAutopilotRunning = true;
+      setIsAutoHealing(true);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('sonar:rss-autopilot-state', { detail: { running: true } }));
+      }
+
+      try {
+        if (typeof window !== 'undefined') {
+          window.localStorage.setItem(AUTO_HEAL_STORAGE_KEY, String(now));
+          if (reason === 'routine' || manual) {
+            window.localStorage.setItem(AUTO_SYNC_STORAGE_KEY, String(now));
+          }
+        }
+      } catch (_e) {}
+
+      try {
+        const { data: resData, error: fnErr } = await supabase.functions.invoke('rss-knowledge-scraper', {
+          body: {
+            items: manual ? 3 : 2,
+            limit: 8
+          }
+        });
+
+        if (fnErr) throw new Error(fnErr.message);
+
+        let addedTotal = Number(resData?.added_count || 0);
+        let repairedMdTotal = Number(resData?.auto_repaired_md_count || 0);
+
+        // Falls noch ein größerer Rückstand an fehlenden .md-Zwillingen vorlag, einmal sanft nachfassen
+        if (repairedMdTotal >= 6) {
+          const { data: followRes } = await supabase.functions.invoke('rss-knowledge-scraper', {
+            body: {
+              items: 1,
+              limit: 8
+            }
+          });
+          if (followRes?.added_count) addedTotal += Number(followRes.added_count);
+          if (followRes?.auto_repaired_md_count) repairedMdTotal += Number(followRes.auto_repaired_md_count);
+        }
+
+        const stamp = new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+        setLastAutoRunSummary(
+          `Letzter Autopilot-Lauf ${stamp} Uhr (${addedTotal} neu • ${repairedMdTotal} .md verifiziert)`
+        );
+
+        await fetchFeedStatuses();
+        if ((addedTotal > 0 || repairedMdTotal > 0) && typeof ladeDaten === 'function') {
+          await ladeDaten();
+        }
+
+        if (manual && showToast) {
+          showToast(
+            `RSS-Selbstheilung abgeschlossen: ${addedTotal} neue Einträge, ${repairedMdTotal} .md-Zwillinge repariert.`,
+            'success'
+          );
+        } else if (!manual && (addedTotal > 0 || repairedMdTotal > 0) && showToast) {
+          showToast(
+            `RSS-Autopilot: ${addedTotal} neue Entscheidungen & ${repairedMdTotal} .md-Zwillinge automatisch synchronisiert.`,
+            'success'
+          );
+        }
+      } catch (err) {
+        console.warn('RSS-Autopilot Hintergrund-Hinweis:', err);
+        if (manual && showToast) {
+          showToast('RSS-Lauf Hinweis: ' + (err.message || err), 'error');
+        }
+      } finally {
+        globalRssAutopilotRunning = false;
+        setIsAutoHealing(false);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('sonar:rss-autopilot-state', { detail: { running: false } }));
+          window.dispatchEvent(new CustomEvent('sonar:rss-status-updated'));
+        }
+      }
+    },
+    [fetchFeedStatuses, ladeDaten, showToast]
+  );
+
+  // Initialer Check + automatische Hintergrund-Auslösung bei Reparaturbedarf oder fälligem Intervall
   useEffect(() => {
-    fetchFeedStatuses();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode]);
+    let isMounted = true;
+
+    const initAndAutoHeal = async () => {
+      const { ownerFlag, loadedFeeds, mdOpen } = await fetchFeedStatuses();
+      if (!isMounted || !ownerFlag) return;
+
+      const activeFeeds = loadedFeeds.filter((f) => f.is_active !== false);
+      const hasFeedIssues = activeFeeds.some(
+        (f) => f.status === 'error' || f.status === 'warning' || Number(f.consecutive_failures || 0) > 0
+      );
+
+      const now = Date.now();
+      const isSeedNeeded = loadedFeeds.length === 0;
+      const isRoutineDue =
+        activeFeeds.length > 0 &&
+        activeFeeds.some((f) => {
+          if (!f.last_checked_at) return true;
+          const checkedMs = Date.parse(f.last_checked_at);
+          return Number.isFinite(checkedMs) && now - checkedMs > AUTO_ROUTINE_SYNC_MS;
+        });
+
+      if (hasFeedIssues || mdOpen > 0 || isSeedNeeded) {
+        triggerAutopilotRun({ manual: false, reason: 'heal' });
+      } else if (isRoutineDue) {
+        triggerAutopilotRun({ manual: false, reason: 'routine' });
+      }
+    };
+
+    initAndAutoHeal();
+
+    // Regelmäßiger stiller Hintergrund-Wächter alle 25 Minuten bei geöffnetem Cockpit
+    const intervalId = window.setInterval(() => {
+      initAndAutoHeal();
+    }, 25 * 60 * 1000);
+
+    const onSyncEvent = () => {
+      fetchFeedStatuses();
+    };
+    const onStateEvent = (ev) => {
+      if (typeof ev?.detail?.running === 'boolean') {
+        setIsAutoHealing(ev.detail.running);
+      }
+    };
+
+    window.addEventListener('sonar:rss-status-updated', onSyncEvent);
+    window.addEventListener('sonar:rss-autopilot-state', onStateEvent);
+
+    return () => {
+      isMounted = false;
+      window.clearInterval(intervalId);
+      window.removeEventListener('sonar:rss-status-updated', onSyncEvent);
+      window.removeEventListener('sonar:rss-autopilot-state', onStateEvent);
+    };
+  }, [mode, fetchFeedStatuses, triggerAutopilotRun]);
 
   // Button 1: URL speichern & sofort über Edge Function rss-knowledge-scraper testen
   const handleSaveAndTestFeed = async (feed) => {
@@ -125,7 +319,6 @@ export default function RssFeedHealthAlert({
 
     setBusyFeedId(feed.id);
     try {
-      // 1. In rss_feed_status URL aktualisieren und Fehlerzähler zurücksetzen
       const { error: updateErr } = await supabase
         .from('rss_feed_status')
         .update({
@@ -140,7 +333,6 @@ export default function RssFeedHealthAlert({
 
       if (updateErr) throw new Error(updateErr.message);
 
-      // 2. Sofort-Test über die Edge Function rss-knowledge-scraper mit Body { gericht: feed.name, items: 1 }
       const { data: testData, error: testErr } = await supabase.functions.invoke('rss-knowledge-scraper', {
         body: {
           gericht: feed.name,
@@ -155,6 +347,9 @@ export default function RssFeedHealthAlert({
         showToast(`RSS-Quelle "${feed.name}" erfolgreich aktualisiert und live getestet.`, 'success');
       }
       await fetchFeedStatuses();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('sonar:rss-status-updated'));
+      }
       if (typeof ladeDaten === 'function') await ladeDaten();
     } catch (err) {
       console.error('Fehler beim Testen des RSS-Feeds:', err);
@@ -170,7 +365,7 @@ export default function RssFeedHealthAlert({
   // Button 2: Feed dauerhaft abschalten (is_active: false, status: 'disabled')
   const handleDisableFeed = async (feed) => {
     if (!feed || !feed.id) return;
-    if (!window.confirm(`RSS-Quelle "${feed.name}" dauerhaft abschalten, damit der Cron-Job sie künftig überspringt?`)) {
+    if (!window.confirm(`RSS-Quelle "${feed.name}" dauerhaft abschalten, damit der Autopilot sie künftig überspringt?`)) {
       return;
     }
 
@@ -190,6 +385,9 @@ export default function RssFeedHealthAlert({
         showToast(`RSS-Quelle "${feed.name}" wurde deaktiviert.`, 'success');
       }
       await fetchFeedStatuses();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('sonar:rss-status-updated'));
+      }
     } catch (err) {
       if (showToast) {
         showToast('Fehler beim Abschalten: ' + (err.message || err), 'error');
@@ -217,6 +415,9 @@ export default function RssFeedHealthAlert({
       if (error) throw new Error(error.message);
       if (showToast) showToast(`RSS-Quelle "${feed.name}" wieder aktiviert.`, 'success');
       await fetchFeedStatuses();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('sonar:rss-status-updated'));
+      }
     } catch (err) {
       if (showToast) showToast('Fehler beim Aktivieren: ' + (err.message || err), 'error');
     } finally {
@@ -255,12 +456,14 @@ export default function RssFeedHealthAlert({
 
       if (error) throw new Error(error.message);
 
+      const addedLabel = newName.trim();
       setNewName('');
       setNewUrl('');
       setNewFallbackDomain('');
       setShowAddForm(false);
-      if (showToast) showToast(`Neue RSS-Quelle "${newName.trim()}" hinzugefügt.`, 'success');
+      if (showToast) showToast(`Neue RSS-Quelle "${addedLabel}" hinzugefügt.`, 'success');
       await fetchFeedStatuses();
+      triggerAutopilotRun({ manual: true, reason: 'heal' });
     } catch (err) {
       if (showToast) showToast('Fehler beim Hinzufügen: ' + (err.message || err), 'error');
     } finally {
@@ -275,9 +478,9 @@ export default function RssFeedHealthAlert({
     }
     switch (status) {
       case 'error':
-        return { label: 'FEHLER (ERROR)', color: theme?.warningBorder || '#f43f5e' };
+        return { label: 'AUTO-RETRY AKTIV', color: theme?.warningBorder || '#f43f5e' };
       case 'warning':
-        return { label: 'WARNUNG', color: '#f59e0b' };
+        return { label: 'AUTO-HEILUNG', color: '#f59e0b' };
       case 'repaired':
         return { label: 'AUTO-REPARIERT', color: theme?.accent || '#00e5ff' };
       default:
@@ -286,10 +489,10 @@ export default function RssFeedHealthAlert({
   };
 
   // ============================================================================
-  // MODUS 1: GLOBALES ALARM-POPUP (RENDERT NULL, WENN KEINE FEHLER VORLIEGEN)
+  // MODUS 1: GLOBALES ALARM-POPUP (BLEIBT WÄHREND AUTOPILOT-HEILUNG UNSICHTBAR)
   // ============================================================================
   if (mode === 'popup') {
-    if (!isOwnerUser || popupDismissed || errorFeeds.length === 0) {
+    if (!isOwnerUser || popupDismissed || isAutoHealing || errorFeeds.length === 0) {
       return null;
     }
 
@@ -328,10 +531,10 @@ export default function RssFeedHealthAlert({
                 marginBottom: '6px'
               }}
             >
-              <Icon name="alert" size={13} /> RSS-Quellen-Alarm ({errorFeeds.length} gestört)
+              <Icon name="alert" size={13} /> RSS-Dauerstörung ({errorFeeds.length} nach {PERSISTENT_ERROR_THRESHOLD}+ Heilversuchen offen)
             </div>
             <h4 style={{ margin: 0, color: theme?.textMain || '#ffffff', fontSize: '15px' }}>
-              Automatische Selbstheilung bei {errorFeeds.length === 1 ? 'einer Rechtsquelle' : `${errorFeeds.length} Rechtsquellen`} fehlgeschlagen
+              Externe Quelle dauerhaft verlegt – bitte URL prüfen oder abschalten
             </h4>
           </div>
 
@@ -375,7 +578,7 @@ export default function RssFeedHealthAlert({
                     {feed.name} ({feed.kategorie})
                   </strong>
                   <span style={{ fontSize: '11px', color: theme?.warningBorder || '#f43f5e', fontWeight: 'bold' }}>
-                    {feed.consecutive_failures || 3} Fehlversuche | {feed.last_error || `HTTP ${feed.last_http_status || 'Fehler'}`}
+                    {feed.consecutive_failures || PERSISTENT_ERROR_THRESHOLD} Fehlversuche | {feed.last_error || `HTTP ${feed.last_http_status || 'Fehler'}`}
                   </span>
                 </div>
 
@@ -432,7 +635,7 @@ export default function RssFeedHealthAlert({
   }
 
   // ============================================================================
-  // MODUS 2: ÜBERSICHTS-KACHEL "RSS-QUELLEN-MONITOR (25 FEEDS)" IM WISSENSSPEICHER
+  // MODUS 2: ÜBERSICHTS-KACHEL "RSS-QUELLEN-MONITOR" IM WISSENSSPEICHER
   // ============================================================================
   const okCount = feeds.filter((f) => f.is_active && (f.status === 'ok' || f.status === 'repaired')).length;
   const warnCount = feeds.filter((f) => f.is_active && f.status === 'warning').length;
@@ -442,9 +645,9 @@ export default function RssFeedHealthAlert({
   return (
     <div
       style={{
-        background: theme.cardBg,
+        background: theme?.cardBg || '#0f172a',
         borderRadius: '12px',
-        border: `1px solid ${errCount > 0 ? theme.warningBorder : theme.border}`,
+        border: `1px solid ${errCount > 0 && !isAutoHealing ? (theme?.warningBorder || '#f43f5e') : (theme?.border || '#1e293b')}`,
         padding: '18px 20px',
         marginBottom: '20px',
         width: '100%',
@@ -466,7 +669,7 @@ export default function RssFeedHealthAlert({
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
             <Icon name="signal" size={18} style={{ color: pageAccent }} />
-            <strong style={{ fontSize: '15px', color: theme.textMain }}>
+            <strong style={{ fontSize: '15px', color: theme?.textMain || '#ffffff' }}>
               RSS-Quellen-Monitor ({feeds.length} Rechts-, Steuer- & Behörden-Feeds)
             </strong>
             <span
@@ -474,20 +677,54 @@ export default function RssFeedHealthAlert({
                 fontSize: '11px',
                 padding: '2px 8px',
                 borderRadius: '4px',
-                border: `1px solid ${errCount > 0 ? theme.warningBorder : pageAccent}`,
-                color: errCount > 0 ? theme.warningBorder : pageAccent,
+                border: `1px solid ${errCount > 0 ? (theme?.warningBorder || '#f43f5e') : pageAccent}`,
+                color: errCount > 0 ? (theme?.warningBorder || '#f43f5e') : pageAccent,
                 fontWeight: 'bold'
               }}
             >
-              {okCount} OK • {warnCount} Warnung • {errCount} Fehler • {disabledCount} Aus
+              {okCount} OK • {warnCount} Auto-Heilung • {errCount} Retry • {disabledCount} Aus
+            </span>
+            <span
+              style={{
+                fontSize: '11px',
+                padding: '2px 8px',
+                borderRadius: '4px',
+                border: `1px solid ${isAutoHealing ? '#f59e0b' : '#10b981'}`,
+                color: isAutoHealing ? '#fbbf24' : '#10b981',
+                fontWeight: 'bold'
+              }}
+            >
+              {isAutoHealing
+                ? '⏳ Autopilot repariert & verifiziert .md...'
+                : pendingMdCount > 0
+                  ? `Autopilot aktiv (${pendingMdCount} .md in Nachziehung)`
+                  : '✓ Autopilot & .md-Zwillinge synchron'}
             </span>
           </div>
-          <div style={{ fontSize: '12px', color: theme.textMuted, marginTop: '4px' }}>
-            Store-First-Volltext-Pipeline (bis 85.000 Zeichen pro Entscheidung inkl. automatischer §§-Indexierung im Storage-Bucket)
+          <div style={{ fontSize: '12px', color: theme?.textMuted || '#94a3b8', marginTop: '4px' }}>
+            Vollautomatische Self-Healing- & .md-Zwillings-Pipeline (bis 85.000 Zeichen inkl. §§-Indexierung im Storage-Bucket)
+            {lastAutoRunSummary ? ` • ${lastAutoRunSummary}` : ''}
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }} onClick={(e) => e.stopPropagation()}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }} onClick={(e) => e.stopPropagation()}>
+          {isOwnerUser && (
+            <button
+              type="button"
+              disabled={isAutoHealing}
+              onClick={() => triggerAutopilotRun({ manual: true, reason: 'heal' })}
+              style={{
+                ...outlineBtnBase,
+                border: `1px solid ${isAutoHealing ? '#f59e0b' : '#10b981'}`,
+                color: isAutoHealing ? '#fbbf24' : '#10b981',
+                cursor: isAutoHealing ? 'wait' : 'pointer'
+              }}
+              title="Sofortigen Selbstheilungs- und .md-Verifikationslauf anstoßen"
+            >
+              <span>{isAutoHealing ? 'Autopilot läuft...' : '↻ Autopilot jetzt prüfen'}</span>
+            </button>
+          )}
+
           {isOwnerUser && (
             <button
               type="button"
@@ -509,8 +746,8 @@ export default function RssFeedHealthAlert({
             onClick={() => setIsMonitorExpanded(!isMonitorExpanded)}
             style={{
               ...outlineBtnBase,
-              border: `1px solid ${theme.border}`,
-              color: theme.textMain
+              border: `1px solid ${theme?.border || '#1e293b'}`,
+              color: theme?.textMain || '#ffffff'
             }}
           >
             <span>{isMonitorExpanded ? 'Monitor zuklappen' : 'Alle Feeds anzeigen'}</span>
@@ -527,7 +764,7 @@ export default function RssFeedHealthAlert({
             marginTop: '16px',
             padding: '14px',
             borderRadius: '8px',
-            background: theme.inputBg,
+            background: theme?.inputBg || '#020617',
             border: `1px solid ${pageAccent}`,
             display: 'grid',
             gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))',
@@ -536,7 +773,7 @@ export default function RssFeedHealthAlert({
           }}
         >
           <div>
-            <label style={{ display: 'block', fontSize: '11px', fontWeight: 'bold', color: theme.textMuted, marginBottom: '4px', textTransform: 'uppercase' }}>
+            <label style={{ display: 'block', fontSize: '11px', fontWeight: 'bold', color: theme?.textMuted || '#94a3b8', marginBottom: '4px', textTransform: 'uppercase' }}>
               Name (Gericht / Behörde)*
             </label>
             <input
@@ -549,7 +786,7 @@ export default function RssFeedHealthAlert({
           </div>
 
           <div>
-            <label style={{ display: 'block', fontSize: '11px', fontWeight: 'bold', color: theme.textMuted, marginBottom: '4px', textTransform: 'uppercase' }}>
+            <label style={{ display: 'block', fontSize: '11px', fontWeight: 'bold', color: theme?.textMuted || '#94a3b8', marginBottom: '4px', textTransform: 'uppercase' }}>
               Kategorie*
             </label>
             <select value={newKategorie} onChange={(e) => setNewKategorie(e.target.value)} style={inputStyle}>
@@ -562,7 +799,7 @@ export default function RssFeedHealthAlert({
           </div>
 
           <div>
-            <label style={{ display: 'block', fontSize: '11px', fontWeight: 'bold', color: theme.textMuted, marginBottom: '4px', textTransform: 'uppercase' }}>
+            <label style={{ display: 'block', fontSize: '11px', fontWeight: 'bold', color: theme?.textMuted || '#94a3b8', marginBottom: '4px', textTransform: 'uppercase' }}>
               RSS-XML-URL*
             </label>
             <input
@@ -576,7 +813,7 @@ export default function RssFeedHealthAlert({
           </div>
 
           <div>
-            <label style={{ display: 'block', fontSize: '11px', fontWeight: 'bold', color: theme.textMuted, marginBottom: '4px', textTransform: 'uppercase' }}>
+            <label style={{ display: 'block', fontSize: '11px', fontWeight: 'bold', color: theme?.textMuted || '#94a3b8', marginBottom: '4px', textTransform: 'uppercase' }}>
               Fallback-Domain (Optional)
             </label>
             <input
@@ -605,7 +842,7 @@ export default function RssFeedHealthAlert({
         </form>
       )}
 
-      {/* LISTE ALLER 25 FEEDS */}
+      {/* LISTE ALLER FEEDS */}
       {isMonitorExpanded && (
         <div style={{ marginTop: '16px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
           {feeds.map((feed) => {
@@ -617,8 +854,8 @@ export default function RssFeedHealthAlert({
                 style={{
                   padding: '10px 14px',
                   borderRadius: '8px',
-                  background: theme.inputBg,
-                  border: `1px solid ${feed.status === 'error' && feed.is_active ? theme.warningBorder : theme.border}`,
+                  background: theme?.inputBg || '#020617',
+                  border: `1px solid ${feed.status === 'error' && feed.is_active ? (theme?.warningBorder || '#f43f5e') : (theme?.border || '#1e293b')}`,
                   borderLeft: `4px solid ${st.color}`,
                   display: 'grid',
                   gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))',
@@ -628,7 +865,7 @@ export default function RssFeedHealthAlert({
               >
                 <div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                    <strong style={{ fontSize: '13px', color: theme.textMain }}>{feed.name}</strong>
+                    <strong style={{ fontSize: '13px', color: theme?.textMain || '#ffffff' }}>{feed.name}</strong>
                     <span
                       style={{
                         fontSize: '10px',
@@ -641,11 +878,11 @@ export default function RssFeedHealthAlert({
                     >
                       {st.label}
                     </span>
-                    <span style={{ fontSize: '11px', color: theme.textMuted }}>({feed.kategorie})</span>
+                    <span style={{ fontSize: '11px', color: theme?.textMuted || '#94a3b8' }}>({feed.kategorie})</span>
                   </div>
                   {feed.last_error && (
-                    <div style={{ fontSize: '11px', color: theme.warningBorder, marginTop: '3px' }}>
-                      Fehler ({feed.consecutive_failures || 0}x): {feed.last_error}
+                    <div style={{ fontSize: '11px', color: theme?.warningBorder || '#f43f5e', marginTop: '3px' }}>
+                      Status ({feed.consecutive_failures || 0}x): {feed.last_error}
                     </div>
                   )}
                 </div>
@@ -692,8 +929,8 @@ export default function RssFeedHealthAlert({
                           ...outlineBtnBase,
                           padding: '6px 10px',
                           fontSize: '11px',
-                          border: `1px solid ${theme.warningBorder}`,
-                          color: theme.warningBorder
+                          border: `1px solid ${theme?.warningBorder || '#f43f5e'}`,
+                          color: theme?.warningBorder || '#f43f5e'
                         }}
                       >
                         <span>Abschalten</span>
@@ -707,8 +944,8 @@ export default function RssFeedHealthAlert({
                           ...outlineBtnBase,
                           padding: '6px 10px',
                           fontSize: '11px',
-                          border: `1px solid ${theme.border}`,
-                          color: theme.textMain
+                          border: `1px solid ${theme?.border || '#1e293b'}`,
+                          color: theme?.textMain || '#ffffff'
                         }}
                       >
                         <span>Aktivieren</span>
