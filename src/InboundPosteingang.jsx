@@ -4,6 +4,7 @@ import { supabase } from './supabaseClient';
 import { syncToGithub } from './utils';
 import {
   cleanSlugForFilename,
+  cleanZeichenString,
   extractTextFromPDF,
   fileToBase64
 } from './utils/aktenHelpers';
@@ -171,55 +172,581 @@ export default function InboundPosteingang({
     }
   };
 
-  // Option B: Schnelle Direkt-Übernahme in die Akten-Maske OHNE KI-Aufruf (0 Tokens)
-  const handleDirectTransferWithoutAi = async (emailRow) => {
-    const attachments = Array.isArray(emailRow.attachments) ? emailRow.attachments : [];
-    const primaryPdf = attachments.find((a) => String(a.filename || '').toLowerCase().endsWith('.pdf'));
+  // Normalisiert Telefon-/Faxnummern für den exakten Vergleich (0049 / +49 / 0 -> 49...)
+  const normalizeFaxDigitsLocal = (raw) => {
+    let digits = String(raw || '').replace(/[^0-9]/g, '');
+    if (digits.startsWith('0049')) {
+      digits = '49' + digits.slice(4);
+    } else if (digits.startsWith('0') && digits.length > 4) {
+      digits = '49' + digits.slice(1);
+    }
+    return digits;
+  };
 
-    const extraFiles = [];
-    for (const att of attachments) {
-      if (primaryPdf && att === primaryPdf) continue;
-      try {
-        const f = await downloadAttachmentAsFile(att);
-        if (f) extraFiles.push(f);
-      } catch (_e) {}
+  // Analysiert Simple-Fax-Mails & Sendeberichte (inkl. Schutz vor dem "keine Antwort erhalten"-Footer)
+  const analyzeFaxGatewayMail = (emailRow, pdfText = '') => {
+    const fromLow = String(emailRow?.from_email || '').trim().toLowerCase();
+    const fromNameLow = String(emailRow?.from_name || '').trim().toLowerCase();
+    const subjectRaw = String(emailRow?.subject || '').trim();
+    const subjectLow = subjectRaw.toLowerCase();
+    const bodyRaw = String(emailRow?.body_text || '').trim();
+    const bodyLow = bodyRaw.toLowerCase();
+    const attNames = (Array.isArray(emailRow?.attachments) ? emailRow.attachments : [])
+      .map((a) => String(a?.filename || ''))
+      .join(' ');
+
+    const fullText = [subjectRaw, bodyRaw, attNames, pdfText || ''].join('\n');
+    const tagMatch = fullText.match(/\bFX-([A-F0-9]{8})\b/i);
+    const fxHexPrefix = tagMatch ? tagMatch[1].toLowerCase() : null;
+    const fxTag = tagMatch ? `FX-${tagMatch[1].toUpperCase()}` : null;
+
+    const isFromSimpleFax =
+      fromLow.endsWith('simple-fax.de') ||
+      fromNameLow.includes('simple-fax') ||
+      subjectLow.includes('simple-fax') ||
+      bodyLow.includes('simple-fax.de');
+
+    // Fall 1: Eingehendes Fremd-Fax über Simple-Fax ("Fax von +49... fuer +49...")
+    const incomingFaxMatch =
+      subjectRaw.match(/\bfax\s+von\s+([+0-9][0-9\s\-()/]{4,22}[0-9])/i) ||
+      bodyRaw.match(/teilnehmer mit der nummer\s*['"]?([+0-9][0-9\s\-()/]{4,22}[0-9])['"]?\s*hat ihnen ein fax/i);
+
+    if (incomingFaxMatch) {
+      const senderFaxRaw = String(incomingFaxMatch[1] || '').trim();
+      return {
+        kind: 'incoming_fax',
+        fxTag,
+        fxHexPrefix,
+        senderFaxRaw,
+        senderFaxDigits: normalizeFaxDigitsLocal(senderFaxRaw),
+        targetFaxRaw: '',
+        targetFaxDigits: '',
+        simpleFaxId: null,
+        sentPages: null,
+        isFailed: false
+      };
     }
 
-    const receivedDate = emailRow.received_at
-      ? new Date(emailRow.received_at).toISOString().split('T')[0]
-      : new Date().toISOString().split('T')[0];
+    // Fall 2: Ausgehender Fax-Sendebericht / Übertragungsbericht
+    const isFaxReport =
+      Boolean(fxTag) ||
+      /\bihr fax an\b/i.test(subjectRaw) ||
+      subjectLow.includes('fax nicht zugestellt') ||
+      subjectLow.includes('sendebericht') ||
+      subjectLow.includes('übertragungsbericht') ||
+      subjectLow.includes('uebertragungsbericht') ||
+      (isFromSimpleFax &&
+        (bodyLow.includes('übertragungsbericht') ||
+          bodyLow.includes('uebertragungsbericht') ||
+          bodyLow.includes('sendebericht') ||
+          /\bfax-?id\s*:/i.test(fullText)));
 
-    const senderEmail = emailRow.reply_to_email || emailRow.from_email || '';
-    const senderName = emailRow.from_name || senderEmail || 'E-Mail-Absender';
+    if (!isFaxReport) {
+      return { kind: 'regular_email', fxTag: null, fxHexPrefix: null };
+    }
 
-    const directPayload = {
-      typ: 'Eingang',
-      kanal: 'E-Mail',
-      datum: receivedDate,
-      thema: emailRow.subject || 'E-Mail-Eingang',
-      aktion: `E-Mail-Eingang prüfen: ${emailRow.subject || ''}`.trim(),
-      kontakt: senderName,
-      gegner_email: senderEmail,
-      unsere_firma: emailRow.unsere_firma || '',
-      brief_entwurf: emailRow.body_text || '',
-      raw_text: emailRow.body_text || '',
-      pdf_url: primaryPdf?.url || undefined
+    const targetMatch =
+      subjectRaw.match(/\bihr fax an\s+([+0-9][0-9\s\-()/]{4,22}[0-9])/i) ||
+      fullText.match(/(?:empf[aä]nger|ziel-telefax|ziel)\s*:\s*([+0-9][0-9\s\-()/]{4,22}[0-9])/i);
+    const targetFaxRaw = targetMatch ? String(targetMatch[1] || '').trim() : '';
+    const targetFaxDigits = normalizeFaxDigitsLocal(targetFaxRaw);
+
+    const faxIdMatch = fullText.match(/\bfax-?id\s*:\s*([0-9]{4,})/i);
+    const simpleFaxId = faxIdMatch ? faxIdMatch[1] : null;
+
+    const pagesMatch = fullText.match(/gesendete seiten\s*:\s*([0-9]+)/i);
+    const sentPages = pagesMatch ? Number(pagesMatch[1]) : null;
+
+    let isFailed = false;
+    if (
+      subjectLow.includes('nicht erfolgreich') ||
+      subjectLow.includes('fehlgeschlagen') ||
+      subjectLow.includes('nicht zugestellt') ||
+      subjectLow.includes('abgebrochen') ||
+      subjectLow.includes('(fehler)')
+    ) {
+      isFailed = true;
+    } else if (
+      !subjectLow.includes('(erfolgreich)') &&
+      !(/\berfolgreich\b/.test(subjectLow) && !subjectLow.includes('nicht'))
+    ) {
+      const coreBodyLow = bodyLow
+        .split(/bitte antworten sie nicht auf diese e-mail/i)[0]
+        .split(/sie erhalten diese mail,\s*weil/i)[0]
+        .replace(/deshalb werden sie keine antwort erhalten/g, ' ');
+      const failWords = [
+        'nicht erfolgreich',
+        'nicht zugestellt',
+        'nicht übermittelt',
+        'nicht uebermittelt',
+        'nicht übertragen',
+        'nicht uebertragen',
+        'fehlgeschlagen',
+        'abgebrochen',
+        'gegenstelle besetzt',
+        'übertragung: fehler',
+        'uebertragung: fehler',
+        'status: fehler'
+      ];
+      if (failWords.some((w) => coreBodyLow.includes(w))) {
+        isFailed = true;
+      }
+    }
+
+    return {
+      kind: 'fax_report',
+      fxTag,
+      fxHexPrefix,
+      senderFaxRaw: '',
+      senderFaxDigits: '',
+      targetFaxRaw,
+      targetFaxDigits,
+      simpleFaxId,
+      sentPages,
+      isFailed
     };
+  };
 
-    await supabase
-      .from('inbound_emails')
-      .update({ status: 'in_pruefung' })
-      .eq('id', emailRow.id)
-      .eq('user_id', userId);
-
-    setEmails((prev) =>
-      prev.map((item) => (item.id === emailRow.id ? { ...item, status: 'in_pruefung' } : item))
-    );
-
-    if (typeof onImportInboundPayload === 'function') {
-      onImportInboundPayload(directPayload, emailRow, extraFiles);
+  // Ermittelt OHNE KI (0 Tokens) die zugehörige Akte sowie den vorherigen Versand (bezug_id)
+  const resolveAkteAndBezugWithoutAi = async (emailRow, pdfText = '') => {
+    if (!userId) {
+      return {
+        faxMeta: { kind: 'regular_email' },
+        matchedFaxJob: null,
+        matchedAkte: null,
+        matchedBezugHist: null
+      };
     }
-    showToast('E-Mail ohne KI direkt in die Akten-Maske geladen.', 'success');
+
+    const faxMeta = analyzeFaxGatewayMail(emailRow, pdfText);
+    const receivedMs = emailRow?.received_at ? Date.parse(emailRow.received_at) : Date.now();
+
+    const [faxJobsRes, aktenRes] = await Promise.all([
+      faxMeta.kind === 'fax_report'
+        ? supabase
+            .from('fax_jobs')
+            .select('*')
+            .eq('user_id', userId)
+            .order('created_at', { ascending: false })
+            .limit(120)
+        : Promise.resolve({ data: [] }),
+      supabase
+        .from('akten')
+        .select('*, akten_historie(id, typ, kanal, datum, aktion, created_at)')
+        .eq('user_id', userId)
+    ]);
+
+    const faxJobs = Array.isArray(faxJobsRes?.data) ? faxJobsRes.data : [];
+    const allAkten = (Array.isArray(aktenRes?.data) ? aktenRes.data : []).filter((a) => !a.is_demo_showcase);
+
+    // 1. Passenden Fax-Job ermitteln (falls Sendebericht)
+    let matchedFaxJob = null;
+    if (faxMeta.kind === 'fax_report' && faxJobs.length > 0) {
+      // Stufe 1: Direkte Verknüpfung über inbound_email_id
+      matchedFaxJob = faxJobs.find((j) => j.inbound_email_id && j.inbound_email_id === emailRow.id) || null;
+
+      // Stufe 2: Exakter Treffer über [FX-XXXXXXXX]
+      if (!matchedFaxJob && faxMeta.fxHexPrefix && faxMeta.fxTag) {
+        matchedFaxJob =
+          faxJobs.find(
+            (j) =>
+              String(j.id || '').toLowerCase().startsWith(faxMeta.fxHexPrefix) ||
+              String(j.subject || '').toUpperCase().includes(faxMeta.fxTag)
+          ) || null;
+      }
+
+      // Stufe 3: Normalisierte Ziel-Faxnummer + Zeitfenster + optionale Seitenzahl
+      if (!matchedFaxJob && faxMeta.targetFaxDigits && faxMeta.targetFaxDigits.length >= 6) {
+        const tail8 =
+          faxMeta.targetFaxDigits.length >= 8
+            ? faxMeta.targetFaxDigits.slice(-8)
+            : faxMeta.targetFaxDigits;
+
+        const realCandidates = faxJobs.filter((j) => {
+          if (j.provider === 'demo_simulation') return false;
+          const jDigits = String(j.recipient_fax_digits || normalizeFaxDigitsLocal(j.recipient_fax || ''));
+          if (!jDigits) return false;
+          const numberMatches = jDigits === faxMeta.targetFaxDigits || (tail8.length >= 7 && jDigits.endsWith(tail8));
+          if (!numberMatches) return false;
+          const jobCreatedMs = j.created_at ? Date.parse(j.created_at) : 0;
+          if (jobCreatedMs && receivedMs && jobCreatedMs > receivedMs + 10 * 60 * 1000) return false;
+          return true;
+        });
+
+        if (realCandidates.length > 0) {
+          const pageFiltered =
+            Number.isFinite(faxMeta.sentPages) && faxMeta.sentPages > 0
+              ? realCandidates.filter((j) => Number(j.page_count) === faxMeta.sentPages)
+              : [];
+          const pool = pageFiltered.length > 0 ? pageFiltered : realCandidates;
+
+          pool.sort((a, b) => {
+            const dA = Math.abs(receivedMs - (a.created_at ? Date.parse(a.created_at) : 0));
+            const dB = Math.abs(receivedMs - (b.created_at ? Date.parse(b.created_at) : 0));
+            return dA - dB;
+          });
+          matchedFaxJob = pool[0];
+        }
+      }
+    }
+
+    // 2. Zugehörige Akte ermitteln
+    let matchedAkte = null;
+    const combinedSearchText = [emailRow?.subject || '', emailRow?.body_text || '', pdfText || ''].join('\n');
+    const combinedLower = combinedSearchText.toLowerCase();
+    const combinedCleaned = cleanZeichenString(combinedSearchText);
+
+    // Stufe 1: Über matchedFaxJob.akte_id
+    if (matchedFaxJob?.akte_id) {
+      matchedAkte = allAkten.find((a) => a.id === matchedFaxJob.akte_id) || null;
+    }
+
+    // Stufe 2: Über matchedFaxJob.unser_zeichen oder "Unser Zeichen: ..." im Job-Betreff
+    if (!matchedAkte && matchedFaxJob) {
+      let jobZeichen = String(matchedFaxJob.unser_zeichen || '').trim();
+      if (!jobZeichen && matchedFaxJob.subject) {
+        const uzMatch = String(matchedFaxJob.subject).match(/Unser Zeichen:\s*([^\s/|—[\]]+)/i);
+        if (uzMatch && uzMatch[1].toLowerCase() !== 'neu') {
+          jobZeichen = uzMatch[1].trim();
+        }
+      }
+      if (jobZeichen) {
+        const cleanJobUz = cleanZeichenString(jobZeichen);
+        if (cleanJobUz.length >= 3) {
+          matchedAkte = allAkten.find((a) => cleanZeichenString(a.unser_zeichen) === cleanJobUz) || null;
+        }
+      }
+    }
+
+    // Stufe 3: Direktes Vorkommen von unser_zeichen im Betreff, Mailtext oder PDF-Text (für Fax & normale E-Mails!)
+    if (!matchedAkte) {
+      const uzHits = allAkten.filter((a) => {
+        const rawUz = String(a.unser_zeichen || '').trim();
+        if (rawUz.length < 4) return false;
+        if (combinedLower.includes(rawUz.toLowerCase())) return true;
+        const cl = cleanZeichenString(rawUz);
+        return cl.length >= 6 && combinedCleaned.includes(cl);
+      });
+      if (uzHits.length === 1) {
+        matchedAkte = uzHits[0];
+      } else if (uzHits.length > 1) {
+        matchedAkte = uzHits.find((a) => a.status !== 'Erledigt') || uzHits[0];
+      }
+    }
+
+    // Stufe 4: Direktes Vorkommen des gegnerischen Aktenzeichens (ab 6 Zeichen Länge)
+    if (!matchedAkte) {
+      const azHits = allAkten.filter((a) => {
+        const rawAz = String(a.aktenzeichen || '').trim();
+        if (rawAz.length < 6) return false;
+        return combinedLower.includes(rawAz.toLowerCase());
+      });
+      if (azHits.length === 1) {
+        matchedAkte = azHits[0];
+      } else if (azHits.length > 1) {
+        matchedAkte = azHits.find((a) => a.status !== 'Erledigt') || azHits[0];
+      }
+    }
+
+    // Stufe 5: Fallback für Fax-Berichte / eingehende Faxe über die Faxnummer in akten_historie oder Gegner-CRM
+    const lookupFaxDigits = faxMeta.targetFaxDigits || faxMeta.senderFaxDigits || '';
+    if (!matchedAkte && lookupFaxDigits.length >= 7) {
+      const tail7 = lookupFaxDigits.slice(-7);
+      let bestHistTs = -1;
+      for (const akte of allAkten) {
+        const hList = Array.isArray(akte.akten_historie) ? akte.akten_historie : [];
+        for (const h of hList) {
+          if (h.typ !== 'Ausgang') continue;
+          const hDigits = normalizeFaxDigitsLocal(h.aktion || '');
+          if (hDigits && hDigits.includes(tail7)) {
+            const ts = h.created_at ? Date.parse(h.created_at) : h.datum ? Date.parse(h.datum) : 0;
+            if (ts > bestHistTs) {
+              bestHistTs = ts;
+              matchedAkte = akte;
+            }
+          }
+        }
+      }
+
+      if (!matchedAkte && Array.isArray(gegnerListe) && gegnerListe.length > 0) {
+        const matchingCrmOpponents = gegnerListe.filter((g) => {
+          const gFax = normalizeFaxDigitsLocal(g.fax || '');
+          return gFax && gFax.endsWith(tail7);
+        });
+        if (matchingCrmOpponents.length === 1) {
+          const oppNameLow = String(matchingCrmOpponents[0].name || '').trim().toLowerCase();
+          const openMatches = allAkten.filter(
+            (a) => a.status !== 'Erledigt' && String(a.gegner_name || '').trim().toLowerCase() === oppNameLow
+          );
+          if (openMatches.length === 1) {
+            matchedAkte = openMatches[0];
+          }
+        }
+      }
+    }
+
+    // 3. Vorherigen Versand (bezug_id) innerhalb der erkannten Akte ermitteln
+    let matchedBezugHist = null;
+    if (matchedAkte) {
+      const sortedHist = [...(Array.isArray(matchedAkte.akten_historie) ? matchedAkte.akten_historie : [])].sort(
+        (a, b) => {
+          const tA = a.created_at ? Date.parse(a.created_at) : a.datum ? Date.parse(a.datum) : 0;
+          const tB = b.created_at ? Date.parse(b.created_at) : b.datum ? Date.parse(b.datum) : 0;
+          return tB - tA;
+        }
+      );
+
+      const effectiveTag =
+        faxMeta.fxTag ||
+        (matchedFaxJob?.id ? `FX-${String(matchedFaxJob.id).slice(0, 8).toUpperCase()}` : null);
+
+      // Stufe 1: Exakte historie_id aus fax_jobs
+      if (matchedFaxJob?.historie_id) {
+        matchedBezugHist =
+          sortedHist.find((h) => h.id === matchedFaxJob.historie_id) || {
+            id: matchedFaxJob.historie_id,
+            aktion: matchedFaxJob.subject || 'Vorheriger Cloud-Fax-Versand'
+          };
+      }
+
+      // Stufe 2: [FX-XXXXXXXX]-Tag im Aktionstext der Akten-Historie
+      if (!matchedBezugHist && effectiveTag) {
+        matchedBezugHist =
+          sortedHist.find(
+            (h) => h.typ === 'Ausgang' && String(h.aktion || '').toUpperCase().includes(effectiveTag)
+          ) || null;
+      }
+
+      // Stufe 3: Letzter passender Fax-Ausgang in dieser Akte
+      if (!matchedBezugHist && faxMeta.kind === 'fax_report') {
+        const faxAusgaenge = sortedHist.filter(
+          (h) =>
+            h.typ === 'Ausgang' &&
+            (/fax/i.test(String(h.kanal || '')) || /fax/i.test(String(h.aktion || '')))
+        );
+        if (lookupFaxDigits.length >= 7) {
+          const tail7 = lookupFaxDigits.slice(-7);
+          matchedBezugHist =
+            faxAusgaenge.find((h) => normalizeFaxDigitsLocal(h.aktion || '').includes(tail7)) ||
+            faxAusgaenge[0] ||
+            null;
+        } else {
+          matchedBezugHist = faxAusgaenge[0] || null;
+        }
+      }
+
+      // Stufe 4: Bei E-Mail-Antworten / eingehenden Faxen auf bestehende Akte -> letzter Ausgang als Bezug
+      if (!matchedBezugHist && (faxMeta.kind === 'incoming_fax' || /^(re|aw|antwort)\s*:/i.test(emailRow?.subject || ''))) {
+        matchedBezugHist = sortedHist.find((h) => h.typ === 'Ausgang') || null;
+      }
+    }
+
+    return {
+      faxMeta,
+      matchedFaxJob,
+      matchedAkte,
+      matchedBezugHist
+    };
+  };
+
+  // Option B: Schnelle Direkt-Übernahme in die Akten-Maske OHNE KI-Aufruf (0 Tokens, inkl. Akten- & Vorversand-Erkennung)
+  const handleDirectTransferWithoutAi = async (emailRow) => {
+    setProcessingId(emailRow.id);
+    setProcessingStatus('Ordne Akte & vorherigen Versand zu...');
+
+    try {
+      const attachments = Array.isArray(emailRow.attachments) ? emailRow.attachments : [];
+      const primaryPdf = attachments.find(
+        (a) =>
+          String(a.filename || '').toLowerCase().endsWith('.pdf') ||
+          String(a.content_type || '').toLowerCase().includes('pdf')
+      );
+
+      let localPdfText = '';
+      if (primaryPdf) {
+        try {
+          const primaryFileObj = await downloadAttachmentAsFile(primaryPdf);
+          if (primaryFileObj) {
+            localPdfText = (await extractTextFromPDF(primaryFileObj)) || '';
+          }
+        } catch (_pdfErr) {}
+      }
+
+      const extraFiles = [];
+      for (const att of attachments) {
+        if (primaryPdf && att === primaryPdf) continue;
+        try {
+          const f = await downloadAttachmentAsFile(att);
+          if (f) extraFiles.push(f);
+        } catch (_e) {}
+      }
+
+      const { faxMeta, matchedFaxJob, matchedAkte, matchedBezugHist } = await resolveAkteAndBezugWithoutAi(
+        emailRow,
+        localPdfText
+      );
+
+      const receivedDate = emailRow.received_at
+        ? new Date(emailRow.received_at).toISOString().split('T')[0]
+        : new Date().toISOString().split('T')[0];
+
+      const senderEmail = emailRow.reply_to_email || emailRow.from_email || '';
+      const senderName = emailRow.from_name || senderEmail || 'E-Mail-Absender';
+
+      const effectiveTag =
+        faxMeta.fxTag ||
+        (matchedFaxJob?.id ? `FX-${String(matchedFaxJob.id).slice(0, 8).toUpperCase()}` : null);
+
+      const cleanPdfBody = localPdfText
+        ? localPdfText.replace(/--- Seite \d+ ---/g, '').trim()
+        : '';
+      const combinedRawText = [
+        emailRow.body_text || '',
+        cleanPdfBody ? `\n=== PDF-TEXT ===\n${cleanPdfBody}` : ''
+      ]
+        .filter(Boolean)
+        .join('\n')
+        .trim();
+
+      let directPayload;
+
+      if (faxMeta.kind === 'fax_report') {
+        const displayTargetFax = matchedFaxJob?.recipient_fax || faxMeta.targetFaxRaw || '';
+        const statusPrefix = faxMeta.isFailed
+          ? '⚠️ Fax-Sendebericht (FEHLER / Nicht zugestellt)'
+          : '✓ Fax-Sendebericht (Übertragung OK)';
+        const tagPart = effectiveTag ? ` [${effectiveTag}]` : '';
+        const faxIdPart = faxMeta.simpleFaxId ? ` (Fax-ID: ${faxMeta.simpleFaxId})` : '';
+        const targetPart = displayTargetFax ? ` an ${displayTargetFax}` : '';
+
+        const autoRefLines = [
+          '=== AUTOMATISCHE FAX-SENDEBERICHT-ZUORDNUNG ===',
+          effectiveTag ? `Tracking-Kennung: [${effectiveTag}]` : null,
+          faxMeta.simpleFaxId ? `Simple-Fax-ID: ${faxMeta.simpleFaxId}` : null,
+          matchedAkte?.unser_zeichen || matchedFaxJob?.unser_zeichen
+            ? `Zugeordnete Akte: ${matchedAkte?.unser_zeichen || matchedFaxJob?.unser_zeichen}`
+            : null,
+          matchedBezugHist?.aktion ? `Bezug auf Vorversand: ${matchedBezugHist.aktion}` : null,
+          '==============================================',
+          ''
+        ]
+          .filter((l) => l !== null)
+          .join('\n');
+
+        const resolvedBezId = matchedBezugHist?.id || matchedFaxJob?.historie_id || undefined;
+        const resolvedGegnerName =
+          matchedAkte?.gegner_name || matchedFaxJob?.gegner_name || 'Simple-Fax Sendebericht';
+
+        directPayload = {
+          akte_id: matchedAkte?.id || matchedFaxJob?.akte_id || undefined,
+          bezug_id: resolvedBezId,
+          bezugId: resolvedBezId,
+          clear_old_fristen: false,
+          unser_zeichen: matchedAkte?.unser_zeichen || matchedFaxJob?.unser_zeichen || '',
+          aktenzeichen: matchedAkte?.aktenzeichen || '',
+          typ: 'Intern',
+          kanal: 'Cloud-Fax (Sendebericht)',
+          datum: receivedDate,
+          thema: matchedAkte?.thema || emailRow.subject || 'Fax-Sendebericht',
+          aktion: `${statusPrefix}${tagPart}${targetPart}${faxIdPart}`.trim(),
+          kontakt: resolvedGegnerName,
+          gegner_name: resolvedGegnerName,
+          ansprechpartner: matchedAkte?.gegner_ansprechpartner || '',
+          gegner_ansprechpartner: matchedAkte?.gegner_ansprechpartner || '',
+          gegner_telefon: matchedAkte?.gegner_telefon || '',
+          gegner_email: matchedAkte?.gegner_email || '',
+          gegner_fax: displayTargetFax,
+          unsere_firma:
+            matchedAkte?.unsere_firma || matchedFaxJob?.unsere_firma || emailRow.unsere_firma || '',
+          brief_entwurf: `${autoRefLines}${emailRow.body_text || ''}`.trim(),
+          raw_text: combinedRawText || emailRow.body_text || '',
+          pdf_url: primaryPdf?.url || matchedFaxJob?.report_pdf_url || undefined
+        };
+      } else if (faxMeta.kind === 'incoming_fax') {
+        const resolvedGegnerName = matchedAkte?.gegner_name || `Fax ${faxMeta.senderFaxRaw || ''}`.trim();
+        directPayload = {
+          akte_id: matchedAkte?.id || undefined,
+          bezug_id: matchedBezugHist?.id || undefined,
+          bezugId: matchedBezugHist?.id || undefined,
+          unser_zeichen: matchedAkte?.unser_zeichen || '',
+          aktenzeichen: matchedAkte?.aktenzeichen || '',
+          typ: 'Eingang',
+          kanal: 'Fax',
+          datum: receivedDate,
+          thema: matchedAkte?.thema || emailRow.subject || 'Eingehendes Telefax',
+          aktion: `Fax-Eingang von ${faxMeta.senderFaxRaw || 'Gegenseite'} prüfen`,
+          kontakt: resolvedGegnerName,
+          gegner_name: resolvedGegnerName,
+          ansprechpartner: matchedAkte?.gegner_ansprechpartner || '',
+          gegner_ansprechpartner: matchedAkte?.gegner_ansprechpartner || '',
+          gegner_telefon: matchedAkte?.gegner_telefon || '',
+          gegner_email: matchedAkte?.gegner_email || '',
+          gegner_fax: faxMeta.senderFaxRaw || '',
+          unsere_firma: matchedAkte?.unsere_firma || emailRow.unsere_firma || '',
+          brief_entwurf: cleanPdfBody || emailRow.body_text || '',
+          raw_text: combinedRawText || emailRow.body_text || '',
+          pdf_url: primaryPdf?.url || undefined
+        };
+      } else {
+        const resolvedGegnerName = matchedAkte?.gegner_name || senderName;
+        directPayload = {
+          akte_id: matchedAkte?.id || undefined,
+          bezug_id: matchedBezugHist?.id || undefined,
+          bezugId: matchedBezugHist?.id || undefined,
+          unser_zeichen: matchedAkte?.unser_zeichen || '',
+          aktenzeichen: matchedAkte?.aktenzeichen || '',
+          typ: 'Eingang',
+          kanal: 'E-Mail',
+          datum: receivedDate,
+          thema: matchedAkte?.thema || emailRow.subject || 'E-Mail-Eingang',
+          aktion: `E-Mail-Eingang prüfen: ${emailRow.subject || ''}`.trim(),
+          kontakt: resolvedGegnerName,
+          gegner_name: resolvedGegnerName,
+          ansprechpartner: matchedAkte?.gegner_ansprechpartner || '',
+          gegner_ansprechpartner: matchedAkte?.gegner_ansprechpartner || '',
+          gegner_telefon: matchedAkte?.gegner_telefon || '',
+          gegner_email: senderEmail || matchedAkte?.gegner_email || '',
+          unsere_firma: matchedAkte?.unsere_firma || emailRow.unsere_firma || '',
+          brief_entwurf: emailRow.body_text || cleanPdfBody || '',
+          raw_text: combinedRawText || emailRow.body_text || '',
+          pdf_url: primaryPdf?.url || undefined
+        };
+      }
+
+      await supabase
+        .from('inbound_emails')
+        .update({ status: 'in_pruefung' })
+        .eq('id', emailRow.id)
+        .eq('user_id', userId);
+
+      setEmails((prev) =>
+        prev.map((item) => (item.id === emailRow.id ? { ...item, status: 'in_pruefung' } : item))
+      );
+
+      if (typeof onImportInboundPayload === 'function') {
+        onImportInboundPayload(directPayload, emailRow, extraFiles);
+      }
+
+      if (matchedAkte && (matchedBezugHist || matchedFaxJob?.historie_id)) {
+        showToast(
+          `Akte [${matchedAkte.unser_zeichen || 'Bestand'}] & vorheriger Versand automatisch erkannt und verknüpft!`,
+          'success'
+        );
+      } else if (matchedAkte) {
+        showToast(
+          `Akte [${matchedAkte.unser_zeichen || 'Bestand'}] ohne KI automatisch erkannt und in Maske geladen!`,
+          'success'
+        );
+      } else {
+        showToast('E-Mail ohne KI direkt in die Akten-Maske geladen.', 'success');
+      }
+    } catch (err) {
+      console.error('Fehler beim Direkt-Laden ohne KI:', err);
+      showToast('Fehler beim Laden in die Maske: ' + (err.message || err), 'error');
+    } finally {
+      setProcessingId(null);
+      setProcessingStatus('');
+    }
   };
 
   // Option A (Hauptweg): 1-Klick-Prüfung mit lokaler Browser-Schwärzung (privacyMasker) + KI-Triage
@@ -415,6 +942,33 @@ export default function InboundPosteingang({
       if (primaryPdfUrl) {
         parsedData.pdf_url = primaryPdfUrl;
       }
+
+      // Falls Sendebericht oder Akten-Bezug vorliegt: Akte & Vorversand (bezug_id) auch im KI-Pfad absichern
+      try {
+        const combinedPdfTxt = attachmentTextBlocks.join('\n');
+        const { faxMeta, matchedFaxJob, matchedAkte, matchedBezugHist } =
+          await resolveAkteAndBezugWithoutAi(emailRow, combinedPdfTxt);
+        if (matchedAkte?.id && !parsedData.akte_id) parsedData.akte_id = matchedAkte.id;
+        if (matchedAkte?.unser_zeichen && !parsedData.unser_zeichen) {
+          parsedData.unser_zeichen = matchedAkte.unser_zeichen;
+        }
+        if (matchedBezugHist?.id || matchedFaxJob?.historie_id) {
+          const resBez = matchedBezugHist?.id || matchedFaxJob?.historie_id;
+          parsedData.bezug_id = resBez;
+          parsedData.bezugId = resBez;
+        }
+        if (faxMeta.kind === 'fax_report') {
+          parsedData.typ = 'Intern';
+          parsedData.kanal = 'Cloud-Fax (Sendebericht)';
+          parsedData.clear_old_fristen = false;
+          if (matchedAkte?.gegner_email) parsedData.gegner_email = matchedAkte.gegner_email;
+          else if (String(parsedData.gegner_email || '').includes('simple-fax.de')) parsedData.gegner_email = '';
+          if (matchedAkte?.gegner_name) {
+            parsedData.kontakt = matchedAkte.gegner_name;
+            parsedData.gegner_name = matchedAkte.gegner_name;
+          }
+        }
+      } catch (_enrichErr) {}
 
       await supabase
         .from('inbound_emails')
