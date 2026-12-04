@@ -11,17 +11,19 @@ import InteractiveHelpDock from './InteractiveHelpDock';
 import SupportCenterModal from './SupportCenterModal';
 import LegalModal from './LegalModal';
 import OnboardingConversionModal from './OnboardingConversionModal';
+import QuotaTrafficLightModal from './QuotaTrafficLightModal';
 import { getActiveLegalOperator } from './config/sonarLegalConfig';
 import { isFullAccessSession } from './config/authRoles';
 
 export default function Dashboard({ session }) {
-  // Vollzugangs-Erkennung (Jens + Partner-Vollzugang Nico) zum Schutz vor Demo-Drosselung & Demo-Reset
+  // Vollzugangs-Erkennung (Jens + Partner-Vollzugang Nico) sowie Mandanten-Tariferkennung (Bronze/Silber/Gold/BYOK)
   const hasFullAccess = isFullAccessSession(session);
-  const isDemoUser = Boolean(session?.user?.id && !hasFullAccess);
+  const [isPaidTenant, setIsPaidTenant] = useState(false);
+  const isDemoUser = Boolean(session?.user?.id && !hasFullAccess && !isPaidTenant);
   const legalOperator = getActiveLegalOperator();
 
   // --- ZWEITE SICHERHEITS-SCHRANKE & ERST-LOGIN-HAFTUNGSAUSSCHLUSS FÜR REINE DEMO-ZUGÄNGE ---
-  const [approvalChecking, setApprovalChecking] = useState(Boolean(isDemoUser));
+  const [approvalChecking, setApprovalChecking] = useState(Boolean(session?.user?.id && !hasFullAccess));
   const [approvalDenied, setApprovalDenied] = useState(false);
   const [disclaimerRequired, setDisclaimerRequired] = useState(false);
   const [disclaimerChecked, setDisclaimerChecked] = useState(false);
@@ -72,6 +74,40 @@ export default function Dashboard({ session }) {
 
       setApprovalChecking(true);
       try {
+        // Aktive SaaS- & Enterprise-Mandanten (Bronze / Silber / Gold / BYOK) vorab erkennen:
+        // Diese durchlaufen weder die Demo-Warteliste noch den Demo-Testbetrieb-Disclaimer
+        const { data: quotaCheck } = await supabase
+          .from('tenant_quotas')
+          .select('tier_id, is_unlimited')
+          .eq('user_id', session.user.id)
+          .maybeSingle();
+
+        const tierLow = String(quotaCheck?.tier_id || '').trim().toLowerCase();
+        const paidByQuota =
+          ['bronze', 'silber', 'gold', 'enterprise_byok', 'owner_unlimited'].includes(tierLow) ||
+          Boolean(quotaCheck?.is_unlimited);
+
+        let paidByOnboarding = false;
+        if (!paidByQuota) {
+          const { data: onbCheck } = await supabase
+            .from('customer_onboarding')
+            .select('lead_status')
+            .eq('user_id', session.user.id)
+            .maybeSingle();
+          if (onbCheck && (onbCheck.lead_status === 'aktiv' || onbCheck.lead_status === 'eingerichtet')) {
+            paidByOnboarding = true;
+          }
+        }
+
+        if (paidByQuota || paidByOnboarding) {
+          setIsPaidTenant(true);
+          setApprovalDenied(false);
+          setDisclaimerRequired(false);
+          return;
+        }
+
+        setIsPaidTenant(false);
+
         const { data: isApproved, error } = await supabase.rpc('verify_my_demo_approval');
         if (!error && isApproved === false) {
           setApprovalDenied(true);
@@ -179,13 +215,28 @@ export default function Dashboard({ session }) {
     const id = Date.now() + Math.random();
     setToasts(prev => [...prev, { id, message, type, fadingOut: false }]);
 
+    const msgStr = String(message || '');
     if (
       isDemoUser &&
       typeof window !== 'undefined' &&
-      String(message || '').includes('Demo-Limit erreicht')
+      (msgStr.includes('Demo-Limit erreicht') || msgStr.includes('Demo-Testkontingent'))
     ) {
       window.dispatchEvent(
         new CustomEvent('sonar:open-upgrade-modal', { detail: { mode: 'callback' } })
+      );
+    } else if (
+      isPaidTenant &&
+      typeof window !== 'undefined' &&
+      (msgStr.includes('KI-Kontingent') || msgStr.includes('War-Room-Kontingent') || msgStr.includes('Scan-Kontingent'))
+    ) {
+      window.dispatchEvent(
+        new CustomEvent('sonar:quota-warning', {
+          detail: {
+            metric: msgStr.toLowerCase().includes('war-room') ? 'warroom' : 'scans',
+            blocked: true,
+            message: msgStr
+          }
+        })
       );
     }
 
@@ -431,8 +482,8 @@ export default function Dashboard({ session }) {
       .select('*, akten_historie (*)')
       .order('created_at', { ascending: false });
 
-    // Vollzugänge (Jens & Nico) laden jeweils strikt ihre eigenen echten Akten; Demo-Tester sehen zusätzlich die 3 Musterakten
-    if (isFullUser) {
+    // Vollzugänge (Jens & Nico) sowie aktive SaaS-Mandanten laden strikt ihre eigenen echten Akten; reine Demo-Tester sehen zusätzlich die 3 Musterakten
+    if (isFullUser || isPaidTenant) {
       aktenQuery = aktenQuery.eq('user_id', uid);
     } else {
       aktenQuery = aktenQuery.or(`user_id.eq.${uid},is_demo_showcase.eq.true`);
@@ -510,12 +561,70 @@ export default function Dashboard({ session }) {
     }
   };
 
+  // Zentraler Kontingent-Interceptor für alle supabase.functions.invoke('sonar-ai-triage')-Aufrufe
+  useEffect(() => {
+    if (!supabase?.functions || typeof supabase.functions.invoke !== 'function') return;
+    if (supabase.functions.__sonarQuotaHooked) return;
+
+    const origInvoke = supabase.functions.invoke.bind(supabase.functions);
+    supabase.functions.__sonarQuotaHooked = true;
+
+    supabase.functions.invoke = async (fnName, invokeOpts) => {
+      const res = await origInvoke(fnName, invokeOpts);
+      try {
+        if (fnName === 'sonar-ai-triage' && res?.data && typeof window !== 'undefined') {
+          const d = res.data;
+          const reqMode = invokeOpts?.body?.mode || 'ingestion';
+          const resolvedMetric =
+            reqMode === 'strategy_briefing' || reqMode === 'megalegal_chat'
+              ? 'warroom'
+              : d.quotaMetric || d.quota_metric || 'scans';
+
+          if (d.quotaBlocked) {
+            if (d.isDemoLimit) {
+              window.dispatchEvent(
+                new CustomEvent('sonar:open-upgrade-modal', { detail: { mode: 'callback' } })
+              );
+            } else {
+              window.dispatchEvent(
+                new CustomEvent('sonar:quota-warning', {
+                  detail: {
+                    metric: resolvedMetric,
+                    blocked: true,
+                    quota: d.quota || null,
+                    message: d.error || d.quota?.message || ''
+                  }
+                })
+              );
+            }
+            if (!res.error && d.error) {
+              return { data: d, error: new Error(d.error) };
+            }
+          } else if (d.quota && d.quota.warning_level && d.quota.warning_level !== 'none') {
+            window.dispatchEvent(
+              new CustomEvent('sonar:quota-warning', {
+                detail: {
+                  metric: resolvedMetric,
+                  blocked: false,
+                  quota: d.quota
+                }
+              })
+            );
+          }
+        }
+      } catch (_hookErr) {
+        // Niemals reguläre Funktionsantworten blockieren
+      }
+      return res;
+    };
+  }, []);
+
   useEffect(() => {
     if (!approvalChecking && !approvalDenied) {
       ladeDaten();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session?.user?.id, approvalChecking, approvalDenied]);
+  }, [session?.user?.id, approvalChecking, approvalDenied, isPaidTenant]);
 
   if (approvalChecking) {
     return (
@@ -876,6 +985,15 @@ export default function Dashboard({ session }) {
           theme={theme}
           isDarkMode={isDarkMode}
           akten={akten}
+          mandanten={mandanten}
+          showToast={showToast}
+        />
+
+        {/* --- LIVE-KONTINGENTANZEIGE & 4-STUFIGE SAAS-WARNAMPEL (BRONZE / SILBER / GOLD) --- */}
+        <QuotaTrafficLightModal
+          session={session}
+          theme={theme}
+          isDarkMode={isDarkMode}
           mandanten={mandanten}
           showToast={showToast}
         />
