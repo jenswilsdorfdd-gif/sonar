@@ -1163,7 +1163,7 @@ export function useAktenActions({
           if (!autoKorrekturOk) {
             setLaedt(false);
             showToast('Speichern abgebrochen – bitte ein freies Aktenzeichen wählen.', 'warning');
-            return;
+            return null;
           }
           finalesUnserZeichen = vorgeschlagenesZeichen;
           setUnserZeichen(vorgeschlagenesZeichen);
@@ -1193,7 +1193,7 @@ export function useAktenActions({
       if (aktenError) {
         showToast('Fehler Akte: ' + aktenError.message, 'error');
         setLaedt(false);
-        return;
+        return null;
       }
       aktuelleAkteId = neueAkte[0].id;
     } else if (clearOldFristen && aktuelleAkteId) {
@@ -1210,21 +1210,25 @@ export function useAktenActions({
     const activeWv =
       autoSaveOverrides && autoSaveOverrides.overrideWv !== undefined ? autoSaveOverrides.overrideWv : wiedervorlage;
 
-    const { error: histError } = await supabase.from('akten_historie').insert([
-      {
-        akte_id: aktuelleAkteId,
-        user_id: session.user.id,
-        typ: activeTyp,
-        datum: datum || null,
-        aktion: activeAktion || null,
-        kanal: activeKanal || null,
-        frist_extern: fristExtern || null,
-        wiedervorlage: activeWv || null,
-        dokument_url: dokumentUrl,
-        brief_entwurf: briefEntwurf || null,
-        bezug_id: bezugId || null
-      }
-    ]);
+    const { data: insertedHistRows, error: histError } = await supabase
+      .from('akten_historie')
+      .insert([
+        {
+          akte_id: aktuelleAkteId,
+          user_id: session.user.id,
+          typ: activeTyp,
+          datum: datum || null,
+          aktion: activeAktion || null,
+          kanal: activeKanal || null,
+          frist_extern: fristExtern || null,
+          wiedervorlage: activeWv || null,
+          dokument_url: dokumentUrl,
+          brief_entwurf: briefEntwurf || null,
+          bezug_id: bezugId || null
+        }
+      ])
+      .select('id');
+    const neueHistorieId = insertedHistRows?.[0]?.id || null;
 
     if (!histError) {
       if (bezugId) {
@@ -1284,10 +1288,13 @@ export function useAktenActions({
       if (document.getElementById('email-anhaenge-upload')) document.getElementById('email-anhaenge-upload').value = '';
       ladeDaten();
       showToast('Akteneintrag & Fallakte erfolgreich gespeichert!', 'success');
+      setLaedt(false);
+      return { akteId: aktuelleAkteId, historieId: neueHistorieId };
     } else {
       showToast('Fehler beim Speichern der Historie: ' + histError.message, 'error');
+      setLaedt(false);
+      return null;
     }
-    setLaedt(false);
   };
 
   const proceedToSaveOrTriage = () => {
@@ -1402,59 +1409,228 @@ export function useAktenActions({
       const userLoginEmail = session?.user?.email ? String(session.user.email).trim() : '';
       const resolvedMandantEmail = String(matchedMandant?.email || unserEmail || '').trim() || null;
 
-      const response = await fetch('https://loyzfkxkuyypgteskxkm.supabase.co/functions/v1/sonar-send-email', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${supabase.supabaseKey}`
-        },
-        body: JSON.stringify({
-          to: targetAddress,
-          subject: betreff,
-          text: cleanTextForPdf,
-          versandArt: versandArt,                   // 'email' oder 'fax'
-          isOwnerAccount: isOwnerAccount,           // true NUR für Jens (blaue Signatur & W&S/SBS-Footer)
-          isFullAccessAccount: effectiveFullAccess, // true für Jens & Nico (echter Versand ohne Demo-Musterstempel)
-          userLoginEmail: userLoginEmail,
-          mandantCopyEmail: resolvedMandantEmail,   // Kopie/BCC-Empfänger der jeweiligen Mandanten-Firma (z.B. WuS / SBS)
-          signatureUrl: SIGNATUR_URL,
-          unsereFirma: unsereFirma || matchedMandant?.firmenname || defaultFirmaName,
-          mandantProfil: mandantProfil,
-          gegnerName: gegnerName,
-          gegnerAnsprechpartner: faxZhd || gegnerAnsprechpartner,
-          gegnerFax: rawFax,
-          extraAttachments: extraAttachments.length > 0 ? extraAttachments : undefined
-        })
-      });
+      const resolvedSenderFirma = unsereFirma || matchedMandant?.firmenname || defaultFirmaName;
 
-      const resData = await response.json();
-      if (!response.ok) {
-        throw new Error(resData.error || resData.message || JSON.stringify(resData));
+      // --- KANAL-WEICHE: CLOUD-FAX (sonar-send-fax) VS. E-MAIL (sonar-send-email) ---
+      let resData = null;
+      let userAccessToken = session?.access_token || '';
+
+      if (versandArt === 'fax') {
+        try {
+          const { data: sessionData } = await supabase.auth.getSession();
+          if (sessionData?.session?.access_token) {
+            userAccessToken = sessionData.session.access_token;
+          }
+        } catch (_sessErr) {}
+
+        if (!userAccessToken) {
+          throw new Error('Keine aktive Benutzersitzung gefunden. Bitte kurz neu anmelden.');
+        }
+
+        const faxResponse = await fetch('https://loyzfkxkuyypgteskxkm.supabase.co/functions/v1/sonar-send-fax', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${userAccessToken}`
+          },
+          body: JSON.stringify({
+            gegnerFax: formattedFax || rawFax,
+            to: targetAddress,
+            subject: betreff,
+            text: cleanTextForPdf,
+            unsereFirma: resolvedSenderFirma,
+            mandantProfil: mandantProfil,
+            mandantCopyEmail: resolvedMandantEmail,
+            gegnerName: gegnerName,
+            gegnerAnsprechpartner: faxZhd || gegnerAnsprechpartner,
+            unserZeichen: unserZeichen || null,
+            akteId: modus !== 'neu' && selectedAkteId ? selectedAkteId : null,
+            signatureUrl: SIGNATUR_URL,
+            extraAttachments: extraAttachments.length > 0 ? extraAttachments : undefined
+          })
+        });
+
+        resData = await faxResponse.json();
+        if (!faxResponse.ok) {
+          throw new Error(resData.error || resData.message || JSON.stringify(resData));
+        }
+
+        // Kontingent-Schranke (100% Entscheidung nötig oder 150% Hard-Stop): Kein Auto-Save als Ausgang, Warnampel öffnen
+        if (resData.quotaBlocked) {
+          const neededPages = resData.pageCountNeeded || 1;
+          const quotaMsg =
+            resData.quota?.message ||
+            `Fax-Seitenkontingent für diesen Auftrag (${neededPages} S.) erreicht. Bitte Kulanzpuffer oder Zusatzpaket wählen.`;
+          showToast(quotaMsg, 'warning');
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent('sonar:quota-warning', {
+                detail: {
+                  metric: 'fax_pages',
+                  blocked: true,
+                  pageCountNeeded: neededPages,
+                  letterPageCount: resData.letterPageCount,
+                  attachmentPageCount: resData.attachmentPageCount,
+                  quota: resData.quota || null
+                }
+              })
+            );
+          }
+          setLaedt(false);
+          return;
+        }
+
+        // Sanfte Frühwarnung (80% / 100% mit aktivem Puffer / 125%) im Hintergrund an Warnampel melden
+        if (
+          resData.quota &&
+          resData.quota.warning_level &&
+          resData.quota.warning_level !== 'none' &&
+          typeof window !== 'undefined'
+        ) {
+          window.dispatchEvent(
+            new CustomEvent('sonar:quota-warning', {
+              detail: {
+                metric: 'fax_pages',
+                blocked: false,
+                quota: resData.quota
+              }
+            })
+          );
+        }
+      } else {
+        const emailResponse = await fetch('https://loyzfkxkuyypgteskxkm.supabase.co/functions/v1/sonar-send-email', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${supabase.supabaseKey}`
+          },
+          body: JSON.stringify({
+            to: targetAddress,
+            subject: betreff,
+            text: cleanTextForPdf,
+            versandArt: 'email',
+            isOwnerAccount: isOwnerAccount,           // true NUR für Jens (blaue Signatur & W&S/SBS-Footer)
+            isFullAccessAccount: effectiveFullAccess, // true für Jens & Nico (echter Versand ohne Demo-Musterstempel)
+            userLoginEmail: userLoginEmail,
+            mandantCopyEmail: resolvedMandantEmail,   // Kopie/BCC-Empfänger der jeweiligen Mandanten-Firma (z.B. WuS / SBS)
+            signatureUrl: SIGNATUR_URL,
+            unsereFirma: resolvedSenderFirma,
+            mandantProfil: mandantProfil,
+            gegnerName: gegnerName,
+            gegnerAnsprechpartner: faxZhd || gegnerAnsprechpartner,
+            gegnerFax: rawFax,
+            extraAttachments: extraAttachments.length > 0 ? extraAttachments : undefined
+          })
+        });
+
+        resData = await emailResponse.json();
+        if (!emailResponse.ok) {
+          throw new Error(resData.error || resData.message || JSON.stringify(resData));
+        }
       }
+
       if (resData.pdfUrl) {
         setVersandPdfUrl(resData.pdfUrl);
       }
 
-      const successAktion = `${versandArt === 'email' ? 'E-Mail' : 'E-Fax (Simple-Fax)'} versendet an ${targetAddress}`;
-      const successKanal = versandArt === 'email' ? 'E-Mail (Resend)' : 'E-Fax (Simple-Fax via Resend)';
+      let successAktion = '';
+      let successKanal = '';
+      let toastMessage = '';
+
+      if (versandArt === 'fax') {
+        if (resData.simulated) {
+          successAktion = `Demo-Fax-Vorschau (${resData.pageCount || 1} S.) erstellt für ${formattedFax || rawFax}`;
+          successKanal = 'Cloud-Fax (Demo-Simulation)';
+          toastMessage = resData.message || 'Demo-Fax-Vorschau erstellt! Auto-Save wird ausgeführt...';
+        } else {
+          const tagSuffix = resData.faxTrackingTag ? ` [${resData.faxTrackingTag}]` : '';
+          const pagesSuffix = resData.pageCount ? ` (${resData.pageCount} S.)` : '';
+          successAktion = `Cloud-Fax${tagSuffix}${pagesSuffix} versendet an ${formattedFax || rawFax} (Sendebericht folgt automatisch)`;
+          successKanal = 'Cloud-Fax (Simple-Fax)';
+          toastMessage = `Cloud-Fax${tagSuffix}${pagesSuffix} an Simple-Fax übergeben! Auto-Save wird ausgeführt...`;
+        }
+      } else {
+        successAktion = `E-Mail versendet an ${targetAddress}`;
+        successKanal = 'E-Mail (Resend)';
+        toastMessage = 'E-Mail erfolgreich versendet! Auto-Save wird ausgeführt...';
+      }
 
       setAktion(successAktion);
       setKanal(successKanal);
       setTyp('Ausgang');
-      showToast(
-        `${versandArt === 'email' ? 'E-Mail' : 'E-Fax'} erfolgreich versendet! Auto-Save wird ausgeführt...`,
-        'success'
-      );
+      showToast(toastMessage, 'success');
 
-      await speichereEintragLogik({
+      const savedRefs = await speichereEintragLogik({
         overridePdfUrl: resData.pdfUrl || null,
         overrideAktion: successAktion,
         overrideKanal: successKanal,
         overrideTyp: 'Ausgang'
       });
+
+      // Fax-Job nach dem Auto-Save mit der erzeugten Akten- und Historien-ID verknüpfen (für den automatischen PDF-Sendebericht)
+      if (versandArt === 'fax' && resData.faxJobId && savedRefs?.historieId) {
+        try {
+          await fetch('https://loyzfkxkuyypgteskxkm.supabase.co/functions/v1/sonar-send-fax', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${userAccessToken}`
+            },
+            body: JSON.stringify({
+              action: 'link_historie',
+              faxJobId: resData.faxJobId,
+              akteId: savedRefs.akteId || null,
+              historieId: savedRefs.historieId
+            })
+          });
+
+          // Falls Simple-Fax den Sendebericht bereits während des Auto-Saves geliefert hat, Historie sofort nachziehen
+          const { data: currentFaxJob } = await supabase
+            .from('fax_jobs')
+            .select('status, outbound_pdf_url')
+            .eq('id', resData.faxJobId)
+            .maybeSingle();
+
+          if (currentFaxJob && (currentFaxJob.status === 'delivered' || currentFaxJob.status === 'failed')) {
+            const histPatch = {};
+            if (currentFaxJob.outbound_pdf_url) {
+              const { data: existingHistRow } = await supabase
+                .from('akten_historie')
+                .select('dokument_url')
+                .eq('id', savedRefs.historieId)
+                .maybeSingle();
+              const prevParts = String(existingHistRow?.dokument_url || '')
+                .split(',')
+                .map((s) => s.trim())
+                .filter(Boolean);
+              if (prevParts.length > 1 && resData.pdfUrl) {
+                histPatch.dokument_url = prevParts
+                  .map((u) => (u === resData.pdfUrl ? currentFaxJob.outbound_pdf_url : u))
+                  .join(',');
+              } else {
+                histPatch.dokument_url = currentFaxJob.outbound_pdf_url;
+              }
+            }
+
+            if (currentFaxJob.status === 'delivered') {
+              histPatch.aktion = `${successAktion.replace(' (Sendebericht folgt automatisch)', '')} [✓ Sendebericht OK]`;
+            } else {
+              histPatch.aktion = `⚠️ FAX-FEHLER (NICHT ZUGESTELLT): ${successAktion}`;
+            }
+
+            await supabase.from('akten_historie').update(histPatch).eq('id', savedRefs.historieId);
+            if (savedRefs.akteId) {
+              syncFallakteById(savedRefs.akteId);
+            }
+            ladeDaten();
+          }
+        } catch (linkErr) {
+          console.warn('Hinweis bei Fax-Historien-Verknüpfung:', linkErr);
+        }
+      }
     } catch (e) {
       console.error('Versandfehler:', e);
-      showToast('Rückmeldung von Resend: ' + e.message, 'error');
+      showToast((versandArt === 'fax' ? 'Cloud-Fax Fehler: ' : 'Rückmeldung von Resend: ') + e.message, 'error');
       setLaedt(false);
     }
   };
