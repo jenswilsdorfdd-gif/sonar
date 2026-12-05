@@ -42,10 +42,9 @@ export default function AktenCockpit({
   const isPrimaryOwner = isPrimaryOwnerSession(session);
   const hasFullAccess = isFullAccessSession(session);
 
-  // STRIKT EXKLUSIV FÜR JENS WILSDORF (NIEMALS FÜR NICO ODER DRITTE!)
-  const SIGNATUR_URL = isPrimaryOwner
-    ? 'https://loyzfkxkuyypgteskxkm.supabase.co/storage/v1/object/public/dokumente/jw-signum-lang-blau.png'
-    : null;
+  // PERSÖNLICHE STANDARD-SIGNATUR STRIKT EXKLUSIV FÜR JENS WILSDORF (NIEMALS FÜR NICO ODER DRITTE!)
+  const OWNER_DEFAULT_SIGNATUR_URL =
+    'https://loyzfkxkuyypgteskxkm.supabase.co/storage/v1/object/public/dokumente/jw-signum-lang-blau.png';
 
   const [laedt, setLaedt] = useState(false);
   const [webScanLaedt, setWebScanLaedt] = useState(false);
@@ -260,9 +259,58 @@ export default function AktenCockpit({
     }
   }, [suchbegriff, fokussierteAkteId, duplikatNummerFilter]);
 
+  // Dynamische Mandanten-Signatur-Auflösung (Nico, Jens & SaaS-Mandanten; mit harter Sperre für Jens' persönliche Signatur)
+  const SIGNATUR_URL = (() => {
+    const activeAkteForSig =
+      modus === 'bestehend' && selectedAkteId
+        ? (akten || []).find((a) => a.id === selectedAkteId) || null
+        : null;
+
+    const targetFirmaRaw = String(unsereFirma || activeAkteForSig?.unsere_firma || '').trim();
+    const normFirma = targetFirmaRaw.toLowerCase().replace(/[^a-z0-9äöüß]/g, '');
+    const isBamTarget =
+      /\bbam\b/i.test(targetFirmaRaw) ||
+      (/market/i.test(targetFirmaRaw) && /(brand|brenn)/i.test(targetFirmaRaw));
+
+    const list = Array.isArray(mandanten) ? mandanten : [];
+    let matchedMandant = null;
+
+    if (targetFirmaRaw && list.length > 0) {
+      matchedMandant =
+        list.find((m) => String(m?.firmenname || '').trim().toLowerCase() === targetFirmaRaw.toLowerCase()) ||
+        list.find((m) => {
+          const mRaw = String(m?.firmenname || '').trim();
+          const mNorm = mRaw.toLowerCase().replace(/[^a-z0-9äöüß]/g, '');
+          if (mNorm && normFirma && (mNorm.includes(normFirma) || normFirma.includes(mNorm))) {
+            return true;
+          }
+          if (isBamTarget && (/\bbam\b/i.test(mRaw) || (/market/i.test(mRaw) && /(brand|brenn)/i.test(mRaw)))) {
+            return true;
+          }
+          return false;
+        }) ||
+        null;
+    } else if (!targetFirmaRaw && list.length === 1) {
+      matchedMandant = list[0];
+    }
+
+    const customSig = String(matchedMandant?.signatur_url || '').trim();
+    if (customSig) {
+      if (!isPrimaryOwner && customSig.toLowerCase().includes('jw-signum')) {
+        return null;
+      }
+      return customSig;
+    }
+
+    return isPrimaryOwner ? OWNER_DEFAULT_SIGNATUR_URL : null;
+  })();
+
   useEffect(() => {
     if (modus === 'neu' && unsereFirma && gegnerName) {
-      const mPrefix = generateMandantPrefix(unsereFirma, isPrimaryOwner).toUpperCase();
+      const isBamFirma =
+        /\bbam\b/i.test(unsereFirma) ||
+        (/market/i.test(unsereFirma) && /(brand|brenn)/i.test(unsereFirma));
+      const mPrefix = (isBamFirma ? 'BAM' : generateMandantPrefix(unsereFirma, isPrimaryOwner)).toUpperCase();
       let gPrefix = gegnerName.trim().split(' ')[0].replace(/[^a-zA-ZäöüÄÖÜß0-9]/g, '');
       if (!gPrefix) gPrefix = 'Gegner';
 
@@ -899,7 +947,7 @@ export default function AktenCockpit({
           </label>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            {isPrimaryOwner && (
+            {hasFullAccess && (
               <button
                 type="button"
                 onClick={() => setShowOwnerJsonBox((prev) => !prev)}
@@ -913,7 +961,7 @@ export default function AktenCockpit({
                   fontWeight: 'bold',
                   cursor: 'pointer'
                 }}
-                title="Externen JSON-Import ein-/ausblenden (nur für System-Owner sichtbar)"
+                title="Externen JSON-Import ein-/ausblenden (exklusiv für Vollzugänge)"
               >
                 {showOwnerJsonBox ? 'JSON-Import schließen' : 'JSON-Import'}
               </button>
@@ -1005,8 +1053,8 @@ export default function AktenCockpit({
           </span>
         )}
 
-        {/* Einklappbares JSON-Feld exklusiv für den primären System-Owner */}
-        {isPrimaryOwner && showOwnerJsonBox && (
+        {/* Einklappbares JSON-Feld exklusiv für Vollzugänge (Jens & Nico) */}
+        {hasFullAccess && showOwnerJsonBox && (
           <div
             data-help="akten_magic_import"
             style={{
@@ -1018,7 +1066,7 @@ export default function AktenCockpit({
             }}
           >
             <label style={{ ...labelStyle, color: theme.accent, fontSize: '12px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Icon name="folder" size={15} /> DIREKTER JSON-IMPORT (EXKLUSIV FÜR OWNER)
+              <Icon name="folder" size={15} /> DIREKTER JSON-IMPORT (EXKLUSIV FÜR VOLLZUGÄNGE)
             </label>
             <textarea
               id="magic-import"
@@ -1027,7 +1075,11 @@ export default function AktenCockpit({
                 setIsFormOpen(true);
                 handleJsonImport(e);
               }}
-              placeholder='{"typ": "Eingang", "unser_zeichen": "0001-SBS-Finanzamt", "thema": "..."}'
+              placeholder={
+                isPrimaryOwner
+                  ? '{"typ": "Eingang", "unser_zeichen": "0001-SBS-Finanzamt", "thema": "..."}'
+                  : '{"typ": "Eingang", "unser_zeichen": "0001-UB-Finanzamt", "thema": "..."}'
+              }
               style={{
                 ...inputStyle,
                 background: 'rgba(0,0,0,0.1)',
