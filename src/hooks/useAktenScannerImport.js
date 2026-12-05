@@ -1,6 +1,7 @@
 // src/hooks/useAktenScannerImport.js
 // KAPSELT KI-WEB-SCANNER, MAGIC-/JSON-IMPORT, IMPORT_QUEUE-REALTIME & TRESOR-/GEGNER-CRM-ABGLEICH
-// 100 % verlustfreie Auslagerung aus AktenCockpit.jsx zur drastischen Reduktion der Dateigröße.
+// 100 % verlustfreie Auslagerung aus AktenCockpit.jsx inkl. Fehler-/Kontingentschranke,
+// 32k-Kopf/Schluss-Textextraktion, kollisionssicherem Twin-Storage & Firmen-Slot-Prüfung (max_companies).
 
 import { useEffect, useRef } from 'react';
 import { supabase } from '../supabaseClient';
@@ -22,7 +23,25 @@ import {
   createPrivacySession,
   PRIVACY_TOKEN_AI_INSTRUCTION
 } from '../utils/privacyMasker';
-import { PRIMARY_OWNER_USER_ID } from '../config/authRoles';
+import { PRIMARY_OWNER_USER_ID, isFullAccessSession } from '../config/authRoles';
+
+// Stellt sicher, dass bei mehrseitigen Bescheiden sowohl Rubrum/Tenor am Anfang
+// als auch Rechtsbehelfsbelehrung, Fristen und Sachbearbeiter am Dokumentende an die KI übergeben werden.
+function buildSmartExcerptForIngestion(fullText, maxChars = 32000) {
+  const clean = String(fullText || '');
+  if (clean.length <= maxChars) return clean;
+
+  const headChars = 22000;
+  const tailChars = 10000;
+  const headPart = clean.slice(0, headChars);
+  const tailPart = clean.slice(-tailChars);
+
+  return [
+    headPart,
+    '\n\n[... MITTELTEIL FÜR INITIAL-TRIAGE GEKÜRZT – ES FOLGT DER SCHLUSSABSCHNITT INKL. RECHTSBEHELFSBELEHRUNG & FRISTEN ...]\n\n',
+    tailPart
+  ].join('');
+}
 
 export function useAktenScannerImport({
   session,
@@ -491,12 +510,12 @@ export function useAktenScannerImport({
         }
 
         if (!extractedText || extractedText.replace(/--- Seite \d+ ---/g, '').trim().length < 50) {
-          // Datenschutz-Rückfrage bei reinen Bild-PDFs ohne lokale Textschicht (da Pixel im Browser nicht blind geschwärzt werden können)
+          // Datenschutz-Rückfrage bei reinen Bild-PDFs ohne lokale Textschicht
           const allowVisionOcr = window.confirm(
             'DATENSCHUTZ-HINWEIS (Reiner Bild-Scan ohne Textschicht erkannt):\n\n' +
-            `Die Datei „${primaryFile.name}“ enthält keinen auslesbaren digitalen Text, sondern nur gescannte Bildseiten. ` +
-            'Bei reinen Bilddateien ist eine lokale Vorab-Schwärzung im Browser technisch noch nicht möglich.\n\n' +
-            'Soll für dieses Dokument dennoch die Cloud-Vision-Texterkennung (OCR) ausgeführt werden?'
+              `Die Datei „${primaryFile.name}“ enthält keinen auslesbaren digitalen Text, sondern nur gescannte Bildseiten. ` +
+              'Bei reinen Bilddateien ist eine lokale Vorab-Schwärzung im Browser technisch noch nicht möglich.\n\n' +
+              'Soll für dieses Dokument dennoch die Cloud-Vision-Texterkennung (OCR) ausgeführt werden?'
           );
           if (!allowVisionOcr) {
             setWebScanLaedt(false);
@@ -521,8 +540,8 @@ export function useAktenScannerImport({
 
       let textForAi = '';
       if (extractedText) {
-        const rawExcerpt = extractedText.substring(0, 12000);
-        const maskedExcerpt = privacySession.maskText(rawExcerpt);
+        const smartExcerpt = buildSmartExcerptForIngestion(extractedText, 32000);
+        const maskedExcerpt = privacySession.maskText(smartExcerpt);
         textForAi = `${PRIVACY_TOKEN_AI_INSTRUCTION}\n${maskedExcerpt}`;
       }
 
@@ -545,13 +564,65 @@ export function useAktenScannerImport({
         throw new Error(triageErr.message || 'Fehler beim Aufruf von sonar-ai-triage');
       }
 
-      const rawReply = triageRes?.reply || triageRes;
+      // 2B. SAUBERE KONTINGENT- & FEHLERSCHRANKE (verhindert leere Geister-Uploads bei HTTP-200-Fehlern)
+      if (triageRes?.quotaBlocked) {
+        if (typeof window !== 'undefined') {
+          if (triageRes.isDemoLimit) {
+            window.dispatchEvent(
+              new CustomEvent('sonar:open-upgrade-modal', {
+                detail: { source: 'web_scanner_demo_limit', quota: triageRes.quota || null }
+              })
+            );
+          } else {
+            window.dispatchEvent(
+              new CustomEvent('sonar:quota-blocked', {
+                detail: {
+                  metric: triageRes.quotaMetric || 'scans',
+                  quota: triageRes.quota || null,
+                  message: triageRes.error || ''
+                }
+              })
+            );
+          }
+        }
+        showToast(
+          triageRes.error ||
+            'KI-Scan-Kontingent erreicht. Bitte Kulanzpuffer aktivieren oder Zusatzpaket wählen.',
+          'warning'
+        );
+        return;
+      }
+
+      if (triageRes?.error || triageRes?.success === false) {
+        throw new Error(triageRes.error || 'Die KI-Triage meldete einen Verarbeitungsfehler.');
+      }
+
+      if (triageRes?.quota && typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('sonar:quota-updated', {
+            detail: { metric: triageRes.quota_metric || 'scans', quota: triageRes.quota }
+          })
+        );
+      }
+
+      const rawReply = triageRes?.reply !== undefined ? triageRes.reply : triageRes;
       let parsedData = null;
 
       if (typeof rawReply === 'object' && rawReply !== null) {
-        parsedData = rawReply;
+        const hasValidIngestFields =
+          'kontakt' in rawReply ||
+          'thema' in rawReply ||
+          'brief_entwurf' in rawReply ||
+          'aktenzeichen' in rawReply ||
+          'clean_filename_base' in rawReply;
+        if (hasValidIngestFields) {
+          parsedData = rawReply;
+        }
       } else {
-        const strReply = String(rawReply || '').trim();
+        const strReply = String(rawReply || '')
+          .replace(/```(?:json)?/gi, '')
+          .replace(/```/g, '')
+          .trim();
         const jsonMatch = strReply.match(/\{[\s\S]*\}/);
         if (jsonMatch) {
           parsedData = JSON.parse(jsonMatch[0]);
@@ -559,10 +630,10 @@ export function useAktenScannerImport({
       }
 
       if (!parsedData || typeof parsedData !== 'object') {
-        throw new Error('KI-Triage hat kein gültiges JSON zurückgegeben.');
+        throw new Error('KI-Triage hat kein gültiges Analyse-JSON zurückgegeben.');
       }
 
-      // 3. LOKALE RÜCKÜBERSETZUNG: Wandelt alle SONAR_PRIV_...-Platzhalter im Browser wieder 1:1 in die echten Klardaten zurück!
+      // 3. LOKALE RÜCKÜBERSETZUNG: Wandelt alle SONAR_PRIV_...-Platzhalter (auch Bindestrich-Slugs) 1:1 zurück!
       parsedData = privacySession.unmaskDeep(parsedData);
 
       const ocrFallback = parsedData.extracted_ocr_text || parsedData.raw_text || '';
@@ -575,9 +646,19 @@ export function useAktenScannerImport({
       delete parsedData.filename;
       delete parsedData.dateiname;
 
+      // Kollisionssicherer, mandantenübergreifend eindeutiger Dateistamm (identisch für .pdf und .md!)
       const todayCompact = new Date().toISOString().split('T')[0].replace(/-/g, '');
-      const cleanedSlug = cleanSlugForFilename(rawBase);
-      const baseName = cleanedSlug || `${todayCompact}-dokument-${Date.now().toString().slice(-4)}`;
+      const uniqueSuffix = Date.now().toString(36).slice(-4);
+      const cleanedSlug = cleanSlugForFilename(rawBase)
+        .replace(/sonar-priv-[a-z0-9-]+/gi, '')
+        .replace(/-{2,}/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 72)
+        .replace(/-+$/g, '');
+
+      const baseName = cleanedSlug
+        ? `${cleanedSlug}-${uniqueSuffix}`
+        : `${todayCompact}-dokument-${uniqueSuffix}`;
 
       const finalPdfName = `${baseName}.pdf`;
       const finalMdName = `${baseName}.md`;
@@ -601,9 +682,14 @@ export function useAktenScannerImport({
 
       const mdContentToStore = finalFullText || parsedData.brief_entwurf || 'Kein Textinhalt erkannt.';
       const mdBlob = new Blob([mdContentToStore], { type: 'text/markdown;charset=utf-8' });
-      await supabase.storage
+      const { error: mdUpErr } = await supabase.storage
         .from('dokumente')
         .upload(finalMdName, mdBlob, { contentType: 'text/markdown;charset=utf-8', upsert: true });
+
+      if (mdUpErr) {
+        console.error('Twin-Storage Warnung (.md-Upload):', mdUpErr.message);
+        showToast('Hinweis: PDF gespeichert, aber .md-Zwilling meldete: ' + mdUpErr.message, 'warning');
+      }
 
       // GitHub-Sync strikt nur für den primären System-Owner (Jens), niemals für Demo-Tester oder Partner-Accounts!
       if (session?.user?.id === PRIMARY_OWNER_USER_ID) {
@@ -640,11 +726,56 @@ export function useAktenScannerImport({
     }
   };
 
-  // --- INTELLIGENTER TRESOR ACCEPT-HANDLER ---
+  // --- INTELLIGENTER TRESOR ACCEPT-HANDLER (INKL. FIRMEN-KONTINGENT-VORABPRÜFUNG max_companies) ---
   const handleTresorPromptAccept = async (actionType = 'neu', targetId = null) => {
     if (!tresorPrompt) return;
 
     if (actionType === 'neu') {
+      const hasFullAccess = isFullAccessSession(session);
+
+      // Clientseitige Vorabprüfung gegen max_companies + extra_company_slots für SaaS-Mandanten
+      if (!hasFullAccess && session?.user?.id) {
+        try {
+          const { data: slotState, error: slotErr } = await supabase.rpc('get_my_company_slot_state', {
+            p_user_id: session.user.id
+          });
+
+          if (!slotErr && slotState && !slotState.is_unlimited) {
+            const usedCnt = Number(slotState.used_companies ?? mandanten.length);
+            const effLim = Number(slotState.effective_limit ?? 1);
+            const isAtLimit =
+              slotState.allowed === false ||
+              slotState.can_add === false ||
+              (Number.isFinite(effLim) && usedCnt >= effLim);
+
+            if (isAtLimit) {
+              const tierLbl = String(slotState.tier_id || 'bronze').toUpperCase();
+              const openUpgrade = window.confirm(
+                `FIRMEN-SLOT-LIMIT ERREICHT (Tarif ${tierLbl}: ${usedCnt} / ${effLim} Firmen belegt):\n\n` +
+                  `Für „${tresorPrompt.obj.unsere_firma || 'dieses Unternehmen'}“ wird ein freier Firmen-Slot benötigt (Privatprofile mit Rechtsform „Privat“ belegen im Reiter „WIR“ keinen Firmen-Slot).\n\n` +
+                  'Möchten Sie jetzt das Tarif-/Upgrade-Fenster öffnen? (Alternativ können Sie im Reiter „WIR“ per 1-Klick einen einzelnen Zusatz-Firmen-Slot anfragen oder den Scan einem bestehenden Mandanten zuweisen.)'
+              );
+
+              if (openUpgrade && typeof window !== 'undefined') {
+                window.dispatchEvent(
+                  new CustomEvent('sonar:open-upgrade-modal', {
+                    detail: { source: 'tresor_prompt_company_limit', slotState }
+                  })
+                );
+              }
+
+              showToast(
+                `Firmen-Limit erreicht (${usedCnt}/${effLim} im Tarif ${tierLbl}). Bitte bestehenden Mandanten zuweisen oder im Reiter „WIR“ weiteren Einzel-Slot anfragen.`,
+                'warning'
+              );
+              return;
+            }
+          }
+        } catch (slotCheckErr) {
+          console.warn('Hinweis bei Vorabprüfung get_my_company_slot_state:', slotCheckErr);
+        }
+      }
+
       const { data, error } = await supabase
         .from('mandanten')
         .insert([
@@ -668,7 +799,17 @@ export function useAktenScannerImport({
           }
         ])
         .select();
-      if (!error && data) {
+
+      if (error) {
+        showToast(
+          'Mandant konnte nicht im Tresor angelegt werden: ' +
+            (error.message || 'Firmen-Kontingent im Reiter „WIR“ prüfen.'),
+          'error'
+        );
+        return;
+      }
+
+      if (data) {
         showToast(`Mandant "${tresorPrompt.obj.unsere_firma}" im Tresor angelegt!`, 'success');
         ladeDaten();
       }
@@ -700,7 +841,7 @@ export function useAktenScannerImport({
       );
       const apMail = contactOption?.email !== undefined ? contactOption.email : gegnerPrompt.obj.email || '';
 
-      await supabase.from('gegner').insert([
+      const { error: gInsErr } = await supabase.from('gegner').insert([
         {
           user_id: session.user.id,
           name: gegnerPrompt.obj.name,
@@ -716,6 +857,11 @@ export function useAktenScannerImport({
           ])
         }
       ]);
+
+      if (gInsErr) {
+        showToast('Behörde/Gegner konnte nicht gespeichert werden: ' + gInsErr.message, 'error');
+        return;
+      }
 
       const displayAP = apName || apAbt || '';
       setGegnerName(gegnerPrompt.obj.name);
@@ -804,7 +950,11 @@ export function useAktenScannerImport({
           if (!existing.email && newMail) gUpdates.email = newMail;
 
           if (Object.keys(gUpdates).length > 0) {
-            await supabase.from('gegner').update(gUpdates).eq('id', existing.id);
+            const { error: gUpdErr } = await supabase.from('gegner').update(gUpdates).eq('id', existing.id);
+            if (gUpdErr) {
+              showToast('Kontakt-Update im CRM fehlgeschlagen: ' + gUpdErr.message, 'error');
+              return;
+            }
             showToast(`Neuer Kontakt bei "${existing.name}" im CRM gespeichert & zugewiesen!`, 'success');
           } else {
             showToast(`Gegner "${existing.name}" zugewiesen.`, 'success');
