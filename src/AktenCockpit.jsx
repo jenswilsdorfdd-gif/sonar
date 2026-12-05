@@ -212,7 +212,7 @@ export default function AktenCockpit({
 
   // Öffnet die Akten-Maske automatisch, sobald Daten per KI-Scanner, Python-Import-Queue, Klick in der Liste, Alarm oder Prüf-Center geladen werden
   const hasActiveFormPayload = Boolean(
-    selectedAkteId ||
+    (modus === 'bestehend' && selectedAkteId) ||
     thema.trim() ||
     briefEntwurf.trim() ||
     rawText.trim() ||
@@ -583,7 +583,7 @@ export default function AktenCockpit({
     }, 80);
   };
 
-  // Öffnet den War-Room direkt aus einer bestehenden Akte / Fallakte heraus
+  // Öffnet den War-Room direkt aus einer bestehenden Akte / Fallakte heraus (inkl. Mandanten-Fax & Snapshots)
   const openWarRoomFromAkte = (targetAkte) => {
     if (!targetAkte) return;
     const histSorted = [...(targetAkte.akten_historie || [])].sort(
@@ -598,11 +598,36 @@ export default function AktenCockpit({
       if (crmMatch?.fax) crmFax = crmMatch.fax;
     }
 
+    let ownMandantFax = '';
+    if (targetAkte.unsere_firma && Array.isArray(mandanten)) {
+      const targetFirmaLow = String(targetAkte.unsere_firma).trim().toLowerCase();
+      const isBamTarget =
+        /\bbam\b/i.test(targetFirmaLow) ||
+        (/market/i.test(targetFirmaLow) && /(brand|brenn)/i.test(targetFirmaLow));
+      const matchedMandant = mandanten.find((m) => {
+        const mRaw = String(m?.firmenname || '').trim();
+        const mLow = mRaw.toLowerCase();
+        if (!mLow) return false;
+        if (mLow === targetFirmaLow || mLow.includes(targetFirmaLow) || targetFirmaLow.includes(mLow)) {
+          return true;
+        }
+        if (isBamTarget && (/\bbam\b/i.test(mRaw) || (/market/i.test(mRaw) && /(brand|brenn)/i.test(mRaw)))) {
+          return true;
+        }
+        return false;
+      });
+      if (matchedMandant?.fax) {
+        ownMandantFax = matchedMandant.fax;
+      }
+    }
+
     setActiveWarRoomDossier({
       akte_id: targetAkte.id,
+      is_demo_showcase: Boolean(targetAkte.is_demo_showcase),
       unser_zeichen: targetAkte.unser_zeichen || '',
       unsere_firma: targetAkte.unsere_firma || '',
       unser_ansprechpartner: targetAkte.unser_ansprechpartner || '',
+      unser_fax: ownMandantFax,
       aktenzeichen: targetAkte.aktenzeichen || '',
       kontakt: targetAkte.gegner_name || '',
       ansprechpartner: targetAkte.gegner_ansprechpartner || '',
@@ -611,7 +636,9 @@ export default function AktenCockpit({
       thema: targetAkte.thema || '',
       frist_extern: activeFristEntry?.frist_extern || '',
       brief_entwurf: latestHist?.brief_entwurf || 'Siehe vollständige Akten-Historie & Fallakte.',
-      raw_text: latestHist?.brief_entwurf || ''
+      raw_text: latestHist?.brief_entwurf || '',
+      mandanten_snapshot: Array.isArray(mandanten) ? mandanten : [],
+      gegner_snapshot: Array.isArray(gegnerListe) ? gegnerListe : []
     });
     setIsWarRoomOpen(true);
   };
@@ -708,15 +735,27 @@ export default function AktenCockpit({
   const activeAkteObj = modus === 'bestehend' && selectedAkteId ? akten.find((a) => a.id === selectedAkteId) : null;
   const fallakteModalObj = fallakteModalAkteId ? akten.find((a) => a.id === fallakteModalAkteId) || null : null;
 
-  // Kontextbezogener Zwillings-Hinweis: NUR anzeigen, wenn eine betroffene Alt-Akte konkret ausgewählt oder aufgeklappt ist (oder der Filter aktiv ist)
-  const relevanteDuplikatNummern = doppelteNummernListe.filter(([numStr, gruppe]) => {
+  // Strikt kontextbezogener Zwillings-Hinweis (Checkliste 1.4c):
+  // A. In der oberen Eingabemaske NUR, wenn gerade aktiv im Modus 'bestehend' eine betroffene Alt-Doppelakte geöffnet ist.
+  const activeFormDuplikatEntry = (() => {
+    if (!isFormOpen || modus !== 'bestehend' || !activeAkteObj || activeAkteObj.is_demo_showcase) {
+      return null;
+    }
+    const activeNum = parseAktenNummer(activeAkteObj.unser_zeichen);
+    if (activeNum === null) return null;
+    const padded = String(activeNum).padStart(4, '0');
+    const found = doppelteNummernListe.find(([numStr]) => numStr === padded);
+    if (!found) return null;
+    const schwesterAkten = found[1].filter((g) => g.id !== activeAkteObj.id);
+    return schwesterAkten.length > 0 ? { numStr: padded, alle: found[1], schwestern: schwesterAkten } : null;
+  })();
+
+  // B. Über der unteren Akten-Übersicht NUR, wenn die Liste geöffnet ist und eine sichtbare betroffene Alt-Akte aufgeklappt wurde (oder der #-Filter aktiv ist).
+  const sichtbareAktenIds = new Set(gefilterteAkten.map((a) => a.id));
+  const listeRelevanteDuplikatNummern = doppelteNummernListe.filter(([numStr, gruppe]) => {
     if (duplikatNummerFilter === numStr) return true;
-    return gruppe.some(
-      (g) =>
-        g.id === selectedAkteId ||
-        aufgeklappteAkten.includes(g.id) ||
-        g.id === fallakteModalAkteId
-    );
+    if (!isAktenListeOpen) return false;
+    return gruppe.some((g) => sichtbareAktenIds.has(g.id) && aufgeklappteAkten.includes(g.id));
   });
 
   // Kompakte Alarm-Zählung für den kleinen "Dringende Termine"-Hinweis in der offenen Akten-Maske
@@ -1154,6 +1193,61 @@ export default function AktenCockpit({
               </button>
             </div>
           </div>
+
+          {activeFormDuplikatEntry && (
+            <div
+              style={{
+                padding: '9px 14px',
+                borderRadius: '8px',
+                background: theme.hintBg,
+                border: `1px solid ${theme.hintBorder}`,
+                color: theme.textMain,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '10px',
+                textAlign: 'left',
+                fontSize: '12.5px'
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <Icon name="alert" size={15} style={{ color: theme.hintBorder, flexShrink: 0 }} />
+                <span>
+                  <strong>Historische Doppel-Nummer #{activeFormDuplikatEntry.numStr}:</strong> Parallel existiert{' '}
+                  {activeFormDuplikatEntry.schwestern
+                    .map((s) => `[${s.unser_zeichen || '---'}] (${s.gegner_name || 'Gegenseite'})`)
+                    .join(', ')}{' '}
+                  – bitte auf Firmenkürzel &amp; Gegner achten.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const isAlreadyFiltered = duplikatNummerFilter === activeFormDuplikatEntry.numStr;
+                  setDuplikatNummerFilter(isAlreadyFiltered ? null : activeFormDuplikatEntry.numStr);
+                  setIsAktenListeOpen(true);
+                }}
+                style={{
+                  background:
+                    duplikatNummerFilter === activeFormDuplikatEntry.numStr ? theme.hintBorder : 'transparent',
+                  color:
+                    duplikatNummerFilter === activeFormDuplikatEntry.numStr ? '#020617' : theme.textMain,
+                  border: `1px solid ${theme.hintBorder}`,
+                  borderRadius: '999px',
+                  padding: '3px 10px',
+                  fontSize: '11.5px',
+                  fontWeight: 'bold',
+                  cursor: 'pointer'
+                }}
+              >
+                {duplikatNummerFilter === activeFormDuplikatEntry.numStr
+                  ? `✕ Filter #${activeFormDuplikatEntry.numStr} aufheben`
+                  : `#${activeFormDuplikatEntry.numStr} (${activeFormDuplikatEntry.alle.length}x) in Liste vergleichen`}
+              </button>
+            </div>
+          )}
+
           <AktenFormular
         theme={theme}
         btnTextColor={btnTextColor}
@@ -1278,7 +1372,7 @@ export default function AktenCockpit({
 
       {/* --- AKTEN-ÜBERSICHT & SHOWCASE-MUSTERAKTEN --- */}
       <div data-help="akten_liste_overview" style={{ width: '100%' }}>
-        {(isAktenListeOpen || isFormOpen || Boolean(duplikatNummerFilter)) && relevanteDuplikatNummern.length > 0 && (
+        {(isAktenListeOpen || Boolean(duplikatNummerFilter)) && listeRelevanteDuplikatNummern.length > 0 && (
           <div
             style={{
               marginTop: '8px',
@@ -1302,7 +1396,7 @@ export default function AktenCockpit({
               <span>
                 <strong>Hinweis zu dieser Führungsnummer:</strong> Für diese Alt-Nummer existiert ein zweiter Vorgang – bitte auf Firmenkürzel &amp; Gegenpartei achten:
               </span>
-              {relevanteDuplikatNummern.map(([numStr, gruppe]) => {
+              {listeRelevanteDuplikatNummern.map(([numStr, gruppe]) => {
                 const isSelected = duplikatNummerFilter === numStr;
                 return (
                   <button
