@@ -9,6 +9,8 @@ import {
   calculateKSchGFTE,
   findMatchingBranches
 } from './config/sonarComplianceRules';
+import { isFullAccessSession } from './config/authRoles';
+import MandantSignaturePad from './MandantSignaturePad';
 
 const OWNER_USER_ID = 'ea175141-2c03-4f93-ba1b-392570229cb2';
 const OWNER_DEFAULT_FAX = '035185074535';
@@ -43,6 +45,10 @@ const DEFAULT_COMPLIANCE_PROFILE = {
 
 export default function FirmenTresor({ session, theme, mandanten, ladeDaten, showToast, suchbegriff }) {
   const isOwnerUser = session?.user?.id === OWNER_USER_ID;
+  const hasFullAccess = isFullAccessSession(session);
+
+  const [companySlotState, setCompanySlotState] = useState(null);
+  const [slotRequestSending, setSlotRequestSending] = useState(false);
 
   const [laedt, setLaedt] = useState(false);
   const [uploadingMandantId, setUploadingMandantId] = useState(null);
@@ -59,6 +65,92 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
     }
   }, [suchbegriff]);
 
+  useEffect(() => {
+    let active = true;
+    const fetchSlotState = async () => {
+      if (!session?.user?.id) return;
+      try {
+        const { data, error } = await supabase.rpc('get_my_company_slot_state', {
+          p_user_id: session.user.id
+        });
+        if (!error && data && active) {
+          setCompanySlotState(data);
+        }
+      } catch (_e) {
+        // Stilles Fallback
+      }
+    };
+    fetchSlotState();
+    return () => {
+      active = false;
+    };
+  }, [session?.user?.id, mandanten.length]);
+
+  const formatMobileMandantTitle = (firmenname, rechtsform) => {
+    const fn = String(firmenname || '').trim();
+    const rf = String(rechtsform || '').trim();
+    if (!rf) return fn;
+    if (fn.toLowerCase().includes(`(${rf.toLowerCase()})`)) return fn;
+    return `${fn} (${rf})`;
+  };
+
+  const handleRequestExtraCompanySlot = async () => {
+    if (!session?.user?.id || slotRequestSending) return;
+    setSlotRequestSending(true);
+    try {
+      const nowIso = new Date().toISOString();
+      const userEmail = session.user.email || '';
+      const primaryMandant = mandanten[0] || null;
+      const senderCompany = m_firmenname.trim() || primaryMandant?.firmenname || 'Mandant';
+      const senderName = m_ansprechpartner.trim() || primaryMandant?.ansprechpartner || userEmail;
+      const usedCnt = companySlotState?.used_companies ?? mandanten.length;
+      const effLim = companySlotState?.effective_limit ?? 1;
+      const tierLbl = String(companySlotState?.tier_id || 'bronze').toUpperCase();
+
+      const msgText = [
+        '🏢 ANFRAGE: ZUSÄTZLICHER EINZEL-FIRMEN-SLOT IM REITER „WIR“',
+        '============================================================',
+        `Account-E-Mail:      ${userEmail}`,
+        `Ansprechpartner:     ${senderName}`,
+        `Bestehendes Konto:   ${primaryMandant?.firmenname || '-'}`,
+        `Gewünschte Firma:    ${m_firmenname.trim() || '(Noch nicht eingetragen)'}`,
+        `Aktueller Tarif:     ${tierLbl} (${usedCnt} / ${effLim} Firmen-Slots belegt)`,
+        'Bitte 1 weiteren Einzel-Firmen-Slot (extra_company_slots) freischalten.'
+      ].join('\n');
+
+      const { error } = await supabase.from('support_tickets').insert([
+        {
+          user_id: session.user.id,
+          user_email: userEmail,
+          user_name: senderName,
+          user_firma: senderCompany,
+          ticket_type: 'sales_upgrade',
+          subject: `[FIRMEN-SLOT ANFRAGE] Weiteres Unternehmen im Tresor (${senderCompany})`,
+          status: 'open',
+          messages: [
+            {
+              id: 'msg_' + Date.now(),
+              sender: 'user',
+              sender_name: senderName,
+              text: msgText,
+              created_at: nowIso
+            }
+          ],
+          unread_by_owner: true,
+          unread_by_user: false,
+          created_at: nowIso,
+          updated_at: nowIso
+        }
+      ]);
+      if (error) throw new Error(error.message);
+      showToast('Anfrage für weiteren Einzel-Firmen-Slot wurde an den Support übermittelt – wir schalten ihn kurzfristig frei!', 'success');
+    } catch (err) {
+      showToast('Anfrage konnte nicht gesendet werden: ' + (err.message || err), 'error');
+    } finally {
+      setSlotRequestSending(false);
+    }
+  };
+
   // Welches fehlende Pflichtdokument im Formular bzw. in der Mandantenliste gerade per Klick aufgeklappt ist
   const [selectedMissingDocId, setSelectedMissingDocId] = useState(null);
   const [expandedRowMissingDoc, setExpandedRowMissingDoc] = useState({});
@@ -70,6 +162,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
   const [m_telefon, setM_telefon] = useState('');
   const [m_fax, setM_fax] = useState(isOwnerUser ? OWNER_DEFAULT_FAX : '');
   const [m_email, setM_email] = useState('');
+  const [m_signatur_url, setM_signatur_url] = useState('');
 
   // 2. Gewerbe-, Register- & Steuernummern
   const [m_steuernummer, setM_steuernummer] = useState('');
@@ -372,6 +465,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
     setM_telefon(cleanVal(m.telefon) || '');
     setM_fax(cleanVal(m.fax) || (isOwnerUser ? OWNER_DEFAULT_FAX : ''));
     setM_email(cleanVal(m.email) || '');
+    setM_signatur_url(cleanVal(m.signatur_url) || '');
     setM_steuernummer(cleanVal(m.steuernummer) || '');
     setM_ust_id(cleanVal(m.ust_id) || '');
     setM_betriebsnummer(cleanVal(m.betriebsnummer) || '');
@@ -437,6 +531,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
     setM_telefon('');
     setM_fax(isOwnerUser ? OWNER_DEFAULT_FAX : '');
     setM_email('');
+    setM_signatur_url('');
     setM_steuernummer('');
     setM_ust_id('');
     setM_wirtschafts_id('');
@@ -519,13 +614,15 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
         const updatedUrls = currentUrls ? `${currentUrls},${newUrlWithLabel}` : newUrlWithLabel;
 
         await supabase.from('mandanten').update({ dokument_url: updatedUrls }).eq('id', mId);
-        await syncToGithub(
-          `${requiredLabelHash}_${sichererDateiname}.md`,
-          `Pflichtdokument (${requiredLabelHash}) für ${fName}`,
-          linkData.publicUrl,
-          'tresor_pflicht_doc',
-          showToast
-        );
+        if (isOwnerUser) {
+          await syncToGithub(
+            `${requiredLabelHash}_${sichererDateiname}.md`,
+            `Pflichtdokument (${requiredLabelHash}) für ${fName}`,
+            linkData.publicUrl,
+            'tresor_pflicht_doc',
+            showToast
+          );
+        }
 
         if (editMandantId === mId) {
           setM_existing_docs((prev) => [...prev, parseDocEntry(newUrlWithLabel)]);
@@ -547,6 +644,20 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
 
   const speichereMandant = async (e) => {
     e.preventDefault();
+    if (
+      !editMandantId &&
+      m_rechtsform !== 'Privat' &&
+      !hasFullAccess &&
+      companySlotState &&
+      !companySlotState.is_unlimited &&
+      !companySlotState.can_add_company
+    ) {
+      showToast(
+        `Firmen-Kontingent erreicht (${companySlotState.used_companies} von ${companySlotState.effective_limit} Unternehmen belegt). Bitte nutze oben den Button „+ Weiteren Einzel-Firmen-Slot anfragen“ oder wähle „Privat“.`,
+        'warning'
+      );
+      return;
+    }
     setLaedt(true);
 
     let alleUrls = [];
@@ -561,13 +672,16 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
           const baseInfo = `Stammdokument (${customLabel}) aus Firmen-Tresor. Firma: ${m_firmenname}`;
           await supabase.from('wissensdatenbank').insert([
             {
+              user_id: session.user.id,
               datei_name: `${customLabel} (${f.name})`,
               firma: m_firmenname || 'Allgemein',
               inhalt_text: `${baseInfo}\n\n${mdInhalt.substring(0, 3000)}...`,
               dokument_url: null
             }
           ]);
-          await syncToGithub(f.name, mdInhalt, null, null, showToast);
+          if (isOwnerUser) {
+            await syncToGithub(f.name, mdInhalt, null, null, showToast);
+          }
         } else {
           const sichererDateiname = f.name.replace(/[^a-zA-Z0-9.-]/g, '_');
           const dateiName = `m_${Date.now()}_${i}_${sichererDateiname}`;
@@ -644,15 +758,26 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
       bank_name: m_bank_name,
       ust_intervall: m_ust_intervall,
       dauerfrist: m_dauerfrist,
+      signatur_url: m_signatur_url ? m_signatur_url.trim() : null,
       dokument_url: finalDocs,
       compliance_profile: updatedComplianceProfile
     };
 
     if (editMandantId) {
-      await supabase.from('mandanten').update(payload).eq('id', editMandantId);
+      const { error: updErr } = await supabase.from('mandanten').update(payload).eq('id', editMandantId);
+      if (updErr) {
+        showToast('Fehler beim Speichern: ' + updErr.message, 'error');
+        setLaedt(false);
+        return;
+      }
       showToast('Änderungen im Firmen-Tresor gespeichert.', 'success');
     } else {
-      await supabase.from('mandanten').insert([payload]);
+      const { error: insErr } = await supabase.from('mandanten').insert([payload]);
+      if (insErr) {
+        showToast(insErr.message || 'Fehler beim Anlegen der Firma.', 'error');
+        setLaedt(false);
+        return;
+      }
       showToast('Neuer Mandant im Firmen-Tresor angelegt.', 'success');
     }
 
@@ -729,13 +854,16 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
       const baseInfo = `Nachträgliches Stammdokument (${chosenLabel}). Firma: ${fName}`;
       await supabase.from('wissensdatenbank').insert([
         {
+          user_id: session.user.id,
           datei_name: `${chosenLabel} (${file.name})`,
           firma: fName,
           inhalt_text: `${baseInfo}\n\n${mdInhalt.substring(0, 3000)}...`,
           dokument_url: null
         }
       ]);
-      await syncToGithub(file.name, mdInhalt, null, null, showToast);
+      if (isOwnerUser) {
+        await syncToGithub(file.name, mdInhalt, null, null, showToast);
+      }
       ladeDaten();
       showToast(`Stammdokument "${chosenLabel}" angehängt.`, 'success');
     } else {
@@ -974,6 +1102,46 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
       {isFormOpen && (
       <form onSubmit={speichereMandant} style={{ ...panelStyle, marginBottom: '20px' }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: '22px', textAlign: 'left' }}>
+          {!hasFullAccess && companySlotState && !companySlotState.is_unlimited && (
+            <div
+              style={{
+                padding: '12px 16px',
+                borderRadius: '10px',
+                background: !editMandantId && m_rechtsform !== 'Privat' && !companySlotState.can_add_company ? theme.hintBg : theme.inputBg,
+                border: `1px solid ${!editMandantId && m_rechtsform !== 'Privat' && !companySlotState.can_add_company ? theme.hintBorder : theme.border}`,
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '10px'
+              }}
+            >
+              <div style={{ fontSize: '12.5px', color: theme.textMain }}>
+                <strong>Unternehmens-Slots im Tresor:</strong> {companySlotState.used_companies} von {companySlotState.effective_limit} gewerblichen Unternehmen belegt
+                {companySlotState.extra_slots > 0 ? ` (inkl. +${companySlotState.extra_slots} Zusatz-Slot)` : ''}.
+                <span style={{ color: theme.textMuted }}> (Rechtsform „Privat“ belegt keinen Firmen-Slot.)</span>
+              </div>
+              {(!companySlotState.can_add_company && !editMandantId && m_rechtsform !== 'Privat') && (
+                <button
+                  type="button"
+                  disabled={slotRequestSending}
+                  onClick={handleRequestExtraCompanySlot}
+                  style={{
+                    background: theme.tresorAccent,
+                    color: btnTextColor,
+                    border: 'none',
+                    borderRadius: '6px',
+                    padding: '8px 14px',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    cursor: slotRequestSending ? 'wait' : 'pointer'
+                  }}
+                >
+                  {slotRequestSending ? 'Sende Anfrage...' : '+ Weiteren Einzel-Firmen-Slot anfragen'}
+                </button>
+              )}
+            </div>
+          )}
           
           {/* 1. ALLGEMEINE KONTAKTDATEN & RECHTSFORM */}
           <div
@@ -1043,6 +1211,16 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
               <label style={labelStyle}>E-Mail</label>
               <input value={m_email} onChange={(e) => setM_email(e.target.value)} style={inputStyle} />
             </div>
+
+            <MandantSignaturePad
+              session={session}
+              mandantId={editMandantId}
+              value={m_signatur_url}
+              onChange={setM_signatur_url}
+              isOwnerUser={isOwnerUser}
+              theme={theme}
+              showToast={showToast}
+            />
           </div>
 
           {/* 2. STEUERBERATER-ABFRAGE (WIE IN ELSTER) & STEUER-/REGISTERNUMMERN */}
@@ -1976,6 +2154,21 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                           {cp.rechtsform}
                           {!cp.compliance_disabled && cp.rechtsform !== 'Privat' ? ` • ${cp.headcount_total} MA` : ''}
                         </span>
+                        {(cleanVal(m.signatur_url) || isOwnerUser) && (
+                          <span
+                            style={{
+                              fontSize: '10px',
+                              padding: '2px 6px',
+                              borderRadius: '4px',
+                              background: 'rgba(16, 185, 129, 0.12)',
+                              border: '1px solid #10b981',
+                              color: '#10b981',
+                              fontWeight: 'bold'
+                            }}
+                          >
+                            {cleanVal(m.signatur_url) ? '✓ Signatur' : '✓ Standard-Signatur'}
+                          </span>
+                        )}
                       </div>
                       <span style={{ fontSize: '11px', color: theme.textMuted, display: 'flex', alignItems: 'center', gap: '6px' }}>
                         <Icon name="user" size={10} /> {cleanVal(m.ansprechpartner) || '-'}
@@ -1987,7 +2180,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                   <div className="tresor-mobile-only tresor-mobile-top">
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                       <strong style={{ color: theme.tresorAccent, fontSize: '14px' }}>
-                        {m.firmenname} ({cp.rechtsform})
+                        {formatMobileMandantTitle(m.firmenname, cp.rechtsform)}
                       </strong>
                       <span style={{ fontSize: '11px', color: theme.textMuted, display: 'flex', alignItems: 'center', gap: '6px' }}>
                         <Icon name="user" size={10} /> {cleanVal(m.ansprechpartner) || '-'}
