@@ -111,6 +111,22 @@ export function useAktenActions({
 }) {
   const effectiveFullAccess = Boolean(hasFullAccess || isOwnerAccount);
 
+  // Prüft für den primären Owner zuverlässig, ob es sich um BAM (Brand & Market GmbH i.L.) handelt
+  const isOwnerBamEntity = (firmaStr = '', emailStr = '', zeichenStr = '') => {
+    if (!isOwnerAccount) return false;
+    const f = String(firmaStr || '').trim().toLowerCase();
+    const e = String(emailStr || '').trim().toLowerCase();
+    const z = String(zeichenStr || '').trim().toLowerCase();
+    return (
+      /\bbam\b/i.test(f) ||
+      (f.includes('market') && (f.includes('brand') || f.includes('brenn'))) ||
+      e === 'bamgmbhdd@gmail.com' ||
+      e === 'bam@in.sonar-hub.de' ||
+      z.includes('-bam-') ||
+      z.startsWith('bam-')
+    );
+  };
+
   // Hilfsfunktion: Schreibt Einträge garantiert mit user_id in die wissensdatenbank und loggt etwaige RLS-/DB-Fehler sichtbar
   const insertWissensdatenbankSafe = async (entryObj) => {
     const uid = session?.user?.id || null;
@@ -406,9 +422,18 @@ export function useAktenActions({
       }
     }
 
+    const matchedAkteMandant =
+      mandanten.find((m) => fuzzyMatch(m.firmenname, akte.unsere_firma)) || mandanten[0] || null;
     const defaultSenderName = isOwnerAccount
       ? 'Jens Wilsdorf'
-      : akte.unsere_firma || mandanten[0]?.ansprechpartner || mandanten[0]?.firmenname || 'Geschäftsführung';
+      : sanitizeOwnContactName(
+          matchedAkteMandant?.ansprechpartner,
+          akte.gegner_ansprechpartner,
+          akte.gegner_name
+        ) ||
+        akte.unsere_firma ||
+        matchedAkteMandant?.firmenname ||
+        'Geschäftsführung';
     const template = `Sehr geehrte Damen und Herren,\n\nbezugnehmend auf unsere bisherige Korrespondenz in der obigen Angelegenheit bitten wir höflich um einen kurzen Sachstandsbericht, da wir bislang noch keine Rückmeldung erhalten haben.\n\nSollten Ihnen noch Unterlagen zur Bearbeitung fehlen, lassen Sie es uns bitte wissen.\n\nMit freundlichen Grüßen\n\n${safeOwnAp || defaultSenderName}`;
     setBriefEntwurf(template);
 
@@ -421,10 +446,20 @@ export function useAktenActions({
     if (!mId) return;
     const m = mandanten.find((x) => x.id === mId);
     if (m) {
+      const rawMail = String(m.email || '').trim();
+      const isBamRow = isOwnerBamEntity(m.firmenname, rawMail, '');
+      const resolvedMail =
+        isBamRow &&
+        (!rawMail ||
+          rawMail.toLowerCase() === 'jenswilsdorfdd@gmail.com' ||
+          rawMail.toLowerCase().endsWith('@in.sonar-hub.de'))
+          ? 'bamgmbhdd@gmail.com'
+          : rawMail;
+
       setUnsereFirma(m.firmenname || '');
       setUnserAnsprechpartner(m.ansprechpartner || '');
       setUnserTelefon(formatRufnummer(m.telefon || ''));
-      setUnserEmail(m.email || '');
+      setUnserEmail(resolvedMail);
     }
   };
 
@@ -1343,6 +1378,8 @@ export function useAktenActions({
       );
 
       const firmaSearch = (unsereFirma || '').toLowerCase().trim();
+      const isBamQuery = isOwnerBamEntity(unsereFirma, unserEmail, unserZeichen);
+
       const matchedMandant =
         mandanten.find((m) => {
           if (fuzzyMatch(m.firmenname, unsereFirma)) return true;
@@ -1356,25 +1393,59 @@ export function useAktenActions({
               return true;
             }
             if (firmaSearch === 'sbs' && mLow.includes('smartbizz')) return true;
-            if (firmaSearch === 'bam' && mLow.includes('brand')) return true;
+            if (
+              isBamQuery &&
+              (/\bbam\b/i.test(mLow) || (mLow.includes('market') && (mLow.includes('brand') || mLow.includes('brenn'))))
+            ) {
+              return true;
+            }
             if (firmaSearch === 'jw' && mLow.includes('jens wilsdorf')) return true;
           }
           return false;
         }) || (mandanten.length === 1 && !unsereFirma ? mandanten[0] : null);
 
+      const isBamActive =
+        isBamQuery ||
+        Boolean(matchedMandant && isOwnerBamEntity(matchedMandant.firmenname, matchedMandant.email, unserZeichen));
+
+      // Dynamische Mandanten-Unterschrift mit harter Schutzsperre für Jens' persönliche Signatur
+      const rawCandidateSig = String(matchedMandant?.signatur_url || SIGNATUR_URL || '').trim();
+      const effectiveSignatureUrl =
+        !isOwnerAccount && rawCandidateSig.toLowerCase().includes('jw-signum')
+          ? null
+          : rawCandidateSig || null;
+
+      const userLoginEmail = session?.user?.email ? String(session.user.email).trim() : '';
+      const rawProfilOrFormMail = String(unserEmail || matchedMandant?.email || '').trim();
+      let resolvedMandantEmail = rawProfilOrFormMail || null;
+
+      if (isBamActive) {
+        if (
+          !rawProfilOrFormMail ||
+          rawProfilOrFormMail.toLowerCase() === 'jenswilsdorfdd@gmail.com' ||
+          rawProfilOrFormMail.toLowerCase().endsWith('@in.sonar-hub.de')
+        ) {
+          resolvedMandantEmail = 'bamgmbhdd@gmail.com';
+        }
+      } else if (resolvedMandantEmail && resolvedMandantEmail.toLowerCase().endsWith('@in.sonar-hub.de')) {
+        resolvedMandantEmail = userLoginEmail || null;
+      }
+
       const mandantProfil = matchedMandant
         ? {
             ...matchedMandant,
-            email: matchedMandant.email || unserEmail || null,
+            email: resolvedMandantEmail || matchedMandant.email || unserEmail || null,
+            signatur_url: effectiveSignatureUrl,
             ansprechpartner:
               sanitizeOwnContactName(matchedMandant.ansprechpartner, faxZhd || gegnerAnsprechpartner, gegnerName) ||
               safeUnserAnsprechpartner ||
               null
           }
-        : unserEmail || safeUnserAnsprechpartner
+        : resolvedMandantEmail || safeUnserAnsprechpartner || effectiveSignatureUrl
         ? {
             firmenname: unsereFirma || null,
-            email: unserEmail || null,
+            email: resolvedMandantEmail || null,
+            signatur_url: effectiveSignatureUrl,
             ansprechpartner: safeUnserAnsprechpartner || null
           }
         : null;
@@ -1404,25 +1475,25 @@ export function useAktenActions({
         .replace(/\*\*(.*?)\*\*/g, '$1');
 
       const defaultFirmaName = isOwnerAccount
-        ? 'Jens Wilsdorf'
+        ? isBamActive
+          ? 'Brand & Market GmbH i.L.'
+          : 'Jens Wilsdorf'
         : matchedMandant?.firmenname || safeUnserAnsprechpartner || 'Mandant';
-      const userLoginEmail = session?.user?.email ? String(session.user.email).trim() : '';
-      const resolvedMandantEmail = String(matchedMandant?.email || unserEmail || '').trim() || null;
 
       const resolvedSenderFirma = unsereFirma || matchedMandant?.firmenname || defaultFirmaName;
 
-      // --- KANAL-WEICHE: CLOUD-FAX (sonar-send-fax) VS. E-MAIL (sonar-send-email) ---
+      // --- AKTIVES SESSION-JWT VORAB AUFLÖSEN (FÜR CLOUD-FAX & SAAS-TARIFPRÜFUNG IN SEND-EMAIL) ---
       let resData = null;
       let userAccessToken = session?.access_token || '';
+      try {
+        const { data: sessionData } = await supabase.auth.getSession();
+        if (sessionData?.session?.access_token) {
+          userAccessToken = sessionData.session.access_token;
+        }
+      } catch (_sessErr) {}
 
+      // --- KANAL-WEICHE: CLOUD-FAX (sonar-send-fax) VS. E-MAIL (sonar-send-email) ---
       if (versandArt === 'fax') {
-        try {
-          const { data: sessionData } = await supabase.auth.getSession();
-          if (sessionData?.session?.access_token) {
-            userAccessToken = sessionData.session.access_token;
-          }
-        } catch (_sessErr) {}
-
         if (!userAccessToken) {
           throw new Error('Keine aktive Benutzersitzung gefunden. Bitte kurz neu anmelden.');
         }
@@ -1445,7 +1516,7 @@ export function useAktenActions({
             gegnerAnsprechpartner: faxZhd || gegnerAnsprechpartner,
             unserZeichen: unserZeichen || null,
             akteId: modus !== 'neu' && selectedAkteId ? selectedAkteId : null,
-            signatureUrl: SIGNATUR_URL,
+            signatureUrl: effectiveSignatureUrl,
             extraAttachments: extraAttachments.length > 0 ? extraAttachments : undefined
           })
         });
@@ -1502,18 +1573,18 @@ export function useAktenActions({
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${supabase.supabaseKey}`
+            Authorization: `Bearer ${userAccessToken || supabase.supabaseKey}`
           },
           body: JSON.stringify({
             to: targetAddress,
             subject: betreff,
             text: cleanTextForPdf,
             versandArt: 'email',
-            isOwnerAccount: isOwnerAccount,           // true NUR für Jens (blaue Signatur & W&S/SBS-Footer)
+            isOwnerAccount: isOwnerAccount,           // true NUR für Jens (blaue Signatur & W&S/SBS/BAM-Footer)
             isFullAccessAccount: effectiveFullAccess, // true für Jens & Nico (echter Versand ohne Demo-Musterstempel)
             userLoginEmail: userLoginEmail,
-            mandantCopyEmail: resolvedMandantEmail,   // Kopie/BCC-Empfänger der jeweiligen Mandanten-Firma (z.B. WuS / SBS)
-            signatureUrl: SIGNATUR_URL,
+            mandantCopyEmail: resolvedMandantEmail,   // Kopie/BCC-Empfänger der jeweiligen Mandanten-Firma (WuS / SBS / BAM / Mandant)
+            signatureUrl: effectiveSignatureUrl,
             unsereFirma: resolvedSenderFirma,
             mandantProfil: mandantProfil,
             gegnerName: gegnerName,
