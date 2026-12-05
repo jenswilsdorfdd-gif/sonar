@@ -1,0 +1,642 @@
+import React, { useState, useEffect, useCallback } from 'react';
+import { supabase } from './supabaseClient';
+import Icon from './Icon';
+import { isFullAccessSession } from './config/authRoles';
+import { getActiveLegalOperator } from './config/sonarLegalConfig';
+
+// Sicheres HTML-Escaping für das druckfertige Art.-32-DSGVO-Prüfprotokoll
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function getStatusColors(status, isDarkMode) {
+  const norm = String(status || 'ok').toLowerCase();
+  if (norm === 'kritisch') {
+    return {
+      fg: isDarkMode ? '#fca5a5' : '#b91c1c',
+      border: '#ef4444',
+      bg: isDarkMode ? 'rgba(239, 68, 68, 0.14)' : '#fef2f2',
+      label: 'KRITISCH'
+    };
+  }
+  if (norm === 'warnung') {
+    return {
+      fg: isDarkMode ? '#fcd34d' : '#b45309',
+      border: '#f59e0b',
+      bg: isDarkMode ? 'rgba(245, 158, 11, 0.14)' : '#fffbeb',
+      label: 'HINWEIS'
+    };
+  }
+  return {
+    fg: isDarkMode ? '#6ee7b7' : '#047857',
+    border: '#10b981',
+    bg: isDarkMode ? 'rgba(16, 185, 129, 0.14)' : '#ecfdf5',
+    label: 'OK'
+  };
+}
+
+export default function SystemCheckupModal({
+  session,
+  theme,
+  isDarkMode,
+  isOpen,
+  onClose,
+  onLatestStatusChange,
+  desktopSplitActive,
+  showToast
+}) {
+  const hasAdminAccess = isFullAccessSession(session);
+  const legalOperator = getActiveLegalOperator();
+
+  const [logs, setLogs] = useState([]);
+  const [selectedLogId, setSelectedLogId] = useState(null);
+  const [loadingLogs, setLoadingLogs] = useState(false);
+  const [runningCheck, setRunningCheck] = useState(false);
+  const [batchProgress, setBatchProgress] = useState('');
+
+  const loadProtocols = useCallback(async () => {
+    if (!hasAdminAccess) return;
+    setLoadingLogs(true);
+    try {
+      const { data, error } = await supabase
+        .from('system_check_logs')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(25);
+
+      if (!error && Array.isArray(data)) {
+        setLogs(data);
+        if (data.length > 0) {
+          setSelectedLogId((prev) => (prev && data.some((d) => d.id === prev) ? prev : data[0].id));
+          if (typeof onLatestStatusChange === 'function') {
+            onLatestStatusChange(data[0].overall_status || 'ok');
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('Hinweis beim Laden der Prüfprotokolle:', err);
+    } finally {
+      setLoadingLogs(false);
+    }
+  }, [hasAdminAccess, onLatestStatusChange]);
+
+  useEffect(() => {
+    if (!hasAdminAccess) return;
+    loadProtocols();
+
+    const channel = supabase
+      .channel('sonar_system_check_logs_watch')
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'system_check_logs' }, () => {
+        loadProtocols();
+      })
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [hasAdminAccess, loadProtocols]);
+
+  useEffect(() => {
+    if (isOpen && hasAdminAccess) loadProtocols();
+  }, [isOpen, hasAdminAccess, loadProtocols]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e) => {
+      if (e.key === 'Escape' && !runningCheck) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, runningCheck, onClose]);
+
+  if (!hasAdminAccess || !isOpen) return null;
+
+  const activeLog = logs.find((l) => l.id === selectedLogId) || logs[0] || null;
+  const checksList = Array.isArray(activeLog?.checks_detail) ? activeLog.checks_detail : [];
+  const healedList = Array.isArray(activeLog?.self_healing_actions) ? activeLog.self_healing_actions : [];
+  const twinCheck = checksList.find((c) => c.key === 'pillar_5_twin_storage' || c.key === 'db_twin_index_preview');
+  const remainingTwins = Number(
+    twinCheck?.details?.remaining_missing_twins ?? twinCheck?.details?.missing_md_twins ?? 0
+  );
+
+  // Einzelner 6-Säulen-System-Check-up (inkl. bis zu 35 Auto-Heilungen)
+  const handleRunSingleCheckup = async () => {
+    if (runningCheck) return;
+    setRunningCheck(true);
+    setBatchProgress('Prüfe 6 System-Säulen & heile offene .md-Zwillinge...');
+    try {
+      const { data, error } = await supabase.functions.invoke('sonar-system-checkup', {
+        body: { heal_twins: true, heal_batch_size: 35, trigger_mode: 'manual' }
+      });
+      if (error || !data?.success) {
+        throw new Error(error?.message || data?.error || 'Check-up fehlgeschlagen');
+      }
+      await loadProtocols();
+      if (data.protocol?.id) setSelectedLogId(data.protocol.id);
+      if (typeof showToast === 'function') {
+        showToast(
+          `Prüfprotokoll ${data.protocol.protocol_number} erstellt (${String(data.protocol.overall_status || '').toUpperCase()}).`,
+          data.protocol.overall_status === 'kritisch' ? 'error' : 'success'
+        );
+      }
+    } catch (err) {
+      if (typeof showToast === 'function') {
+        showToast('Fehler beim System-Check-up: ' + (err.message || err), 'error');
+      }
+    } finally {
+      setRunningCheck(false);
+      setBatchProgress('');
+    }
+  };
+
+  // Mehrstufiger Durchlauf, um alle offenen historischen .md-Zwillinge in einem Rutsch auf 0 zu heilen
+  const handleRunFullTwinHeal = async () => {
+    if (runningCheck) return;
+    setRunningCheck(true);
+    let loops = 0;
+    let totalHealed = 0;
+    let lastProto = null;
+
+    try {
+      while (loops < 10) {
+        loops += 1;
+        setBatchProgress(`Auto-Heal Durchlauf ${loops} läuft (bisher ${totalHealed} .md-Zwillinge geheilt)...`);
+        const { data, error } = await supabase.functions.invoke('sonar-system-checkup', {
+          body: { heal_twins: true, heal_batch_size: 40, trigger_mode: 'manual_full_heal' }
+        });
+        if (error || !data?.success) {
+          throw new Error(error?.message || data?.error || 'Auto-Heal abgebrochen');
+        }
+        lastProto = data.protocol;
+        const healedNow = Number(lastProto?.auto_healed_count || 0);
+        totalHealed += healedNow;
+
+        const p5 = (lastProto?.checks_detail || []).find((c) => c.key === 'pillar_5_twin_storage');
+        const rem = Number(p5?.details?.remaining_missing_twins ?? 0);
+        if (rem === 0 || healedNow === 0) break;
+      }
+
+      await loadProtocols();
+      if (lastProto?.id) setSelectedLogId(lastProto.id);
+      if (typeof showToast === 'function') {
+        showToast(`Twin-Storage Komplett-Heilung abgeschlossen (${totalHealed} .md-Zwillinge synchronisiert).`, 'success');
+      }
+    } catch (err) {
+      if (typeof showToast === 'function') {
+        showToast('Fehler bei der Komplett-Heilung: ' + (err.message || err), 'error');
+      }
+    } finally {
+      setRunningCheck(false);
+      setBatchProgress('');
+    }
+  };
+
+  // Markdown-Download eines Prüfprotokolls
+  const handleDownloadMarkdown = (logRow) => {
+    if (!logRow) return;
+    const dt = new Date(logRow.created_at).toLocaleString('de-DE');
+    const cRows = Array.isArray(logRow.checks_detail) ? logRow.checks_detail : [];
+    const hRows = Array.isArray(logRow.self_healing_actions) ? logRow.self_healing_actions : [];
+
+    const md = [
+      `# FUNKTIONSKONTROLL- & WIRKSAMKEITS-PRÜFPROTOKOLL (${logRow.protocol_number})`,
+      `- **Rechtsgrundlage:** ${logRow.legal_basis || 'Art. 32 Abs. 1 lit. d DSGVO'}`,
+      `- **Systembetreiber:** ${legalOperator.companyName}`,
+      `- **Prüfzeitpunkt:** ${dt}`,
+      `- **Auslöser:** ${logRow.trigger_mode} (${logRow.triggered_by_email || 'System'})`,
+      `- **Gesamtergebnis:** ${String(logRow.overall_status || '').toUpperCase()} (${logRow.passed_checks}/${logRow.total_checks} OK, ${logRow.warning_checks} Hinweise, ${logRow.failed_checks} Kritisch, Dauer: ${logRow.duration_ms} ms)`,
+      `- **Automatisch geheilte Einträge:** ${logRow.auto_healed_count || 0}`,
+      '',
+      '## Einzelprüfung der System-Säulen',
+      ...cRows.map(
+        (c) =>
+          `- **[${String(c.status || '').toUpperCase()}] ${c.category || ''} – ${c.title || ''}** (${c.latency_ms ?? '-'} ms): ${c.message || ''}`
+      ),
+      ...(hRows.length > 0
+        ? [
+            '',
+            `## Durchgeführte Selbstheilungen (${hRows.length})`,
+            ...hRows.map((h) => `- \`${h.file}\` (Akte: ${h.akte || '-'}, Modus: ${h.mode || '-'})`)
+          ]
+        : [])
+    ].join('\n');
+
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `PRUEFPROTOKOLL_${logRow.protocol_number}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  // Druckfertige A4-Ansicht (PDF-Druck nach Art. 32 Abs. 1 lit. d DSGVO)
+  const handlePrintProtocol = (logRow) => {
+    if (!logRow) return;
+    const dt = new Date(logRow.created_at).toLocaleString('de-DE');
+    const cRows = Array.isArray(logRow.checks_detail) ? logRow.checks_detail : [];
+    const win = window.open('', '_blank', 'width=920,height=780');
+    if (!win) return;
+
+    const rowsHtml = cRows
+      .map(
+        (c) => `<tr>
+          <td><strong>${escapeHtml(c.category || '-')}</strong><br/>${escapeHtml(c.title || '-')}</td>
+          <td><strong>${escapeHtml(String(c.status || '').toUpperCase())}</strong></td>
+          <td>${escapeHtml(c.latency_ms != null ? `${c.latency_ms} ms` : '-')}</td>
+          <td>${escapeHtml(c.message || '')}</td>
+        </tr>`
+      )
+      .join('');
+
+    win.document.write(`<!doctype html><html lang="de"><head><meta charset="utf-8"/>
+      <title>Prüfprotokoll ${escapeHtml(logRow.protocol_number)}</title>
+      <style>
+        body { font-family: Arial, sans-serif; color: #0f172a; padding: 28px; font-size: 12.5px; line-height: 1.5; }
+        h1 { font-size: 18px; margin: 0 0 4px 0; }
+        .meta { background: #f8fafc; border: 1px solid #cbd5e1; padding: 12px 14px; border-radius: 6px; margin: 14px 0 18px 0; }
+        table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+        th, td { border: 1px solid #cbd5e1; padding: 8px 10px; text-align: left; vertical-align: top; }
+        th { background: #f1f5f9; font-size: 11.5px; text-transform: uppercase; }
+        .sig { margin-top: 42px; display: flex; justify-content: space-between; gap: 40px; }
+        .sig div { flex: 1; border-top: 1px solid #334155; padding-top: 6px; font-size: 11.5px; }
+      </style></head><body>
+      <h1>Technisches Funktionskontroll- &amp; TOM-Wirksamkeitsprotokoll</h1>
+      <div>Gemäß Art. 32 Abs. 1 lit. d DSGVO • ${escapeHtml(legalOperator.companyName)}</div>
+      <div class="meta">
+        <strong>Protokoll-Nr.:</strong> ${escapeHtml(logRow.protocol_number)} &nbsp;|&nbsp;
+        <strong>Zeitpunkt:</strong> ${escapeHtml(dt)} &nbsp;|&nbsp;
+        <strong>Dauer:</strong> ${escapeHtml(logRow.duration_ms)} ms<br/>
+        <strong>Auslöser:</strong> ${escapeHtml(logRow.trigger_mode)} (${escapeHtml(logRow.triggered_by_email || 'System')})<br/>
+        <strong>Gesamtbefund:</strong> ${escapeHtml(logRow.summary_text)}
+      </div>
+      <table><thead><tr><th>Prüfbereich</th><th>Status</th><th>Latenz</th><th>Feststellung / Nachweis</th></tr></thead>
+      <tbody>${rowsHtml}</tbody></table>
+      <div class="sig">
+        <div>Ort, Datum (${escapeHtml(new Date().toLocaleDateString('de-DE'))})</div>
+        <div>Geprüft / Freigegeben (Systemadministration / Geschäftsführung)</div>
+      </div>
+      <script>window.onload = function(){ window.print(); };</script>
+      </body></html>`);
+    win.document.close();
+  };
+
+  return (
+    <div
+      data-sonar-modal-root="true"
+      role="dialog"
+      aria-modal="true"
+      aria-label="System-Check-up und Funktionskontroll-Protokolle"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !runningCheck) onClose();
+      }}
+      style={{
+        position: 'fixed',
+        top: 0,
+        left: 0,
+        width: desktopSplitActive ? '66.666%' : '100%',
+        height: '100vh',
+        background: 'rgba(2, 6, 23, 0.82)',
+        zIndex: 10070,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: '16px'
+      }}
+    >
+      <div
+        style={{
+          background: theme.cardBg,
+          color: theme.textMain,
+          border: `1.5px solid ${theme.accent}`,
+          borderRadius: '14px',
+          width: '100%',
+          maxWidth: '980px',
+          maxHeight: '90vh',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
+          boxShadow: '0 24px 60px rgba(0,0,0,0.65)'
+        }}
+      >
+        {/* HEADER */}
+        <div
+          style={{
+            padding: '16px 20px',
+            borderBottom: `1px solid ${theme.border}`,
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '10px'
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <Icon name="shield" size={22} style={{ color: theme.accent }} />
+            <div>
+              <div style={{ fontWeight: 900, fontSize: '16px' }}>
+                SYSTEM-CHECK-UP &amp; PRÜFPROTOKOLLE (ART. 32 DSGVO)
+              </div>
+              <div style={{ fontSize: '12px', color: theme.textMuted }}>
+                Live-Funktionskontrolle, Mandanten-Isolationsprüfung &amp; automatische Selbstheilung
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              disabled={runningCheck}
+              onClick={handleRunSingleCheckup}
+              style={{
+                background: theme.accent,
+                color: isDarkMode ? '#020617' : '#ffffff',
+                border: 'none',
+                borderRadius: '8px',
+                padding: '9px 14px',
+                fontWeight: 900,
+                fontSize: '12.5px',
+                cursor: runningCheck ? 'wait' : 'pointer'
+              }}
+            >
+              {runningCheck ? 'Prüfung läuft...' : '⚡ Jetzt 6-Säulen-Check starten'}
+            </button>
+
+            <button
+              type="button"
+              disabled={runningCheck}
+              onClick={onClose}
+              style={{
+                background: 'transparent',
+                color: theme.textMuted,
+                border: `1px solid ${theme.border}`,
+                borderRadius: '8px',
+                padding: '8px 12px',
+                cursor: 'pointer',
+                fontWeight: 'bold'
+              }}
+            >
+              Schließen
+            </button>
+          </div>
+        </div>
+
+        {batchProgress && (
+          <div
+            style={{
+              padding: '10px 20px',
+              background: 'rgba(245, 158, 11, 0.14)',
+              borderBottom: '1px solid #f59e0b',
+              color: isDarkMode ? '#fde68a' : '#92400e',
+              fontSize: '12.5px',
+              fontWeight: 800
+            }}
+          >
+            ⏳ {batchProgress}
+          </div>
+        )}
+
+        {/* BODY */}
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            flex: 1,
+            overflowY: 'auto',
+            minHeight: 0
+          }}
+        >
+          {/* LINKS: PROTOKOLL-HISTORIE */}
+          <div
+            style={{
+              flex: '1 1 260px',
+              maxWidth: '310px',
+              borderRight: `1px solid ${theme.border}`,
+              padding: '14px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '8px'
+            }}
+          >
+            <div style={{ fontSize: '11.5px', fontWeight: 800, color: theme.textMuted, textTransform: 'uppercase' }}>
+              Gespeicherte Prüfprotokolle ({logs.length})
+            </div>
+
+            {loadingLogs && logs.length === 0 && (
+              <div style={{ fontSize: '12.5px', color: theme.textMuted }}>Lade Protokolle...</div>
+            )}
+
+            {logs.map((log) => {
+              const badge = getStatusColors(log.overall_status, isDarkMode);
+              const isSel = activeLog?.id === log.id;
+              return (
+                <button
+                  key={log.id}
+                  type="button"
+                  onClick={() => setSelectedLogId(log.id)}
+                  style={{
+                    textAlign: 'left',
+                    background: isSel ? badge.bg : theme.inputBg,
+                    border: `1.5px solid ${isSel ? badge.border : theme.border}`,
+                    borderRadius: '8px',
+                    padding: '9px 11px',
+                    cursor: 'pointer',
+                    color: theme.textMain,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '3px'
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                    <span style={{ fontFamily: 'monospace', fontSize: '11.5px', fontWeight: 800 }}>
+                      {log.protocol_number}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: '10px',
+                        fontWeight: 900,
+                        padding: '1px 6px',
+                        borderRadius: '999px',
+                        border: `1px solid ${badge.border}`,
+                        color: badge.fg
+                      }}
+                    >
+                      {badge.label}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: '11px', color: theme.textMuted }}>
+                    {new Date(log.created_at).toLocaleString('de-DE')} • {log.duration_ms} ms
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* RECHTS: DETAILANSICHT DES GEWÄHLTEN PROTOKOLLS */}
+          <div style={{ flex: '2 1 480px', padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            {!activeLog ? (
+              <div style={{ fontSize: '13px', color: theme.textMuted }}>
+                Noch kein Prüfprotokoll ausgewählt. Starte oben rechts den 6-Säulen-Check.
+              </div>
+            ) : (
+              <>
+                <div
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: '10px',
+                    background: theme.inputBg,
+                    border: `1px solid ${theme.border}`,
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: '10px'
+                  }}
+                >
+                  <div style={{ textAlign: 'left' }}>
+                    <div style={{ fontWeight: 900, fontSize: '13.5px' }}>{activeLog.summary_text}</div>
+                    <div style={{ fontSize: '11.5px', color: theme.textMuted, marginTop: '3px' }}>
+                      Protokoll: <strong>{activeLog.protocol_number}</strong> • Auslöser:{' '}
+                      {activeLog.triggered_by_email || activeLog.trigger_mode}
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      onClick={() => handlePrintProtocol(activeLog)}
+                      style={{
+                        background: 'transparent',
+                        color: theme.accent,
+                        border: `1px solid ${theme.accent}`,
+                        borderRadius: '7px',
+                        padding: '6px 11px',
+                        fontSize: '12px',
+                        fontWeight: 800,
+                        cursor: 'pointer'
+                      }}
+                    >
+                      🖨️ Drucken / PDF
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadMarkdown(activeLog)}
+                      style={{
+                        background: 'transparent',
+                        color: theme.textMain,
+                        border: `1px solid ${theme.border}`,
+                        borderRadius: '7px',
+                        padding: '6px 11px',
+                        fontSize: '12px',
+                        fontWeight: 700,
+                        cursor: 'pointer'
+                      }}
+                    >
+                      ⬇ .md Export
+                    </button>
+                  </div>
+                </div>
+
+                {remainingTwins > 0 && (
+                  <div
+                    style={{
+                      padding: '11px 14px',
+                      borderRadius: '9px',
+                      background: 'rgba(245, 158, 11, 0.12)',
+                      border: '1px solid #f59e0b',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: '10px',
+                      textAlign: 'left'
+                    }}
+                  >
+                    <div style={{ fontSize: '12.5px', color: theme.textMain }}>
+                      <strong>Selbstheilung bereit:</strong> Noch <strong>{remainingTwins}</strong> historische
+                      PDF-Einträge ohne <code>.md</code>-Indexzwilling gefunden.
+                    </div>
+                    <button
+                      type="button"
+                      disabled={runningCheck}
+                      onClick={handleRunFullTwinHeal}
+                      style={{
+                        background: '#f59e0b',
+                        color: '#020617',
+                        border: 'none',
+                        borderRadius: '7px',
+                        padding: '7px 12px',
+                        fontSize: '12px',
+                        fontWeight: 900,
+                        cursor: runningCheck ? 'wait' : 'pointer'
+                      }}
+                    >
+                      🔧 Alle restlichen .md-Zwillinge jetzt durchheilen
+                    </button>
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  {checksList.map((chk, idx) => {
+                    const st = getStatusColors(chk.status, isDarkMode);
+                    return (
+                      <div
+                        key={chk.key || idx}
+                        style={{
+                          padding: '11px 14px',
+                          borderRadius: '9px',
+                          background: theme.inputBg,
+                          borderLeft: `4px solid ${st.border}`,
+                          borderTop: `1px solid ${theme.border}`,
+                          borderRight: `1px solid ${theme.border}`,
+                          borderBottom: `1px solid ${theme.border}`,
+                          textAlign: 'left'
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                          <strong style={{ fontSize: '13px' }}>
+                            {chk.category} — {chk.title}
+                          </strong>
+                          <span style={{ fontSize: '11.5px', fontWeight: 900, color: st.fg }}>
+                            {st.label} {chk.latency_ms != null ? `(${chk.latency_ms} ms)` : ''}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: '12.5px', color: theme.textMuted, marginTop: '4px' }}>
+                          {chk.message}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {healedList.length > 0 && (
+                  <div
+                    style={{
+                      padding: '10px 14px',
+                      borderRadius: '8px',
+                      background: 'rgba(16, 185, 129, 0.1)',
+                      border: '1px solid #10b981',
+                      fontSize: '12px',
+                      textAlign: 'left'
+                    }}
+                  >
+                    <strong>✓ Automatisch geheilte .md-Zwillinge in diesem Lauf ({healedList.length}):</strong>{' '}
+                    {healedList
+                      .slice(0, 8)
+                      .map((h) => h.file)
+                      .join(', ')}
+                    {healedList.length > 8 ? ` (+${healedList.length - 8} weitere)` : ''}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
