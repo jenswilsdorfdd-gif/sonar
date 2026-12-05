@@ -6,6 +6,7 @@ import { checkPrivacyGateForWarRoom } from './utils/privacyMasker';
 import { extractFilename } from './utils';
 
 const MAX_DEMO_AKTEN_LIMIT = 10;
+const PAID_SAAS_TIERS = ['bronze', 'silber', 'gold', 'enterprise_byok', 'owner_unlimited'];
 
 export default function AktenFormular({
   theme,
@@ -111,8 +112,84 @@ export default function AktenFormular({
     boxSizing: 'border-box'
   };
 
-  // --- STRIKTE VOLLZUGANGS-ERKENNUNG (PRIMÄRER OWNER JENS + PARTNER-VOLLZUGANG NICO) ---
+  // --- DREISTUFIGE BERECHTIGUNGS-WEICHE: VOLLZUGANG (JENS & NICO) + AKTIVE SAAS-/BYOK-MANDANTEN VS. REINER DEMO-MODUS ---
   const isFullAccessUser = isFullAccessSession(session);
+  const [isPaidTenant, setIsPaidTenant] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const uid = session?.user?.id || '';
+    if (!uid || isFullAccessUser) {
+      setIsPaidTenant(false);
+      return () => {
+        active = false;
+      };
+    }
+
+    const resolveTenantTier = async () => {
+      try {
+        const [{ data: quotaRow }, { data: onbRow }, { data: byokRow }] = await Promise.all([
+          supabase
+            .from('tenant_quotas')
+            .select('tier_id, is_unlimited')
+            .eq('user_id', uid)
+            .maybeSingle(),
+          supabase
+            .from('customer_onboarding')
+            .select('*')
+            .eq('user_id', uid)
+            .maybeSingle(),
+          supabase
+            .from('tenant_ai_configs')
+            .select('is_active')
+            .eq('user_id', uid)
+            .eq('is_active', true)
+            .maybeSingle()
+        ]);
+
+        if (!active) return;
+
+        const tierLow = String(
+          quotaRow?.tier_id || onbRow?.selected_tier || onbRow?.tier_id || ''
+        )
+          .trim()
+          .toLowerCase();
+        const onbStatus = String(onbRow?.onboarding_status || onbRow?.status || '')
+          .trim()
+          .toLowerCase();
+
+        const paidDetected =
+          PAID_SAAS_TIERS.includes(tierLow) ||
+          Boolean(quotaRow?.is_unlimited) ||
+          Boolean(byokRow?.is_active) ||
+          ['active', 'completed', 'approved_paid', 'live'].includes(onbStatus);
+
+        setIsPaidTenant(paidDetected);
+      } catch (_err) {
+        // Stilles Fallback für reine Demo-Zugänge
+      }
+    };
+
+    resolveTenantTier();
+
+    const handleQuotaRefresh = () => {
+      resolveTenantTier();
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('sonar:quota-updated', handleQuotaRefresh);
+    }
+
+    return () => {
+      active = false;
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('sonar:quota-updated', handleQuotaRefresh);
+      }
+    };
+  }, [session?.user?.id, isFullAccessUser]);
+
+  const isUnlockedAccount = Boolean(isFullAccessUser || isPaidTenant);
+  const isDemoShowcaseLocked = Boolean(activeAkteObj?.is_demo_showcase) && !isFullAccessUser;
+  const isDemoMode = !isUnlockedAccount || isDemoShowcaseLocked;
 
   // --- CLICK-WRAP PFLICHT-BESTÄTIGUNG VOR VERSAND (HUMAN-IN-THE-LOOP: IMMER BEWUSST SETZEN!) ---
   const [isLegalConfirmed, setIsLegalConfirmed] = useState(false);
@@ -128,20 +205,74 @@ export default function AktenFormular({
   const versandEmailInputRef = useRef(null);
   const versandFaxInputRef = useRef(null);
 
-  // Blockiert Kopieren / Ausschneiden / Rechtsklick im Entwurfsfeld für Demo-Tester
+  // Intelligenter CRM-Abgleich für proaktive Selbsthilfe bei fehlender Gegen-E-Mail / Gegen-Faxnummer (Checkliste 1.4e)
+  const crmChannelMatch = (() => {
+    const targetNameRaw = String(gegnerName || activeAkteObj?.gegner_name || '').trim();
+    const targetApRaw = String(gegnerAnsprechpartner || activeAkteObj?.gegner_ansprechpartner || '').trim().toLowerCase();
+    if (!targetNameRaw || !Array.isArray(gegnerListe) || gegnerListe.length === 0) {
+      return { matchedGegner: null, suggestedEmail: '', suggestedFax: '', suggestedZhd: '' };
+    }
+
+    const normTarget = targetNameRaw.toLowerCase();
+    const matched =
+      gegnerListe.find((g) => String(g?.name || '').trim().toLowerCase() === normTarget) ||
+      gegnerListe.find((g) => {
+        const gLow = String(g?.name || '').trim().toLowerCase();
+        return gLow.length >= 4 && normTarget.length >= 4 && (gLow.includes(normTarget) || normTarget.includes(gLow));
+      }) ||
+      null;
+
+    if (!matched) {
+      return { matchedGegner: null, suggestedEmail: '', suggestedFax: '', suggestedZhd: '' };
+    }
+
+    let contacts = [];
+    try {
+      const parsed = typeof matched.notizen === 'string' ? JSON.parse(matched.notizen) : matched.notizen;
+      if (Array.isArray(parsed)) contacts = parsed;
+    } catch (_e) {}
+
+    let matchedContact = null;
+    if (targetApRaw && targetApRaw !== 'zentrale' && targetApRaw !== 'poststelle') {
+      matchedContact =
+        contacts.find((c) => {
+          const cName = String(c?.name || '').trim().toLowerCase();
+          const cAbt = String(c?.abteilung || '').trim().toLowerCase();
+          return (
+            (cName && (cName.includes(targetApRaw) || targetApRaw.includes(cName))) ||
+            (cAbt && (cAbt.includes(targetApRaw) || targetApRaw.includes(cAbt)))
+          );
+        }) || null;
+    }
+
+    const rawSugMail = String(
+      matchedContact?.email || matched.email || matched.email_zentrale || ''
+    ).trim();
+    const rawSugFax = matched.fax ? formatRufnummer(matched.fax) : '';
+    const rawSugZhd = String(matchedContact?.name || matchedContact?.abteilung || '').trim();
+
+    return {
+      matchedGegner: matched,
+      suggestedEmail: rawSugMail,
+      suggestedFax: rawSugFax,
+      suggestedZhd: rawSugZhd
+    };
+  })();
+
+  // Blockiert Kopieren / Ausschneiden / Rechtsklick im Entwurfsfeld NUR im reinen Demo-Modus (niemals für aktive SaaS-Mandanten!)
   const handleDemoCopyBlock = (e) => {
-    if (!isFullAccessUser) {
+    if (isDemoMode) {
       e.preventDefault();
       e.stopPropagation();
       if (typeof showToast === 'function') {
-        showToast('Kopieren, Markieren und Ausschneiden ist in der kostenfreien Demo-Version gesperrt.', 'warning');
+        showToast('Kopieren, Markieren und Ausschneiden ist in der kostenfreien Demo-Ansicht gesperrt.', 'warning');
       }
     }
   };
 
-  // Verhindert im Demo-Modus das blaue Markieren von Text im Textarea-Feld sofort
+  // Verhindert nur im reinen Demo-Modus das Markieren von Text im Textarea-Feld
   const handleDemoSelectBlock = (e) => {
-    if (!isFullAccessUser && e?.target) {
+    if (isDemoMode && e?.target) {
       try {
         if (e.target.selectionStart !== e.target.selectionEnd) {
           e.target.selectionEnd = e.target.selectionStart;
@@ -150,23 +281,23 @@ export default function AktenFormular({
     }
   };
 
-  // Blockiert Tastaturkürzel Strg+C, Strg+X und Strg+A im Textarea für Demo-Tester
+  // Blockiert Tastaturkürzel Strg+C, Strg+X und Strg+A im Textarea nur im reinen Demo-Modus
   const handleDemoKeyDownBlock = (e) => {
-    if (!isFullAccessUser && (e.ctrlKey || e.metaKey)) {
+    if (isDemoMode && (e.ctrlKey || e.metaKey)) {
       const k = (e.key || '').toLowerCase();
       if (k === 'c' || k === 'x' || k === 'a') {
         e.preventDefault();
         e.stopPropagation();
         if (typeof showToast === 'function') {
-          showToast('Tastatur-Kopieren ist in der kostenfreien Demo-Version gesperrt.', 'warning');
+          showToast('Tastatur-Kopieren ist in der kostenfreien Demo-Ansicht gesperrt.', 'warning');
         }
       }
     }
   };
 
-  // Führt den eigentlichen Versand aus (inkl. garantierter ASCII-MUSTER-Stempelung für reine Demo-Accounts)
+  // Führt den eigentlichen Versand aus (MUSTER-Stempel strikt nur im reinen Demo-Modus!)
   const executeActualVersand = (kanalTyp) => {
-    if (!isFullAccessUser && briefEntwurf && !briefEntwurf.includes('MUSTER / UNVERBINDLICHE DEMO-ANSICHT')) {
+    if (isDemoMode && briefEntwurf && !briefEntwurf.includes('MUSTER / UNVERBINDLICHE DEMO-ANSICHT')) {
       const stampedText = [
         '==========================================================================',
         '*** MUSTER / UNVERBINDLICHE DEMO-ANSICHT - NICHT ZUM VERSAND GEEIGNET ***',
@@ -185,7 +316,7 @@ export default function AktenFormular({
     handleResendVersand(kanalTyp);
   };
 
-  // Fängt Klick auf "E-Mail senden" oder "E-Fax" ab (inkl. Stammdaten-Pflichtschranke & 2-stufigem Demo-Warn-Pop-up)
+  // Fängt Klick auf "E-Mail senden" oder "E-Fax" ab (inkl. Stammdaten-Schranke, Empfänger-/Formatprüfung für ALLE & Demo-Warn-Pop-up)
   const handleProtectedVersand = (kanalTyp) => {
     const validMandanten = Array.isArray(mandanten)
       ? mandanten.filter((m) => m && String(m.firmenname || '').trim().length >= 2)
@@ -216,26 +347,88 @@ export default function AktenFormular({
       return;
     }
 
-    if (isFullAccessUser) {
-      executeActualVersand(kanalTyp);
+    // Proaktive Prüfung auf vorhandene & formal gültige Gegen-E-Mail / Gegen-Faxnummer (ohne Verlust des Prüf-Häkchens!)
+    const targetRecipient = kanalTyp === 'email' ? String(gegnerEmail || '').trim() : String(gegnerFax || '').trim();
+    const focusRecipientInput = () => {
+      const refEl = kanalTyp === 'email' ? versandEmailInputRef.current : versandFaxInputRef.current;
+      if (refEl) {
+        refEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        refEl.focus();
+      }
+    };
+
+    if (!targetRecipient) {
+      if (typeof showToast === 'function') {
+        if (kanalTyp === 'email') {
+          const crmHint = crmChannelMatch.suggestedEmail
+            ? ` (Tipp: Im CRM ist „${crmChannelMatch.suggestedEmail}“ hinterlegt – per 1-Klick übernehmbar)`
+            : '';
+          showToast(
+            isDemoMode
+              ? `Bitte trage zuerst eine Test-E-Mail-Adresse in „Versand-E-Mail (Gegner)“ ein!${crmHint}`
+              : `Kein E-Mail-Empfänger eingetragen: Bitte trage zuerst „Versand-E-Mail (Gegner)“ ein${crmHint}.`,
+            'warning'
+          );
+        } else {
+          const crmHint = crmChannelMatch.suggestedFax
+            ? ` (Tipp: Im CRM ist „${crmChannelMatch.suggestedFax}“ hinterlegt – per 1-Klick übernehmbar)`
+            : '';
+          showToast(
+            isDemoMode
+              ? `Bitte trage zuerst eine Test-Faxnummer in „Versand-Faxnummer (Gegner)“ ein!${crmHint}`
+              : `Keine Gegen-Faxnummer eingetragen: Bitte trage zuerst „Versand-Faxnummer (Gegner)“ ein${crmHint}.`,
+            'warning'
+          );
+        }
+      }
+      focusRecipientInput();
       return;
     }
 
-    const targetRecipient = kanalTyp === 'email' ? (gegnerEmail || '').trim() : (gegnerFax || '').trim();
-    if (!targetRecipient) {
-      if (typeof showToast === 'function') {
-        showToast(
-          kanalTyp === 'email'
-            ? 'Bitte trage zuerst eine Test-E-Mail-Adresse in das Feld "Versand-E-Mail (Gegner)" ein!'
-            : 'Bitte trage zuerst eine Test-Faxnummer in das Feld "Versand-Faxnummer (Gegner)" ein!',
-          'warning'
-        );
+    if (kanalTyp === 'email') {
+      const addrList = targetRecipient
+        .split(/[,;\s]+/)
+        .map((a) => a.trim())
+        .filter(Boolean);
+      const invalidAddr = addrList.find((a) => !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(a));
+      if (addrList.length === 0 || invalidAddr) {
+        if (typeof showToast === 'function') {
+          showToast(
+            `Ungültige Empfänger-E-Mail${invalidAddr ? ` („${invalidAddr}“)` : ''}: Bitte Schreibweise vor dem Versand korrigieren.`,
+            'warning'
+          );
+        }
+        focusRecipientInput();
+        return;
       }
-      if (kanalTyp === 'email' && versandEmailInputRef.current) {
-        versandEmailInputRef.current.focus();
-      } else if (kanalTyp === 'fax' && versandFaxInputRef.current) {
-        versandFaxInputRef.current.focus();
+
+      const loopAddr = addrList.find((a) => a.toLowerCase().endsWith('@in.sonar-hub.de'));
+      if (loopAddr) {
+        if (typeof showToast === 'function') {
+          showToast(
+            `Loop-Schutz aktiv: Eigene Eingangs-Postfächer (${loopAddr}) dürfen nicht als Versand-Empfänger eingetragen werden.`,
+            'error'
+          );
+        }
+        focusRecipientInput();
+        return;
       }
+    } else if (kanalTyp === 'fax') {
+      const faxDigits = targetRecipient.replace(/\D/g, '');
+      if (faxDigits.length < 6) {
+        if (typeof showToast === 'function') {
+          showToast(
+            `Unvollständige Gegen-Faxnummer („${targetRecipient}“): Bitte Vorwahl und Rufnummer prüfen.`,
+            'warning'
+          );
+        }
+        focusRecipientInput();
+        return;
+      }
+    }
+
+    if (!isDemoMode) {
+      executeActualVersand(kanalTyp);
       return;
     }
 
@@ -500,11 +693,11 @@ export default function AktenFormular({
     }
   };
 
-  // Prüft nur für reine Demo-Tester (!isFullAccessUser) das löschsichere 10-Vorgänge-Kontingent und delegiert danach an useAktenActions
+  // Prüft strikt NUR für reine Demo-Tester (!isUnlockedAccount) das löschsichere 10-Vorgänge-Kontingent (aktive SaaS-/BYOK-Mandanten sind frei!)
   const handleProtectedSubmit = async (e) => {
     e.preventDefault();
 
-    if (!isFullAccessUser && modus === 'neu') {
+    if (!isUnlockedAccount && modus === 'neu') {
       try {
         const { count: aktenCount } = await supabase
           .from('akten')
@@ -519,6 +712,13 @@ export default function AktenFormular({
 
         const usedTotal = Math.max(aktenCount || 0, logCount || 0);
         if (usedTotal >= MAX_DEMO_AKTEN_LIMIT) {
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent('sonar:open-upgrade-modal', {
+                detail: { source: 'akte_create_demo_limit', used: usedTotal }
+              })
+            );
+          }
           showToast(
             `Demo-Limit erreicht: In der kostenfreien Testversion können maximal ${MAX_DEMO_AKTEN_LIMIT} Vorgänge angelegt werden (auch das Löschen von Akten setzt den Zähler nicht zurück).`,
             'error'
@@ -580,7 +780,7 @@ export default function AktenFormular({
   return (
     <>
       {/* --- ZWEISTUFIGES SICHERHEITS-WARN-MODAL FÜR REINE DEMO-TESTER VOR E-MAIL- / FAX-VERSAND --- */}
-      {!isFullAccessUser && demoVersandWarningStep > 0 && (
+      {isDemoMode && demoVersandWarningStep > 0 && (
         <div
           style={{
             position: 'fixed',
@@ -1188,11 +1388,163 @@ export default function AktenFormular({
         {/* --- VERSAND-COCKPIT & SCHREIBFENSTER --- */}
         <div style={{ background: theme.inputBg, padding: '20px', border: `1px solid ${theme.border}`, borderRadius: '8px', marginTop: '25px', textAlign: 'left' }}>
 
-          {/* --- EMPFÄNGER-ROUTING (E-MAIL, FAX & Z. HD.) --- */}
+          {/* --- EMPFÄNGER-ROUTING (E-MAIL, FAX & Z. HD. INKL. PROAKTIVER SELBSTHILFE & CRM-AUTOFILL) --- */}
           <div
             data-help="akten_versand_adressen"
             style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: '15px', marginBottom: '20px', padding: '15px', background: theme.cardBg, borderRadius: '8px', border: `1px dashed ${theme.border}` }}
           >
+            {(() => {
+              const hasEmail = Boolean((gegnerEmail || '').trim());
+              const hasFax = Boolean((gegnerFax || '').trim());
+              const draftStarted =
+                typ === 'Ausgang' || (briefEntwurf || '').trim().length >= 25 || isLegalConfirmed;
+              const canFillEmailFromCrm = !hasEmail && Boolean(crmChannelMatch.suggestedEmail);
+              const canFillFaxFromCrm = !hasFax && Boolean(crmChannelMatch.suggestedFax);
+
+              if (!hasEmail && !hasFax && (draftStarted || canFillEmailFromCrm || canFillFaxFromCrm)) {
+                return (
+                  <div
+                    style={{
+                      gridColumn: '1 / -1',
+                      padding: '10px 12px',
+                      borderRadius: '6px',
+                      background: 'rgba(245, 158, 11, 0.12)',
+                      border: '1px solid #f59e0b',
+                      color: theme.textMain,
+                      fontSize: '12.5px',
+                      lineHeight: '1.5',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      gap: '10px'
+                    }}
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
+                      <Icon name="alert" size={15} style={{ color: '#f59e0b', flexShrink: 0 }} />
+                      <span>
+                        <strong>Kein digitaler Empfängerkanal eingetragen:</strong> Für Direktversand per E-Mail oder Cloud-Fax bitte unten E-Mail oder Faxnummer der Gegenseite ergänzen <em>(für Post-/Portalversand genügt unten „+ In Akte abheften“)</em>.
+                      </span>
+                    </span>
+
+                    {(canFillEmailFromCrm || canFillFaxFromCrm) && (
+                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                        {canFillEmailFromCrm && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setGegnerEmail(crmChannelMatch.suggestedEmail);
+                              if (typeof showToast === 'function') {
+                                showToast(`CRM-E-Mail übernommen: ${crmChannelMatch.suggestedEmail}`, 'success');
+                              }
+                            }}
+                            style={{
+                              background: '#f59e0b',
+                              color: '#000000',
+                              border: 'none',
+                              borderRadius: '999px',
+                              padding: '4px 11px',
+                              fontSize: '11.5px',
+                              fontWeight: 800,
+                              cursor: 'pointer'
+                            }}
+                          >
+                            + E-Mail aus CRM übernehmen ({crmChannelMatch.suggestedEmail})
+                          </button>
+                        )}
+                        {canFillFaxFromCrm && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setGegnerFax(crmChannelMatch.suggestedFax);
+                              if (!faxZhd && crmChannelMatch.suggestedZhd) {
+                                setFaxZhd(crmChannelMatch.suggestedZhd);
+                              }
+                              if (typeof showToast === 'function') {
+                                showToast(`CRM-Faxnummer übernommen: ${crmChannelMatch.suggestedFax}`, 'success');
+                              }
+                            }}
+                            style={{
+                              background: theme.accent,
+                              color: btnTextColor,
+                              border: 'none',
+                              borderRadius: '999px',
+                              padding: '4px 11px',
+                              fontSize: '11.5px',
+                              fontWeight: 800,
+                              cursor: 'pointer'
+                            }}
+                          >
+                            + Fax aus CRM übernehmen ({crmChannelMatch.suggestedFax})
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+
+              if ((hasEmail || hasFax) && (canFillEmailFromCrm || canFillFaxFromCrm)) {
+                return (
+                  <div
+                    style={{
+                      gridColumn: '1 / -1',
+                      padding: '8px 12px',
+                      borderRadius: '6px',
+                      background: 'rgba(14, 165, 233, 0.08)',
+                      border: `1px dashed ${theme.accent}`,
+                      color: theme.textMain,
+                      fontSize: '12px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      gap: '8px'
+                    }}
+                  >
+                    <span>
+                      <strong>CRM-Ergänzung verfügbar</strong> für „{crmChannelMatch.matchedGegner?.name || gegnerName}“:
+                    </span>
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                      {canFillEmailFromCrm && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setGegnerEmail(crmChannelMatch.suggestedEmail);
+                            if (typeof showToast === 'function') {
+                              showToast(`CRM-E-Mail ergänzt: ${crmChannelMatch.suggestedEmail}`, 'success');
+                            }
+                          }}
+                          style={quickBtnStyle}
+                        >
+                          + E-Mail ergänzen ({crmChannelMatch.suggestedEmail})
+                        </button>
+                      )}
+                      {canFillFaxFromCrm && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setGegnerFax(crmChannelMatch.suggestedFax);
+                            if (!faxZhd && crmChannelMatch.suggestedZhd) {
+                              setFaxZhd(crmChannelMatch.suggestedZhd);
+                            }
+                            if (typeof showToast === 'function') {
+                              showToast(`CRM-Faxnummer ergänzt: ${crmChannelMatch.suggestedFax}`, 'success');
+                            }
+                          }}
+                          style={quickBtnStyle}
+                        >
+                          + Faxnummer ergänzen ({crmChannelMatch.suggestedFax})
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              }
+
+              return null;
+            })()}
+
             <div>
               <label style={{ ...labelStyle, color: theme.textMain }}>Versand-E-Mail (Gegner – mehrere mit , oder ; trennen)</label>
               <input
@@ -1377,6 +1729,16 @@ export default function AktenFormular({
                     return;
                   }
 
+                  const matchedOwnMandant = (Array.isArray(mandanten) ? mandanten : []).find((m) => {
+                    const mRaw = String(m?.firmenname || '').trim();
+                    const effLow = String(effectiveFirma || '').trim().toLowerCase();
+                    if (!mRaw || !effLow) return false;
+                    const mLow = mRaw.toLowerCase();
+                    if (mLow === effLow || mLow.includes(effLow) || effLow.includes(mLow)) return true;
+                    const isBam = (s) => /\bbam\b/i.test(s) || (/market/i.test(s) && /(brand|brenn)/i.test(s));
+                    return isBam(mRaw) && isBam(effLow);
+                  });
+
                   setActiveWarRoomDossier({
                     akte_id: selectedAkteId,
                     is_demo_showcase: Boolean(activeAkteObj?.is_demo_showcase),
@@ -1385,6 +1747,7 @@ export default function AktenFormular({
                     unser_ansprechpartner: unserAnsprechpartner || activeAkteObj?.unser_ansprechpartner || '',
                     unser_email: unserEmail || '',
                     unser_telefon: unserTelefon || '',
+                    unser_fax: matchedOwnMandant?.fax || '',
                     aktenzeichen: aktenzeichen || activeAkteObj?.aktenzeichen || '',
                     kontakt: effectiveGegner,
                     ansprechpartner: gegnerAnsprechpartner || activeAkteObj?.gegner_ansprechpartner || '',
@@ -1535,7 +1898,7 @@ export default function AktenFormular({
             <span>
               WICHTIGER HINWEIS (RDG / StBG): KI-generierte Entwürfe sind technische Textmuster zur internen Vorbereitung und stellen KEINE Rechts- oder Steuerberatung dar. Vor Versand eigenverantwortlich prüfen!
             </span>
-            {!isFullAccessUser && (
+            {isDemoMode && (
               <span style={{ background: '#0f172a', color: '#fbbf24', padding: '3px 8px', borderRadius: '4px', fontWeight: 'bold', fontSize: '11px', whiteSpace: 'nowrap' }}>
                 DEMO-KOPIERSCHUTZ & MUSTER-BRANDING AKTIV
               </span>
@@ -1548,9 +1911,9 @@ export default function AktenFormular({
             onCopy={handleDemoCopyBlock}
             onCut={handleDemoCopyBlock}
             onContextMenu={handleDemoCopyBlock}
-            style={{ position: 'relative', width: '100%', userSelect: isFullAccessUser ? 'text' : 'none', WebkitUserSelect: isFullAccessUser ? 'text' : 'none' }}
+            style={{ position: 'relative', width: '100%', userSelect: !isDemoMode ? 'text' : 'none', WebkitUserSelect: !isDemoMode ? 'text' : 'none' }}
           >
-            {!isFullAccessUser && (
+            {isDemoMode && (
               <div
                 style={{
                   pointerEvents: 'none',
@@ -1602,8 +1965,8 @@ export default function AktenFormular({
                 background: 'transparent',
                 position: 'relative',
                 zIndex: 1,
-                userSelect: isFullAccessUser ? 'text' : 'none',
-                WebkitUserSelect: isFullAccessUser ? 'text' : 'none'
+                userSelect: !isDemoMode ? 'text' : 'none',
+                WebkitUserSelect: !isDemoMode ? 'text' : 'none'
               }}
             />
           </div>
