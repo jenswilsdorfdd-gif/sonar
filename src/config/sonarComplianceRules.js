@@ -410,6 +410,15 @@ export const RECURRING_COMPLIANCE_DEADLINES = [
     warningText: 'Verspätete Abgabe triggert Verspätungszuschläge (§ 152 AO); Nichtabführung von Lohnsteuer führt zur persönlichen Haftung nach § 69 AO!'
   },
   {
+    id: 'ticker_elster_zugangsfiktion',
+    cycle: 'MONTHLY',
+    dueRule: '14-tägiger Kontroll-Rhythmus jeweils zum 01. und 15. des Monats (Schutz vor der 4-Tages-Zugangsfiktion ab 2026/2027)',
+    title: 'ELSTER-Postfach-Wecker: 14-tägige Bescheid-Kontrolle gegen Zugangsfiktion (§ 122a Abs. 4 AO)',
+    minHeadcount: 0,
+    legalBasis: '§ 122a Abs. 1 und Abs. 4 AO (i. d. F. PostModG / JStG), § 87a Abs. 6 AO, § 355 Abs. 1 AO',
+    warningText: 'ACHTUNG ZUGANGSFIKTION: Elektronisch in ELSTER bereitgestellte Steuerbescheide gelten am 4. Tag nach Bereitstellung kraft Gesetzes als bekanntgegeben – selbst wenn die unverbindliche Benachrichtigungs-E-Mail ausbleibt! Alle 14 Tage aktiv in „Mein ELSTER“ prüfen oder per 1-Klick als rollierende Wiedervorlage-Akte anlegen.'
+  },
+  {
     id: 'ticker_bg_lohnnachweis',
     cycle: 'YEARLY',
     month: 2,
@@ -753,7 +762,32 @@ export function resolveDynamicComplianceDeadline(deadlineRule, complianceProfile
     ? `Steuerberater (${complianceProfile.tax_advisor_name})`
     : 'Steuerberater';
 
-  // 1. Monatliche Fristen
+  // 1A. 14-tägiger ELSTER-Zugangsfiktion-Wecker (jeweils 01. & 15. des Monats, Wochenend-verschoben nach § 108 Abs. 3 AO)
+  if (deadlineRule.id === 'ticker_elster_zugangsfiktion') {
+    const candidate1 = shiftWeekendToMonday(new Date(currentYear, currentMonth, 1));
+    const candidate15 = shiftWeekendToMonday(new Date(currentYear, currentMonth, 15));
+    let nextDate = candidate1;
+    if (nextDate < today) {
+      nextDate = candidate15;
+    }
+    if (nextDate < today) {
+      nextDate = shiftWeekendToMonday(new Date(currentYear, currentMonth + 1, 1));
+    }
+    const daysLeft = Math.ceil((nextDate.getTime() - today.getTime()) / 86400000);
+    const dynamicWarning = hasStbAnnual
+      ? `Ab 2026/2027 greift bei elektronischer ELSTER-Bereitstellung die 4-Tages-Zugangsfiktion (§ 122a Abs. 4 AO) – eine fehlende Info-Mail hemmt die 1-Monats-Einspruchsfrist NICHT! Trotz ${stbLabel} alle 14 Tage eigenen ELSTER-Posteingang auf Direktbescheide prüfen (oder per 1-Klick als rollierende Wiedervorlage-Akte anlegen).`
+      : 'ACHTUNG ZUGANGSFIKTION (§ 122a Abs. 4 AO): Elektronisch bereitgestellte Steuerbescheide gelten am 4. Tag nach Bereitstellung automatisch als zugestellt – unabhängig davon, ob die ELSTER-Benachrichtigungsmail ankommt! Alle 14 Tage aktiv in „Mein ELSTER“ einloggen (oder per 1-Klick als rollierende 14-Tage-Wiedervorlage-Akte anlegen).';
+    return {
+      ...deadlineRule,
+      warningText: dynamicWarning,
+      isoDate: formatDateIsoLocal(nextDate),
+      formattedDate: formatDateDeLocal(nextDate),
+      daysLeft,
+      maxLeadDays: 16
+    };
+  }
+
+  // 1B. Monatliche Fristen
   if (deadlineRule.cycle === 'MONTHLY') {
     const dayOfMonth = deadlineRule.id === 'ticker_ustva_lst' ? 10 : 24;
     let nextDate = new Date(currentYear, currentMonth, dayOfMonth);
