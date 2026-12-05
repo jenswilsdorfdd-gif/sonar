@@ -70,6 +70,18 @@ export const SONAR_HELP_CATALOG = {
       'Die 3 schreibgeschützten Showcase-Musterakten (MUSTER-01 bis MUSTER-03) und die globalen Gerichts-Streams bleiben erhalten; das verbrauchte 10er-Testkontingent wird durch das Löschen nicht zurückgesetzt.'
   },
 
+  saas_quota_bar: {
+    id: 'saas_quota_bar',
+    module: 'Tarif- & Kontingentampel (SaaS)',
+    title: 'Live-Kontingente, 0-€-Kulanzpuffer & 1-Klick-Zusatzpakete',
+    whatIsIt:
+      'Ihre transparente Echtzeit-Übersicht für aktive SaaS-Tarife (Bronze, Silber, Gold) über alle drei Leistungssäulen: War-Room-Fälle (inkl. 24h-/6-Schritte-Fallbündelung), KI-Scans und Cloud-Fax-Seiten.',
+    whatHappens:
+      'Überwacht den Monatsstand nach dem 4-Stufen-Prinzip: Frühwarnung ab 80 % (Gelb), kostenfreie 1-Klick-Freischaltung des +50-%-Fair-Use-Kulanzpuffers bei 100 % (0 € für einmalige Arbeitsspitzen), Zwischenhinweis bei 125 % (Orange) und Schutzdeckel bei 150 % (Rot) – inklusive sofortiger 2-Klick-Nachbuchung unverfallbarer Einzelpakete (+10 War-Rooms, +100 KI-Scans, +100 Fax-Seiten).',
+    watchOut:
+      'Reguläre Monatskontingente setzen sich zum Monatsersten (Zeitzone Berlin) automatisch auf 0 zurück; gebuchte Zusatzpakete verfallen nicht am Monatsende und bleiben als Reserve erhalten.'
+  },
+
   // =========================================================================
   // 2. AKTEN-COCKPIT: RADAR, SCANNER & MAGIC IMPORT (AktenCockpit.jsx)
   // =========================================================================
@@ -83,6 +95,18 @@ export const SONAR_HELP_CATALOG = {
       'Klicken Sie auf den Namen eines Alarms, klappt unten sofort die passende Akte auf. Über das Aktionsmenü am Eintrag können Sie den Vorgang direkt in die Maske laden, nachhaken oder Termine verschieben.',
     watchOut:
       'Behördliche Notfristen niemals kommentarlos verschieben – nutzen Sie lieber den War-Room für einen fristwahrenden Verlängerungs- oder Aussetzungsantrag.'
+  },
+
+  akten_inbound_posteingang: {
+    id: 'akten_inbound_posteingang',
+    module: 'E-Mail-Posteingang (Inbound)',
+    title: 'Weitergeleitete E-Mails, Fax-Rückläufe & Datenschutz-Triage',
+    whatIsIt:
+      'Ihr mandantenfähiger E-Mail-Posteingang für eigene Annahmeadressen (*@in.sonar-hub.de) – empfängt weitergeleitete Behörden- und Geschäftsmails samt PDF-Anhängen sowie eingehende Telefaxe und Übertragungsberichte in Echtzeit.',
+    whatHappens:
+      'Mit „Jetzt prüfen & in Maske laden“ schwärzt Ihr Browser vorab vertrauliche Stammdaten lokal (SONAR_PRIV_...), liest E-Mail und PDF-Anhänge per KI aus, legt den .md-Zwilling an und füllt das Aktenformular fertig aus. Alternativ übernimmt „Ohne KI laden“ (0 Scans Verbrauch) die E-Mail direkt 1:1 samt automatischer Bestandsakten- und Vorversand-Erkennung ([FX-...]).',
+    watchOut:
+      'Über „Empfangsadressen“ kopieren Sie Ihre Weiterleitungsadresse mit einem Klick; Werbung oder Unwichtiges sortieren Sie über „Verwerfen“ ohne jeglichen KI-Kontingentverbrauch aus.'
   },
 
   akten_web_scanner: {
@@ -234,14 +258,14 @@ export const SONAR_HELP_CATALOG = {
 
   akten_btn_fax_send: {
     id: 'akten_btn_fax_send',
-    module: 'Direkt-Versand (Telefax)',
-    title: 'Schreiben als E-Fax übermitteln (Simple-Fax)',
+    module: 'Cloud-Fax & Auto-Sendebericht',
+    title: 'Schreiben als Cloud-Fax senden (inkl. automatischem PDF-Sendebericht)',
     whatIsIt:
-      'Übermittelt Ihren Schriftsatz als vollwertiges, mehrseitiges Telefax direkt an die eingetragene Behörden- oder Gerichts-Faxnummer.',
+      'Übermittelt Ihren Schriftsatz samt druckbaren PDF- und Bild-Anlagen über das mandantenfähige Cloud-Fax-Gateway direkt an die eingetragene Behörden- oder Gerichts-Faxnummer.',
     whatHappens:
-      'Baut ein formelles Telefax-PDF im DIN-A4-Format, sendet es über das Fax-Gateway, legt das versendete PDF im Storage ab und protokolliert den Ausgang automatisch in Akte und Fallakte.',
+      'Erzeugt ein mehrseitiges DIN-A4-Telefax mit Ihrer eigenen Absender-Kopfzeile (Seite X / Gesamt), bindet Ihre im Tresor hinterlegte Firmen-Unterschrift ein, zählt vorab exakt alle Seiten und vergibt eine eindeutige Tracking-Kennung ([FX-...]). Nach Übertragung wird der qualifizierte PDF-Sendebericht vollautomatisch zurückempfangen und direkt an Akte sowie Fallakte geheftet.',
     watchOut:
-      'Gerade bei fristgebundenen Einsprüchen und Anträgen gegenüber Behörden liefert das Fax vorab den schnellsten formellen Zugangsnachweis.'
+      'Gerade bei fristgebundenen Einsprüchen und Anträgen liefert das Cloud-Fax vorab den schnellsten formellen Zugangsnachweis (im kostenfreien Demo-Modus erzeugt das System eine 0-€-Vorschau-Simulation ohne echte Telefonnetz-Übertragung).'
   },
 
   akten_btn_termin_zahlung: {
@@ -455,6 +479,18 @@ export const SONAR_HELP_CATALOG = {
       'Die gewählte Rechtsform steuert automatisch die korrekte Organbezeichnung (z. B. Geschäftsführer vs. Geschäftsinhaber vs. Privatperson) in Schriftsätzen und Gesellschafterbeschlüssen. Bei Auswahl von „Privat“ werden gewerbliche Warnungen automatisch abgeschaltet.',
     watchOut:
       'Hinterlegen Sie hier Ihre offizielle Kanzlei-/Unternehmens-Faxnummer, damit Empfängerbehörden Rückantworten sauber zuordnen können.'
+  },
+
+  tresor_signatur: {
+    id: 'tresor_signatur',
+    module: 'Tresor – Digitale Unterschrift',
+    title: 'Mandantenisolierte Unterschrift für Briefe & Cloud-Faxe',
+    whatIsIt:
+      'Hinterlegt pro eigener Firma oder Person im Reiter „WIR“ eine individuelle digitale Unterschrift im geschützten Signatur-Speicher – wahlweise per Bild-Upload (PNG / JPG) oder direkt mit Maus bzw. Stift gezeichnet.',
+    whatHappens:
+      'Stellt beim Bild-Upload weißen Papierhintergrund auf Wunsch automatisch transparent frei, schneidet leere Ränder passgenau zu und setzt die Signatur beim E-Mail- und Cloud-Fax-Versand automatisch direkt unter die Grußformel dieser Firma.',
+    watchOut:
+      'Nach dem Hochladen oder Übernehmen einer gezeichneten Unterschrift bitte unten einmal auf „Änderungen speichern“ klicken, damit die Signatur dauerhaft am Firmenprofil hinterlegt ist.'
   },
 
   tresor_steuern_wz_2: {
