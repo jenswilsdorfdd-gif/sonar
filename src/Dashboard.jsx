@@ -12,6 +12,8 @@ import SupportCenterModal from './SupportCenterModal';
 import LegalModal, { applyCockpitA11yPreferences } from './LegalModal';
 import OnboardingConversionModal from './OnboardingConversionModal';
 import QuotaTrafficLightModal from './QuotaTrafficLightModal';
+import SystemCheckupModal from './SystemCheckupModal';
+import SaasSetupAssistantBar from './SaasSetupAssistantBar';
 import { getActiveLegalOperator } from './config/sonarLegalConfig';
 import { isFullAccessSession } from './config/authRoles';
 
@@ -44,6 +46,10 @@ export default function Dashboard({ session }) {
   // --- ZENTRALES SUPPORT-, FREIGABE- & TICKET-CENTER ---
   const [isSupportOpen, setIsSupportOpen] = useState(false);
   const [supportUnreadCount, setSupportUnreadCount] = useState(0);
+
+  // --- SYSTEM-CHECK-UP & FUNKTIONSKONTROLL-PROTOKOLLE (FÜR JENS & NICO) ---
+  const [isCheckupOpen, setIsCheckupOpen] = useState(false);
+  const [latestCheckStatus, setLatestCheckStatus] = useState(null);
 
   // --- STATE FÜR DAS AUSGELAGERTE 3-TAB RECHTS-MODAL ('impressum' | 'datenschutz' | 'haftung' | null) ---
   const [legalModalTab, setLegalModalTab] = useState(null);
@@ -805,6 +811,18 @@ export default function Dashboard({ session }) {
         showToast={showToast}
       />
 
+      {/* --- SYSTEM-CHECK-UP & PRÜFPROTOKOLL-ZENTRALE (JENS & NICO) --- */}
+      <SystemCheckupModal
+        session={session}
+        theme={theme}
+        isDarkMode={isDarkMode}
+        isOpen={isCheckupOpen}
+        onClose={() => setIsCheckupOpen(false)}
+        onLatestStatusChange={setLatestCheckStatus}
+        desktopSplitActive={desktopSplitActive}
+        showToast={showToast}
+      />
+
       {/* --- GLOBAL TOAST CONTAINER --- */}
       <div
         role="region"
@@ -907,6 +925,47 @@ export default function Dashboard({ session }) {
               >
                 <Icon name="trash" size={18} />
                 {!isMobile && <span>{resetLoading ? 'Bereinige...' : 'Demo zurücksetzen'}</span>}
+              </button>
+            )}
+
+            {/* SYSTEM-CHECK-UP & PRÜFPROTOKOLLE (FÜR JENS & NICO) */}
+            {hasFullAccess && (
+              <button
+                type="button"
+                data-sonar-help-ignore="true"
+                aria-pressed={isCheckupOpen}
+                aria-label="System-Check-up und Funktionskontroll-Protokolle öffnen"
+                title="6-Säulen System-Check-up & Art.-32-DSGVO-Prüfprotokolle öffnen"
+                onClick={() => setIsCheckupOpen(!isCheckupOpen)}
+                style={{
+                  ...getHeaderActionPillStyle(isCheckupOpen),
+                  position: 'relative',
+                  gap: isMobile ? '0' : '8px'
+                }}
+              >
+                <Icon name="shield" size={18} />
+                {!isMobile && <span>Check-up</span>}
+                {latestCheckStatus && (
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: '9px',
+                      height: '9px',
+                      borderRadius: '999px',
+                      background:
+                        latestCheckStatus === 'kritisch'
+                          ? '#ef4444'
+                          : latestCheckStatus === 'warnung'
+                          ? '#f59e0b'
+                          : '#10b981',
+                      boxShadow:
+                        latestCheckStatus === 'kritisch'
+                          ? '0 0 8px rgba(239, 68, 68, 0.85)'
+                          : 'none',
+                      flexShrink: 0
+                    }}
+                  />
+                )}
               </button>
             )}
 
@@ -1054,6 +1113,20 @@ export default function Dashboard({ session }) {
           theme={theme}
           isDarkMode={isDarkMode}
           mandanten={mandanten}
+          showToast={showToast}
+        />
+
+        {/* --- GEFÜHRTER 4-SCHRITTE-EINRICHTUNGS- & FRISTEN-ASSISTENT FÜR SAAS-MANDANTEN --- */}
+        <SaasSetupAssistantBar
+          session={session}
+          isPaidTenant={isPaidTenant}
+          hasFullAccess={hasFullAccess}
+          theme={theme}
+          isDarkMode={isDarkMode}
+          mandanten={mandanten}
+          akten={akten}
+          setActiveTab={setActiveTab}
+          onOpenSupport={() => setIsSupportOpen(true)}
           showToast={showToast}
         />
 
