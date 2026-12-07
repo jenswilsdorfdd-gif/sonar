@@ -3,13 +3,14 @@ import React, { useState, useMemo } from 'react';
 export const INBOUND_FILTER_ALL = '__all__';
 export const INBOUND_FILTER_UNLABELED = '__unlabeled__';
 
-// 6 feste, unlöschbare Standard-Labels (Key 'rechnung' dient zugleich als Brücke für Stufe 5.6)
+// 7 feste, unlöschbare Standard-Labels ('rechnung' für Stufe 5.6 Finanz-Brücke, 'technik' für Stufe 5.7 Technik-Routing)
 export const STANDARD_INBOUND_LABELS = [
   { key: 'ablage', name: 'Ablage', color: '#64748b', isSystem: true },
   { key: 'rechnung', name: 'Rechnung', color: '#f59e0b', isSystem: true },
   { key: 'behoerde_frist', name: 'Behörde / Frist', color: '#ef4444', isSystem: true },
   { key: 'vertrag', name: 'Vertrag', color: '#8b5cf6', isSystem: true },
   { key: 'steuer', name: 'Steuer', color: '#10b981', isSystem: true },
+  { key: 'technik', name: 'Technik', color: '#14b8a6', isSystem: true },
   { key: 'info', name: 'Info', color: '#0ea5e9', isSystem: true }
 ];
 
@@ -45,7 +46,7 @@ export function generateCustomLabelKey() {
   return `custom_${rand.toLowerCase()}`;
 }
 
-// Vereint die 6 Standard-Labels mit den nutzereigenen Labels aus public.inbound_custom_labels
+// Vereint die 7 Standard-Labels mit den nutzereigenen Labels aus public.inbound_custom_labels
 export function buildMergedLabelCatalog(customLabels = []) {
   const customMapped = (Array.isArray(customLabels) ? customLabels : []).map((row) => ({
     id: row.id,
@@ -223,7 +224,7 @@ export function InboundLabelFilterBar({
             Ohne Label ({unlabeledCount})
           </button>
 
-          {/* 6 Standard-Labels + eigene Mandanten-Labels */}
+          {/* 7 Standard-Labels + eigene Mandanten-Labels */}
           {catalog.map((lbl) => {
             const cnt = Number(countMap[lbl.key] || 0);
             const isSelected = activeLabelFilter === lbl.key;
@@ -316,7 +317,7 @@ export function InboundLabelFilterBar({
             <strong style={{ color: theme.textMain }}>
               Eigene Postfach-Labels verwalten (0 KI-Scans Verbrauch):
             </strong>{' '}
-            Die 6 Standard-Labels (Ablage, Rechnung, Behörde / Frist, Vertrag, Steuer, Info) sind fest integriert; hier kannst du beliebig eigene Ordner-Tags mit Wunschfarbe anlegen.
+            Die 7 Standard-Labels (Ablage, Rechnung, Behörde / Frist, Vertrag, Steuer, Technik, Info) sind fest integriert; hier kannst du beliebig eigene Ordner-Tags mit Wunschfarbe anlegen.
           </div>
 
           <form
@@ -539,7 +540,7 @@ export function InboundEmailLabelRow({
   const assignedKeys = Array.isArray(mail?.labels) ? mail.labels : [];
   const mailFirma = String(mail?.unsere_firma || '').trim().toLowerCase();
 
-  // Zeigt für diese Mail die 6 Standard-Labels + globale eigene Labels + passende Mandanten-Labels zuerst
+  // Zeigt für diese Mail die 7 Standard-Labels + globale eigene Labels + passende Mandanten-Labels zuerst
   const selectableLabels = useMemo(() => {
     return catalog.filter((lbl) => {
       if (lbl.isSystem || !lbl.unsere_firma) return true;
