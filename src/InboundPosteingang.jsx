@@ -34,6 +34,13 @@ import {
   InboundJunkRestoreActions,
   InboundBlocklistManagerPanel
 } from './inbound/InboundJunkModule';
+import {
+  resolveEffectiveHandoffTargets,
+  formatShortWorkspaceLabel,
+  InboundBridgeHeaderBar,
+  InboundEmailHandoffBadges,
+  InboundEmailBridgeActions
+} from './inbound/InboundManagementBridgeModule';
 
 const INBOUND_PAGE_STEP = 50;
 
@@ -113,6 +120,15 @@ export default function InboundPosteingang({
   const [openJunkMenuMailId, setOpenJunkMenuMailId] = useState(null);
   const [showBlocklistPanel, setShowBlocklistPanel] = useState(false);
 
+  // Stufe 5.6: 1-Klick- & Auto-Korrespondenz-Brücke ans SONAR_MANAGERCOCKPIT
+  const [bridgeContext, setBridgeContext] = useState({ enabled: false, workspaces: [] });
+  const [routingDefaults, setRoutingDefaults] = useState({
+    hqTaskAssignee: 'jens',
+    hqFinanceAssignee: 'nico'
+  });
+  const [mailBridgeOverrides, setMailBridgeOverrides] = useState({});
+  const [bridgeBusyMap, setBridgeBusyMap] = useState({});
+
   const [isOpen, setIsOpen] = useState(false);
   const [expandedPreviewId, setExpandedPreviewId] = useState(null);
   const [processingId, setProcessingId] = useState(null);
@@ -141,6 +157,77 @@ export default function InboundPosteingang({
   useEffect(() => {
     activeLabelFilterRef.current = activeLabelFilter;
   }, [activeLabelFilter]);
+
+  // Stufe 5.6: Gespeicherte HQ-Zuständigkeits-/Urlaubs-Präferenz pro User laden
+  useEffect(() => {
+    if (!userId || typeof window === 'undefined') {
+      setRoutingDefaults({ hqTaskAssignee: 'jens', hqFinanceAssignee: 'nico' });
+      return;
+    }
+    try {
+      const saved = window.localStorage.getItem(`sonar_bridge_routing_${userId}`);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        setRoutingDefaults({
+          hqTaskAssignee: parsed?.hqTaskAssignee === 'nico' ? 'nico' : 'jens',
+          hqFinanceAssignee: parsed?.hqFinanceAssignee === 'jens' ? 'jens' : 'nico'
+        });
+      } else {
+        setRoutingDefaults({ hqTaskAssignee: 'jens', hqFinanceAssignee: 'nico' });
+      }
+    } catch (_e) {
+      setRoutingDefaults({ hqTaskAssignee: 'jens', hqFinanceAssignee: 'nico' });
+    }
+  }, [userId]);
+
+  const handleChangeRoutingDefaults = useCallback(
+    (nextDefaults) => {
+      const normalized = {
+        hqTaskAssignee: nextDefaults?.hqTaskAssignee === 'nico' ? 'nico' : 'jens',
+        hqFinanceAssignee: nextDefaults?.hqFinanceAssignee === 'jens' ? 'jens' : 'nico'
+      };
+      setRoutingDefaults(normalized);
+      if (userId && typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(
+            `sonar_bridge_routing_${userId}`,
+            JSON.stringify(normalized)
+          );
+        } catch (_e) {}
+      }
+    },
+    [userId]
+  );
+
+  const handleChangeMailBridgeOverride = useCallback((mailId, nextOverride) => {
+    if (!mailId) return;
+    setMailBridgeOverrides((prev) => ({
+      ...prev,
+      [mailId]: nextOverride
+    }));
+  }, []);
+
+  // Stufe 5.6: Prüft serverseitig, ob dieser Account Zugriff auf Management-Workspaces besitzt
+  const loadBridgeContext = useCallback(async () => {
+    if (!userId) {
+      setBridgeContext({ enabled: false, workspaces: [] });
+      return;
+    }
+    try {
+      const { data, error } = await supabase.rpc('get_my_cockpit_management_bridge_context');
+      if (!error && data && typeof data === 'object' && data.enabled) {
+        setBridgeContext(data);
+      } else {
+        setBridgeContext({ enabled: false, workspaces: [] });
+      }
+    } catch (_err) {
+      setBridgeContext({ enabled: false, workspaces: [] });
+    }
+  }, [userId]);
+
+  useEffect(() => {
+    loadBridgeContext();
+  }, [loadBridgeContext]);
 
   const renderMailIcon = (size = 16) => (
     <svg
@@ -223,6 +310,8 @@ export default function InboundPosteingang({
     setActiveLabelFilter(INBOUND_FILTER_ALL);
     setOpenLabelPickerMailId(null);
     setOpenJunkMenuMailId(null);
+    setMailBridgeOverrides({});
+    setBridgeBusyMap({});
   }, [userId]);
 
   // Aktualisiert die exakten Badge-, Label- & Ruhe-Puffer-Zähler im Hintergrund
@@ -659,6 +748,142 @@ export default function InboundPosteingang({
     };
   }, [userId, loadInboundData, refreshLabelCounts, showToast]);
 
+  // Stufe 5.6: 1-Klick-Übergabe als Aufgabe in public.tasks (SONAR_MANAGERCOCKPIT)
+  const handleHandoffToTask = async (
+    emailRow,
+    { workspaceId, assigneeKey, priority = 'normal', dueDays = 2, customNote = '' } = {}
+  ) => {
+    if (!userId || !emailRow?.id || !bridgeContext?.enabled) return false;
+
+    manualSyncInFlightRef.current = true;
+    setBridgeBusyMap((prev) => ({ ...prev, [emailRow.id]: 'task' }));
+    try {
+      const { data: res, error } = await supabase.rpc('handoff_inbound_email_to_task', {
+        p_email_id: emailRow.id,
+        p_workspace_id: workspaceId || null,
+        p_assignee_key: assigneeKey || null,
+        p_priority: priority || 'normal',
+        p_due_days: Number.isFinite(dueDays) ? dueDays : 2,
+        p_custom_note: customNote ? String(customNote).trim() : null,
+        p_auto_archive: true
+      });
+
+      if (error) {
+        showToast('Aufgaben-Übergabe fehlgeschlagen: ' + error.message, 'error');
+        return false;
+      }
+
+      setOpenLabelPickerMailId(null);
+      await loadInboundData();
+
+      const wsShort = formatShortWorkspaceLabel(
+        res?.workspace_id || workspaceId,
+        bridgeContext.workspaces
+      );
+      const assigneeName = res?.assignee_name || 'Team';
+
+      if (res?.kept_open_due_to_frist) {
+        showToast(
+          `✓ Aufgabe an ${assigneeName} (${wsShort}) übergeben – Mail bleibt wegen „Behörde / Frist“ hier offen.`,
+          'success'
+        );
+      } else if (res?.updated_existing) {
+        showToast(
+          `✓ Aufgabe im Managercockpit (${wsShort} • ${assigneeName}) aktualisiert.`,
+          'success'
+        );
+      } else {
+        showToast(
+          `✓ Als Aufgabe an ${assigneeName} (${wsShort}) ins Managercockpit übergeben & archiviert.`,
+          'success'
+        );
+      }
+      return true;
+    } catch (err) {
+      showToast('Fehler bei der Aufgaben-Übergabe: ' + (err?.message || err), 'error');
+      return false;
+    } finally {
+      setBridgeBusyMap((prev) => {
+        const next = { ...prev };
+        delete next[emailRow.id];
+        return next;
+      });
+      manualSyncInFlightRef.current = false;
+    }
+  };
+
+  // Stufe 5.6 (Beschluss 2B): Vollautomatische Übergabe als Prüfbeleg an public.transactions
+  const handleHandoffToTransaction = async (
+    emailRow,
+    { workspaceId, assigneeKey, triggeredByLabel = false } = {}
+  ) => {
+    if (!userId || !emailRow?.id || !bridgeContext?.enabled) return false;
+
+    manualSyncInFlightRef.current = true;
+    setBridgeBusyMap((prev) => ({ ...prev, [emailRow.id]: 'tx' }));
+    try {
+      const { data: res, error } = await supabase.rpc('handoff_inbound_email_to_transaction', {
+        p_email_id: emailRow.id,
+        p_workspace_id: workspaceId || null,
+        p_assignee_key: assigneeKey || null,
+        p_amount: null,
+        p_direction: null,
+        p_auto_archive: true
+      });
+
+      if (error) {
+        showToast('Finanz-Übergabe fehlgeschlagen: ' + error.message, 'error');
+        return false;
+      }
+
+      setOpenLabelPickerMailId(null);
+      await loadInboundData();
+
+      const wsShort = formatShortWorkspaceLabel(
+        res?.workspace_id || workspaceId,
+        bridgeContext.workspaces
+      );
+      const assigneeName = res?.assignee_name || 'Finanzen';
+      const detectedNum = Number(res?.detected_amount || 0);
+      const amountInfo =
+        detectedNum > 0
+          ? `${detectedNum.toLocaleString('de-DE', {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2
+            })} €`
+          : 'Prüfbeleg';
+
+      const prefix = triggeredByLabel ? '✓ Label „Rechnung“ → ' : '✓ ';
+      if (res?.kept_open_due_to_frist) {
+        showToast(
+          `${prefix}Prüfbeleg (${amountInfo}) an Finanzen (${wsShort} • ${assigneeName}) übergeben – Mail bleibt wegen Frist offen.`,
+          'success'
+        );
+      } else if (res?.updated_existing) {
+        showToast(
+          `${prefix}Prüfbeleg (${amountInfo}) in Finanzen (${wsShort} • ${assigneeName}) aktualisiert.`,
+          'success'
+        );
+      } else {
+        showToast(
+          `${prefix}Als Prüfbeleg (${amountInfo}) in Finanzen (${wsShort} • ${assigneeName}) übergeben & archiviert.`,
+          'success'
+        );
+      }
+      return true;
+    } catch (err) {
+      showToast('Fehler bei der Rechnungs-Übergabe: ' + (err?.message || err), 'error');
+      return false;
+    } finally {
+      setBridgeBusyMap((prev) => {
+        const next = { ...prev };
+        delete next[emailRow.id];
+        return next;
+      });
+      manualSyncInFlightRef.current = false;
+    }
+  };
+
   // Stufe 5.5: 1-Klick-Junk-Markierung (inkl. optionalem Stummschalten von Absender oder Domain; 0 KI-Scans)
   const handleMarkEmailAsJunk = async (emailRow, blockScope = 'none') => {
     if (!userId || !emailRow?.id) return;
@@ -881,15 +1106,43 @@ export default function InboundPosteingang({
     setActiveLabelFilter(resolved);
   };
 
-  // Stufe 5.2: 1-Klick-Label auf einer E-Mail umschalten (0 KI-Scans)
+  // Stufe 5.2 + 5.6 (Beschluss 2B): 1-Klick-Label umschalten (bei Label "Rechnung" mit Auto-Finanz-Übergabe!)
   const handleToggleEmailLabel = async (emailRow, labelKey, forceAdd = null) => {
     if (!userId || !emailRow?.id || !labelKey) return;
+
+    const currentLabels = Array.isArray(emailRow.labels) ? emailRow.labels : [];
+    const normalizedKey = String(labelKey).trim().toLowerCase();
+    const willAddLabel =
+      typeof forceAdd === 'boolean' ? forceAdd : !currentLabels.includes(normalizedKey);
+
+    // Beschluss 2B: Jedes Anklicken des Labels "Rechnung" schiebt die E-Mail für Management-Mitglieder
+    // sofort ohne Rückfrage als offenen Prüfbeleg nach public.transactions!
+    if (
+      normalizedKey === 'rechnung' &&
+      willAddLabel &&
+      bridgeContext?.enabled &&
+      emailRow.status !== 'junk'
+    ) {
+      const targets = resolveEffectiveHandoffTargets(
+        emailRow,
+        bridgeContext,
+        routingDefaults,
+        mailBridgeOverrides[emailRow.id] || null
+      );
+      const handedOff = await handleHandoffToTransaction(emailRow, {
+        workspaceId: targets.workspaceId,
+        assigneeKey: targets.financeAssignee,
+        triggeredByLabel: true
+      });
+      if (handedOff) return;
+      // Falls die RPC ausnahmsweise scheitert, setzen wir unten zumindest das Postfach-Label normal
+    }
 
     labelMutationInFlightRef.current = true;
     try {
       const { data: updatedLabels, error } = await supabase.rpc('toggle_inbound_email_label', {
         p_email_id: emailRow.id,
-        p_label_key: labelKey,
+        p_label_key: normalizedKey,
         p_force_add: typeof forceAdd === 'boolean' ? forceAdd : null
       });
 
@@ -2341,6 +2594,16 @@ export default function InboundPosteingang({
   const quietModeConfigured = hasAnyQuietModeConfigured(mailboxes);
   const blockedSummary = collectBlockedSendersSummary(mailboxes);
 
+  // Passt die Zähler der Schnellfilter-Leiste nahtlos auch für den 3. Reiter „Junk / Spam“ an
+  const effectiveLabelCountsForBar =
+    activeViewTab === 'junk'
+      ? {
+          ...labelCounts,
+          open_by_label: labelCounts.junk_by_label || {},
+          open_unlabeled: Number(labelCounts.junk_unlabeled || 0)
+        }
+      : labelCounts;
+
   return (
     <div
       data-help="akten_inbound_posteingang"
@@ -2749,6 +3012,14 @@ export default function InboundPosteingang({
             )}
           </div>
 
+          {/* STUFE 5.6: ZUSTÄNDIGKEITS- & URLAUBSLEISTE FÜR DIE MANAGERCOCKPIT-BRÜCKE */}
+          <InboundBridgeHeaderBar
+            theme={theme}
+            bridgeContext={bridgeContext}
+            routingDefaults={routingDefaults}
+            onChangeRoutingDefaults={handleChangeRoutingDefaults}
+          />
+
           {/* STUFE 5.2: SCHNELLFILTER-LEISTE & EDITOR FÜR EIGENE MANDANTEN-LABELS */}
           <InboundLabelFilterBar
             theme={theme}
@@ -2757,7 +3028,7 @@ export default function InboundPosteingang({
             activeLabelFilter={activeLabelFilter}
             onSelectLabelFilter={handleSelectLabelFilter}
             unfilteredTabTotal={unfilteredTabTotal}
-            labelCounts={labelCounts}
+            labelCounts={effectiveLabelCountsForBar}
             customLabels={customLabels}
             mandanten={mandanten}
             mailboxes={mailboxes}
@@ -2818,6 +3089,7 @@ export default function InboundPosteingang({
                 const isCurrentlyLoaded = activeInboundEmailId === mail.id;
                 const isThisProcessing = processingId === mail.id;
                 const isJunkMail = mail.status === 'junk';
+                const mailBridgeBusy = bridgeBusyMap[mail.id] || null;
                 const dtStr = mail.received_at
                   ? new Date(mail.received_at).toLocaleString('de-DE', {
                       day: '2-digit',
@@ -2905,7 +3177,7 @@ export default function InboundPosteingang({
                                 fontWeight: 'bold'
                               }}
                             >
-                              ✓ In Akte übernommen
+                              ✓ Übernommen / Archiv
                             </span>
                           )}
                           {mail.status === 'verworfen' && (
@@ -2938,6 +3210,12 @@ export default function InboundPosteingang({
                               🚫 {mail.junk_reason || 'Junk / Spam'}
                             </span>
                           )}
+
+                          {/* STUFE 5.6: STATUS-BADGES FÜR ÜBERGEBENE AUFGABEN & RECHNUNGS-PRÜFBELEGE */}
+                          <InboundEmailHandoffBadges
+                            mail={mail}
+                            bridgeContext={bridgeContext}
+                          />
                         </div>
 
                         <div style={{ fontSize: '14px', fontWeight: 800, color: theme.textMain }}>
@@ -2952,7 +3230,7 @@ export default function InboundPosteingang({
                           {' • '}An: <span style={{ fontFamily: 'monospace' }}>{mail.to_address}</span>
                         </div>
 
-                        {/* STUFE 5.2: LABEL-CHIPS & 1-KLICK-LABEL-PICKER JE E-MAIL */}
+                        {/* STUFE 5.2 + 5.6: LABEL-CHIPS & 1-KLICK-LABEL-PICKER (BEI "RECHNUNG" MIT AUTO-BRÜCKE!) */}
                         <InboundEmailLabelRow
                           mail={mail}
                           theme={theme}
@@ -3018,7 +3296,7 @@ export default function InboundPosteingang({
                             mail={mail}
                             mailboxes={mailboxes}
                             theme={theme}
-                            disabled={Boolean(processingId)}
+                            disabled={Boolean(processingId) || Boolean(mailBridgeBusy)}
                             onRestoreFromJunk={handleRestoreFromJunk}
                             onDiscardPermanently={(row) => handleStatusChange(row, 'verworfen')}
                           />
@@ -3026,7 +3304,7 @@ export default function InboundPosteingang({
                           <>
                             <button
                               type="button"
-                              disabled={Boolean(processingId)}
+                              disabled={Boolean(processingId) || Boolean(mailBridgeBusy)}
                               onClick={() => handleAiExamineAndLoad(mail)}
                               style={{
                                 background: theme.accent,
@@ -3052,7 +3330,7 @@ export default function InboundPosteingang({
 
                             <button
                               type="button"
-                              disabled={Boolean(processingId)}
+                              disabled={Boolean(processingId) || Boolean(mailBridgeBusy)}
                               onClick={() => handleDirectTransferWithoutAi(mail)}
                               style={{
                                 background: 'transparent',
@@ -3093,7 +3371,7 @@ export default function InboundPosteingang({
                               mail={mail}
                               mailboxes={mailboxes}
                               theme={theme}
-                              disabled={Boolean(processingId)}
+                              disabled={Boolean(processingId) || Boolean(mailBridgeBusy)}
                               isMenuOpen={openJunkMenuMailId === mail.id}
                               onToggleMenu={setOpenJunkMenuMailId}
                               onMarkJunk={handleMarkEmailAsJunk}
@@ -3101,7 +3379,7 @@ export default function InboundPosteingang({
 
                             <button
                               type="button"
-                              disabled={Boolean(processingId)}
+                              disabled={Boolean(processingId) || Boolean(mailBridgeBusy)}
                               onClick={() => handleStatusChange(mail, 'verworfen')}
                               style={{
                                 background: 'transparent',
@@ -3139,6 +3417,38 @@ export default function InboundPosteingang({
                       </div>
                     </div>
 
+                    {/* STUFE 5.6: DIREKTE 1-KLICK-KORRESPONDENZ-ÜBERGABE ANS MANAGERCOCKPIT */}
+                    {bridgeContext?.enabled && !isJunkMail && (
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          flexWrap: 'wrap',
+                          gap: '8px',
+                          paddingTop: '6px',
+                          borderTop: `1px dashed ${theme.border}`
+                        }}
+                      >
+                        <span style={{ fontSize: '11px', color: theme.textMuted, fontWeight: 600 }}>
+                          1-Klick-Brücke Managercockpit (Tipp: Auch Klick auf Label „Rechnung“ übergibt automatisch):
+                        </span>
+
+                        <InboundEmailBridgeActions
+                          mail={mail}
+                          theme={theme}
+                          bridgeContext={bridgeContext}
+                          routingDefaults={routingDefaults}
+                          mailOverride={mailBridgeOverrides[mail.id] || null}
+                          onChangeMailOverride={handleChangeMailBridgeOverride}
+                          onHandoffToTask={handleHandoffToTask}
+                          onHandoffToTransaction={handleHandoffToTransaction}
+                          busyState={mailBridgeBusy}
+                          disabled={Boolean(processingId)}
+                        />
+                      </div>
+                    )}
+
                     {/* AUFKLAPPBARE TEXT-VORSCHAU */}
                     {isExpanded && (
                       <div
@@ -3165,7 +3475,7 @@ export default function InboundPosteingang({
                 );
               })}
 
-              {/* STUFE 5.1 + 5.2 + 5.4 + 5.5: PAGINIERUNGS-LEISTE ÜBER DAS 80ER-LIMIT HINAUS */}
+              {/* STUFE 5.1 + 5.2 + 5.4 + 5.5 + 5.6: PAGINIERUNGS-LEISTE ÜBER DAS 80ER-LIMIT HINAUS */}
               {(remainingToLoad > 0 || activeTabTotal > INBOUND_PAGE_STEP) && (
                 <div
                   style={{
