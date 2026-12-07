@@ -21,6 +21,13 @@ import {
   InboundLabelFilterBar,
   InboundEmailLabelRow
 } from './inbound/InboundLabelsModule';
+import {
+  isEmailHeldByQuietHours,
+  hasAnyQuietModeConfigured,
+  summarizeMailboxSchedule,
+  InboundHeldBufferBanner,
+  InboundQuietHoursSettingsPanel
+} from './inbound/InboundQuietHoursModule';
 
 const INBOUND_PAGE_STEP = 50;
 
@@ -75,6 +82,12 @@ export default function InboundPosteingang({
   const [activeLabelFilter, setActiveLabelFilter] = useState(INBOUND_FILTER_ALL);
   const [openLabelPickerMailId, setOpenLabelPickerMailId] = useState(null);
 
+  // Stufe 5.4: Quiet Hours / Gebündelter Posteingang
+  const [heldCount, setHeldCount] = useState(0);
+  const [nextDeliverAt, setNextDeliverAt] = useState(null);
+  const [showQuietSettingsModal, setShowQuietSettingsModal] = useState(false);
+  const [isReleasingHeld, setIsReleasingHeld] = useState(false);
+
   const [isOpen, setIsOpen] = useState(false);
   const [showArchiv, setShowArchiv] = useState(false);
   const [expandedPreviewId, setExpandedPreviewId] = useState(null);
@@ -91,6 +104,8 @@ export default function InboundPosteingang({
   const archivLimitRef = useRef(INBOUND_PAGE_STEP);
   const knownEmailIdsRef = useRef(new Set());
   const globalOpenTotalRef = useRef(0);
+  const heldCountRef = useRef(0);
+  const nextDeliverAtRef = useRef(null);
   const activeLabelFilterRef = useRef(INBOUND_FILTER_ALL);
   const hasInitialLoadedRef = useRef(false);
   const manualSyncInFlightRef = useRef(false);
@@ -167,18 +182,22 @@ export default function InboundPosteingang({
     );
   };
 
-  // Bei Nutzerwechsel Paginierung, Filter & ID-Gedächtnis sauber zurücksetzen
+  // Bei Nutzerwechsel Paginierung, Filter, Puffer & ID-Gedächtnis sauber zurücksetzen
   useEffect(() => {
     openLimitRef.current = INBOUND_PAGE_STEP;
     archivLimitRef.current = INBOUND_PAGE_STEP;
     knownEmailIdsRef.current = new Set();
     globalOpenTotalRef.current = 0;
+    heldCountRef.current = 0;
+    nextDeliverAtRef.current = null;
     hasInitialLoadedRef.current = false;
+    setHeldCount(0);
+    setNextDeliverAt(null);
     setActiveLabelFilter(INBOUND_FILTER_ALL);
     setOpenLabelPickerMailId(null);
   }, [userId]);
 
-  // Aktualisiert die exakten Badge-Zähler für die Schnellfilter-Leiste im Hintergrund
+  // Aktualisiert die exakten Badge- & Ruhe-Puffer-Zähler im Hintergrund
   const refreshLabelCounts = useCallback(async () => {
     if (!userId) return;
     const { data, error } = await supabase.rpc('get_inbound_label_counts', {
@@ -191,6 +210,12 @@ export default function InboundPosteingang({
         open_by_label: data.open_by_label || {},
         archiv_by_label: data.archiv_by_label || {}
       });
+      const nextHeld = Number(data.held_count || 0);
+      const nextDeliv = data.next_deliver_at || null;
+      setHeldCount(nextHeld);
+      setNextDeliverAt(nextDeliv);
+      heldCountRef.current = nextHeld;
+      nextDeliverAtRef.current = nextDeliv;
     }
   }, [userId]);
 
@@ -203,20 +228,23 @@ export default function InboundPosteingang({
         openTotal: 0,
         archivTotal: 0,
         globalOpen: 0,
-        globalArchiv: 0
+        globalArchiv: 0,
+        heldCount: 0
       };
     }
 
     const currentOpenLimit = Math.max(openLimitRef.current, INBOUND_PAGE_STEP);
     const currentArchivLimit = Math.max(archivLimitRef.current, INBOUND_PAGE_STEP);
     const isFiltered = activeLabelFilter !== INBOUND_FILTER_ALL;
+    const nowIso = new Date().toISOString();
 
     let openQuery = supabase
       .from('inbound_emails')
       .select('*', { count: 'exact' })
       .eq('user_id', userId)
       .eq('mailbox_purpose', 'akten_posteingang')
-      .in('status', ['neu', 'in_pruefung']);
+      .in('status', ['neu', 'in_pruefung'])
+      .lte('deliver_at', nowIso);
     openQuery = applyLabelFilterToQuery(openQuery, activeLabelFilter)
       .order('received_at', { ascending: false })
       .range(0, currentOpenLimit - 1);
@@ -255,7 +283,8 @@ export default function InboundPosteingang({
         .select('id', { count: 'exact', head: true })
         .eq('user_id', userId)
         .eq('mailbox_purpose', 'akten_posteingang')
-        .eq('status', 'neu'),
+        .eq('status', 'neu')
+        .lte('deliver_at', nowIso),
       supabase
         .from('inbound_custom_labels')
         .select('*')
@@ -272,6 +301,7 @@ export default function InboundPosteingang({
             .eq('user_id', userId)
             .eq('mailbox_purpose', 'akten_posteingang')
             .in('status', ['neu', 'in_pruefung'])
+            .lte('deliver_at', nowIso)
         : Promise.resolve({ count: null }),
       isFiltered
         ? supabase
@@ -293,7 +323,8 @@ export default function InboundPosteingang({
         openTotal: globalOpenTotalRef.current,
         archivTotal: 0,
         globalOpen: globalOpenTotalRef.current,
-        globalArchiv: 0
+        globalArchiv: 0,
+        heldCount: heldCountRef.current
       };
     }
 
@@ -323,6 +354,9 @@ export default function InboundPosteingang({
         ? neuCountRes.count
         : openRows.filter((e) => e.status === 'neu').length;
 
+    let resolvedHeldCount = heldCountRef.current;
+    let resolvedNextDeliver = nextDeliverAtRef.current;
+
     setMailboxes(mbRows);
     setOpenEmails(openRows);
     setArchivEmails(archivRows);
@@ -343,6 +377,12 @@ export default function InboundPosteingang({
         open_by_label: labelCountsRes.data.open_by_label || {},
         archiv_by_label: labelCountsRes.data.archiv_by_label || {}
       });
+      resolvedHeldCount = Number(labelCountsRes.data.held_count || 0);
+      resolvedNextDeliver = labelCountsRes.data.next_deliver_at || null;
+      setHeldCount(resolvedHeldCount);
+      setNextDeliverAt(resolvedNextDeliver);
+      heldCountRef.current = resolvedHeldCount;
+      nextDeliverAtRef.current = resolvedNextDeliver;
     }
 
     globalOpenTotalRef.current = exactGlobalOpen;
@@ -361,7 +401,8 @@ export default function InboundPosteingang({
       openTotal: exactFilteredOpen,
       archivTotal: exactFilteredArchiv,
       globalOpen: exactGlobalOpen,
-      globalArchiv: exactGlobalArchiv
+      globalArchiv: exactGlobalArchiv,
+      heldCount: resolvedHeldCount
     };
   }, [userId, activeLabelFilter]);
 
@@ -369,7 +410,52 @@ export default function InboundPosteingang({
     loadInboundData();
   }, [loadInboundData]);
 
-  // Echtzeit-Synchronisation für eingehende E-Mails, Status- & Label-Updates
+  // Stufe 5.4: 0-DB-Last-Taktgeber – blendet gepufferte E-Mails exakt beim Erreichen des Zustellfensters ein
+  useEffect(() => {
+    if (!userId) return;
+
+    const checkScheduledDeliveryWindow = async () => {
+      if (manualSyncInFlightRef.current) return;
+      if (heldCountRef.current <= 0 || !nextDeliverAtRef.current) return;
+
+      const targetMs = Date.parse(nextDeliverAtRef.current);
+      if (isNaN(targetMs) || Date.now() < targetMs) return;
+
+      const prevGlobalOpen = globalOpenTotalRef.current;
+      const res = await loadInboundData();
+      if (res.ok && typeof showToast === 'function') {
+        const newlyDelivered = Math.max(0, res.globalOpen - prevGlobalOpen);
+        if (newlyDelivered === 1) {
+          showToast('Zustellfenster erreicht: 1 gepufferte E-Mail wurde zugestellt.', 'success');
+        } else if (newlyDelivered > 1) {
+          showToast(
+            `Zustellfenster erreicht: ${newlyDelivered} gepufferte E-Mails wurden gebündelt zugestellt.`,
+            'success'
+          );
+        }
+      }
+    };
+
+    const intervalId = setInterval(checkScheduledDeliveryWindow, 30000);
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        checkScheduledDeliveryWindow();
+      }
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+
+    return () => {
+      clearInterval(intervalId);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+    };
+  }, [userId, loadInboundData, showToast]);
+
+  // Echtzeit-Synchronisation für eingehende E-Mails, Quiet-Hours-Puffer, Status- & Label-Updates
   useEffect(() => {
     if (!userId) return;
 
@@ -389,6 +475,26 @@ export default function InboundPosteingang({
 
           if (payload.eventType === 'INSERT' && payload.new) {
             const incoming = payload.new;
+
+            // Stufe 5.4: Während Quiet Hours / Zustellfenstern ruhig im Hintergrund puffern (kein Toast!)
+            if (isEmailHeldByQuietHours(incoming)) {
+              setHeldCount((c) => {
+                const next = c + 1;
+                heldCountRef.current = next;
+                return next;
+              });
+              if (
+                incoming.deliver_at &&
+                (!nextDeliverAtRef.current ||
+                  Date.parse(incoming.deliver_at) < Date.parse(nextDeliverAtRef.current))
+              ) {
+                setNextDeliverAt(incoming.deliver_at);
+                nextDeliverAtRef.current = incoming.deliver_at;
+              }
+              refreshLabelCounts();
+              return;
+            }
+
             const isOpenStatus = incoming.status === 'neu' || incoming.status === 'in_pruefung';
             const alreadyKnown = knownEmailIdsRef.current.has(incoming.id);
             knownEmailIdsRef.current.add(incoming.id);
@@ -450,6 +556,92 @@ export default function InboundPosteingang({
       supabase.removeChannel(channel);
     };
   }, [userId, loadInboundData, refreshLabelCounts, showToast]);
+
+  // Stufe 5.4: Empfangszeiten / Quiet Hours pro Postfach speichern
+  const handleSaveQuietSettings = async ({
+    mailboxId,
+    deliveryMode,
+    window1,
+    window2,
+    quietStart,
+    quietEnd,
+    weekendQuiet,
+    applyToAll
+  }) => {
+    if (!userId) return;
+
+    manualSyncInFlightRef.current = true;
+    try {
+      const { error } = await supabase.rpc('update_inbound_mailbox_delivery_settings', {
+        p_mailbox_id: mailboxId || null,
+        p_delivery_mode: deliveryMode,
+        p_delivery_window_1: window1,
+        p_delivery_window_2: window2,
+        p_quiet_start_time: quietStart,
+        p_quiet_end_time: quietEnd,
+        p_weekend_quiet: weekendQuiet,
+        p_apply_to_all_mailboxes: applyToAll
+      });
+
+      if (error) {
+        showToast('Empfangszeiten konnten nicht gespeichert werden: ' + error.message, 'error');
+        return;
+      }
+
+      await loadInboundData();
+      showToast(
+        deliveryMode === 'realtime'
+          ? 'Empfang auf 24/7 Echtzeit-Zustellung gestellt.'
+          : deliveryMode === 'batched_windows'
+            ? `Gebündelte Zustellfenster (${window1}${window2 ? ` & ${window2}` : ''} Uhr) aktiviert.`
+            : `Feierabend-/Wochenend-Ruhe (${quietStart}–${quietEnd} Uhr) aktiviert.`,
+        'success'
+      );
+    } catch (err) {
+      showToast('Fehler beim Speichern der Empfangszeiten: ' + (err?.message || err), 'error');
+    } finally {
+      manualSyncInFlightRef.current = false;
+    }
+  };
+
+  // Stufe 5.4: 1-Klick-Übersteuerung ("Jetzt außerplanmäßig abrufen")
+  const handleReleaseHeldNow = async (mailboxId = null) => {
+    if (!userId || isReleasingHeld) return;
+
+    manualSyncInFlightRef.current = true;
+    setIsReleasingHeld(true);
+    try {
+      const { data, error } = await supabase.rpc('release_held_inbound_emails', {
+        p_mailbox_id: mailboxId || null
+      });
+
+      if (error) {
+        showToast('Außerplanmäßiger Abruf fehlgeschlagen: ' + error.message, 'error');
+        return;
+      }
+
+      const releasedCount = Number(data?.released_count || 0);
+      await loadInboundData();
+      setIsOpen(true);
+      setShowArchiv(false);
+
+      if (releasedCount === 1) {
+        showToast('1 gepufferte E-Mail außerplanmäßig in den Posteingang geladen.', 'success');
+      } else if (releasedCount > 1) {
+        showToast(
+          `${releasedCount} gepufferte E-Mails außerplanmäßig in den Posteingang geladen.`,
+          'success'
+        );
+      } else {
+        showToast('Alle E-Mails sind bereits im Posteingang sichtbar.', 'info');
+      }
+    } catch (err) {
+      showToast('Fehler beim Abrufen des Ruhe-Puffers: ' + (err?.message || err), 'error');
+    } finally {
+      manualSyncInFlightRef.current = false;
+      setIsReleasingHeld(false);
+    }
+  };
 
   // Stufe 5.2: Schnellfilter-Wechsel setzt Paginierung auf Seite 1 zurück
   const handleSelectLabelFilter = (nextFilterKey) => {
@@ -630,13 +822,14 @@ export default function InboundPosteingang({
     }
   };
 
-  // Stufe 5.1: Manueller Refresh mit sichtbarem Dreh-Spinner & Differenz-Toast
+  // Stufe 5.1 + 5.4: Manueller Refresh mit sichtbarem Dreh-Spinner & Quiet-Hours-Differenz-Toast
   const handleManualRefresh = async () => {
     if (!userId || isRefreshing || isSyncingResend) return;
 
     const wasLoadedBefore = hasInitialLoadedRef.current;
     const snapshotIds = new Set(knownEmailIdsRef.current);
     const snapshotGlobalOpen = globalOpenTotalRef.current;
+    const snapshotHeld = heldCountRef.current;
 
     manualSyncInFlightRef.current = true;
     setIsRefreshing(true);
@@ -652,16 +845,28 @@ export default function InboundPosteingang({
       }
 
       let newlyLoaded = 0;
+      let newlyHeld = 0;
       if (wasLoadedBefore) {
         const newIdsInOpenBatch = res.openRows.filter((r) => r?.id && !snapshotIds.has(r.id)).length;
         const countDelta = Math.max(0, res.globalOpen - snapshotGlobalOpen);
         newlyLoaded = Math.max(newIdsInOpenBatch, countDelta);
+        newlyHeld = Math.max(0, Number(res.heldCount || 0) - snapshotHeld);
       }
 
       if (newlyLoaded === 1) {
         showToast('1 neue E-Mail geladen.', 'success');
       } else if (newlyLoaded > 1) {
         showToast(`${newlyLoaded} neue E-Mails geladen.`, 'success');
+      } else if (newlyHeld > 0) {
+        showToast(
+          `${newlyHeld} neue E-Mail(s) im Ruhe-Puffer eingegangen (über „Jetzt außerplanmäßig abrufen“ sofort verfügbar).`,
+          'info'
+        );
+      } else if (Number(res.heldCount || 0) > 0) {
+        showToast(
+          `Keine neuen fälligen Eingänge (${res.heldCount} im Ruhe-Puffer geparkt).`,
+          'info'
+        );
       } else {
         showToast('Keine neuen Eingänge – Posteingang ist aktuell.', 'info');
       }
@@ -673,13 +878,14 @@ export default function InboundPosteingang({
     }
   };
 
-  // Stufe 5.1: Optionaler serverseitiger Resend-Inbound-Nachabruf für verzögerte Webhooks
+  // Stufe 5.1 + 5.4: Optionaler serverseitiger Resend-Inbound-Nachabruf für verzögerte Webhooks
   const handleResendInboundSync = async () => {
     if (!userId || isSyncingResend || isRefreshing) return;
 
     const wasLoadedBefore = hasInitialLoadedRef.current;
     const snapshotIds = new Set(knownEmailIdsRef.current);
     const snapshotGlobalOpen = globalOpenTotalRef.current;
+    const snapshotHeld = heldCountRef.current;
 
     manualSyncInFlightRef.current = true;
     setIsSyncingResend(true);
@@ -722,13 +928,23 @@ export default function InboundPosteingang({
               Math.max(0, reloadRes.globalOpen - snapshotGlobalOpen)
             )
           : 0;
-      const syncedInbox = Math.max(Number(syncRes?.synced_inbox_count || 0), newUiCount);
+      const newHeldCount =
+        wasLoadedBefore && reloadRes.ok
+          ? Math.max(0, Number(reloadRes.heldCount || 0) - snapshotHeld)
+          : 0;
+
+      const syncedInbox = Math.max(Number(syncRes?.synced_inbox_count || 0), newUiCount + newHeldCount);
       const syncedFax = Number(syncRes?.synced_fax_reports || 0);
       const moreHint = syncRes?.has_more_pending
         ? ' (Weitere im Puffer – bei Bedarf erneut klicken)'
         : '';
 
-      if (syncedInbox > 0 && syncedFax > 0) {
+      if (syncedInbox > 0 && newHeldCount > 0 && newUiCount === 0) {
+        showToast(
+          `${syncedInbox} E-Mail(s) nachgeladen und gemäß Empfangsfenster im Ruhe-Puffer geparkt${moreHint}.`,
+          'success'
+        );
+      } else if (syncedInbox > 0 && syncedFax > 0) {
         showToast(
           `${syncedInbox} neue E-Mail(s) & ${syncedFax} Fax-Sendebericht(e) geladen${moreHint}.`,
           'success'
@@ -757,7 +973,7 @@ export default function InboundPosteingang({
     }
   };
 
-  // Stufe 5.1 + 5.2: Nachlade-Paginierung über das 80er-Limit hinaus (inkl. aktivem Label-Filter)
+  // Stufe 5.1 + 5.2 + 5.4: Nachlade-Paginierung über das 80er-Limit hinaus (inkl. Label-Filter & Quiet Hours)
   const handleLoadMoreEmails = async () => {
     if (!userId || isLoadingMore) return;
 
@@ -775,6 +991,10 @@ export default function InboundPosteingang({
         .eq('user_id', userId)
         .eq('mailbox_purpose', 'akten_posteingang')
         .in('status', statusFilter);
+
+      if (!targetIsArchiv) {
+        nextQuery = nextQuery.lte('deliver_at', new Date().toISOString());
+      }
 
       nextQuery = applyLabelFilterToQuery(nextQuery, activeLabelFilter)
         .order('received_at', { ascending: false })
@@ -875,13 +1095,19 @@ export default function InboundPosteingang({
   const handleStatusChange = async (emailRow, nextStatus) => {
     const processedTs =
       nextStatus === 'uebernommen' || nextStatus === 'verworfen' ? new Date().toISOString() : null;
+    const nowIso = new Date().toISOString();
+
+    const updatePayload = {
+      status: nextStatus,
+      processed_at: processedTs
+    };
+    if (nextStatus === 'neu') {
+      updatePayload.deliver_at = nowIso;
+    }
 
     const { error } = await supabase
       .from('inbound_emails')
-      .update({
-        status: nextStatus,
-        processed_at: processedTs
-      })
+      .update(updatePayload)
       .eq('id', emailRow.id)
       .eq('user_id', userId);
 
@@ -893,7 +1119,7 @@ export default function InboundPosteingang({
     const prevStatus = emailRow.status;
     const wasOpen = prevStatus === 'neu' || prevStatus === 'in_pruefung';
     const nextIsOpen = nextStatus === 'neu' || nextStatus === 'in_pruefung';
-    const updatedRow = { ...emailRow, status: nextStatus, processed_at: processedTs };
+    const updatedRow = { ...emailRow, ...updatePayload };
     const matchesCurrent = matchesLabelFilter(updatedRow.labels, activeLabelFilter);
 
     if (wasOpen && !nextIsOpen) {
@@ -1798,19 +2024,21 @@ export default function InboundPosteingang({
     }
   };
 
-  // Wenn weder Postfächer noch E-Mails für diesen Account existieren (z. B. reiner Demo-Account ohne eigenes Inbound), dezent ausblenden
+  // Wenn weder Postfächer noch E-Mails (inkl. Ruhe-Puffer) für diesen Account existieren, dezent ausblenden
   if (
     mailboxes.length === 0 &&
     openEmails.length === 0 &&
     archivEmails.length === 0 &&
     globalOpenTotal === 0 &&
-    globalArchivTotal === 0
+    globalArchivTotal === 0 &&
+    heldCount === 0
   ) {
     return null;
   }
 
   const hasNewUnread = effectiveNeuCount > 0;
   const syncControlsBusy = isRefreshing || isSyncingResend;
+  const quietModeConfigured = hasAnyQuietModeConfigured(mailboxes);
 
   return (
     <div
@@ -1871,9 +2099,55 @@ export default function InboundPosteingang({
                 : 'In Bearbeitung'}
             </span>
           )}
+
+          {heldCount > 0 && (
+            <span
+              style={{
+                background: theme.inputBg,
+                color: theme.textMuted,
+                border: `1px dashed ${theme.border}`,
+                borderRadius: '999px',
+                padding: '2px 9px',
+                fontSize: '11px',
+                fontWeight: 700
+              }}
+              title="Durch Quiet Hours / Zustellfenster verlustfrei im Hintergrund gepufferte E-Mails"
+            >
+              🌙 {heldCount} im Ruhe-Puffer
+            </span>
+          )}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          {mailboxes.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowQuietSettingsModal((prev) => !prev)}
+              style={{
+                background: showQuietSettingsModal ? theme.inputBg : 'transparent',
+                color:
+                  showQuietSettingsModal || quietModeConfigured
+                    ? theme.accent
+                    : theme.textMuted,
+                border: `1px dashed ${
+                  showQuietSettingsModal || quietModeConfigured ? theme.accent : theme.border
+                }`,
+                borderRadius: '6px',
+                padding: '5px 10px',
+                fontSize: '11.5px',
+                fontWeight: 'bold',
+                cursor: 'pointer'
+              }}
+              title="Zustellfenster & Feierabend-/Wochenend-Ruhe pro Postfach einstellen"
+            >
+              {showQuietSettingsModal
+                ? '🌙 Empfangszeiten schließen'
+                : quietModeConfigured
+                  ? '🌙 Empfangszeiten (Aktiv)'
+                  : '🌙 Empfangszeiten'}
+            </button>
+          )}
+
           {mailboxes.length > 0 && (
             <button
               type="button"
@@ -1963,6 +2237,33 @@ export default function InboundPosteingang({
         </div>
       </div>
 
+      {/* STUFE 5.4: DEZENTES PUFFER-BANNER MIT 1-KLICK-SOFORTABRUF ("JETZT AUSSERPLANMÄSSIG ABRUFEN") */}
+      {heldCount > 0 && !showQuietSettingsModal && (
+        <InboundHeldBufferBanner
+          theme={theme}
+          btnTextColor={btnTextColor}
+          heldCount={heldCount}
+          nextDeliverAt={nextDeliverAt}
+          isReleasing={isReleasingHeld}
+          onReleaseNow={handleReleaseHeldNow}
+        />
+      )}
+
+      {/* STUFE 5.4: EINKLAPPBARE QUIET-HOURS- & ZUSTELLFENSTER-STEUERUNG PRO POSTFACH */}
+      {showQuietSettingsModal && mailboxes.length > 0 && (
+        <InboundQuietHoursSettingsPanel
+          theme={theme}
+          btnTextColor={btnTextColor}
+          mailboxes={mailboxes}
+          heldCount={heldCount}
+          nextDeliverAt={nextDeliverAt}
+          isReleasing={isReleasingHeld}
+          onReleaseNow={handleReleaseHeldNow}
+          onSaveSettings={handleSaveQuietSettings}
+          showToast={showToast}
+        />
+      )}
+
       {/* EINKLAPPBARE INFO-BOX MIT DEN AKTIVEN WEITERLEITUNGS-ADRESSEN */}
       {showAddressesModal && mailboxes.length > 0 && (
         <div
@@ -2007,6 +2308,8 @@ export default function InboundPosteingang({
                 <span style={{ color: theme.textMuted }}>
                   → {mb.unsere_firma || 'Mandant'}
                   {mb.abteilung_oder_nutzer ? ` (${mb.abteilung_oder_nutzer})` : ''}
+                  {' • '}
+                  {summarizeMailboxSchedule(mb)}
                 </span>
               </button>
             ))}
@@ -2106,7 +2409,9 @@ export default function InboundPosteingang({
                   ? 'Keine E-Mails für den gewählten Label-Filter in dieser Ansicht vorhanden.'
                   : showArchiv
                     ? 'Noch keine übernommenen oder verworfenen E-Mails vorhanden.'
-                    : 'Aktuell keine offenen E-Mails im Posteingang.'}
+                    : heldCount > 0
+                      ? `Aktuell keine fälligen E-Mails offen (${heldCount} im Ruhe-Puffer geparkt).`
+                      : 'Aktuell keine offenen E-Mails im Posteingang.'}
               </span>
               {isFilterActive && (
                 <button
@@ -2445,7 +2750,7 @@ export default function InboundPosteingang({
                 );
               })}
 
-              {/* STUFE 5.1 + 5.2: PAGINIERUNGS-LEISTE ÜBER DAS 80ER-LIMIT HINAUS (INKL. LABEL-FILTER) */}
+              {/* STUFE 5.1 + 5.2 + 5.4: PAGINIERUNGS-LEISTE ÜBER DAS 80ER-LIMIT HINAUS */}
               {(remainingToLoad > 0 || activeTabTotal > INBOUND_PAGE_STEP) && (
                 <div
                   style={{
