@@ -14,8 +14,39 @@ import {
   PRIVACY_TOKEN_AI_INSTRUCTION
 } from './utils/privacyMasker';
 import { PRIMARY_OWNER_USER_ID } from './config/authRoles';
+import {
+  INBOUND_FILTER_ALL,
+  INBOUND_FILTER_UNLABELED,
+  generateCustomLabelKey,
+  InboundLabelFilterBar,
+  InboundEmailLabelRow
+} from './inbound/InboundLabelsModule';
 
 const INBOUND_PAGE_STEP = 50;
+
+const EMPTY_LABEL_COUNTS = {
+  open_unlabeled: 0,
+  archiv_unlabeled: 0,
+  open_by_label: {},
+  archiv_by_label: {}
+};
+
+// Prüft lokal, ob ein E-Mail-Label-Array zum aktiven Schnellfilter passt
+function matchesLabelFilter(labelsArr, filterKey) {
+  const arr = Array.isArray(labelsArr) ? labelsArr : [];
+  if (!filterKey || filterKey === INBOUND_FILTER_ALL) return true;
+  if (filterKey === INBOUND_FILTER_UNLABELED) return arr.length === 0;
+  return arr.includes(filterKey);
+}
+
+// Wendet den aktiven Label-Filter serverseitig auf eine Supabase-Abfrage an (GIN-Index-gestützt)
+function applyLabelFilterToQuery(query, filterKey) {
+  if (!filterKey || filterKey === INBOUND_FILTER_ALL) return query;
+  if (filterKey === INBOUND_FILTER_UNLABELED) {
+    return query.eq('labels', '{}');
+  }
+  return query.contains('labels', [filterKey]);
+}
 
 export default function InboundPosteingang({
   session,
@@ -30,9 +61,19 @@ export default function InboundPosteingang({
   const [mailboxes, setMailboxes] = useState([]);
   const [openEmails, setOpenEmails] = useState([]);
   const [archivEmails, setArchivEmails] = useState([]);
-  const [openTotalCount, setOpenTotalCount] = useState(0);
-  const [archivTotalCount, setArchivTotalCount] = useState(0);
+
+  // Gefilterte Zähler (für aktuelle Liste & Paginierung) vs. globale Zähler (für Header & Reiter)
+  const [openFilteredTotal, setOpenFilteredTotal] = useState(0);
+  const [archivFilteredTotal, setArchivFilteredTotal] = useState(0);
+  const [globalOpenTotal, setGlobalOpenTotal] = useState(0);
+  const [globalArchivTotal, setGlobalArchivTotal] = useState(0);
   const [unreadNeuCount, setUnreadNeuCount] = useState(0);
+
+  // Stufe 5.2: Eigene Mandanten-Labels, Schnellfilter & Picker-Zustand
+  const [customLabels, setCustomLabels] = useState([]);
+  const [labelCounts, setLabelCounts] = useState(EMPTY_LABEL_COUNTS);
+  const [activeLabelFilter, setActiveLabelFilter] = useState(INBOUND_FILTER_ALL);
+  const [openLabelPickerMailId, setOpenLabelPickerMailId] = useState(null);
 
   const [isOpen, setIsOpen] = useState(false);
   const [showArchiv, setShowArchiv] = useState(false);
@@ -49,11 +90,17 @@ export default function InboundPosteingang({
   const openLimitRef = useRef(INBOUND_PAGE_STEP);
   const archivLimitRef = useRef(INBOUND_PAGE_STEP);
   const knownEmailIdsRef = useRef(new Set());
-  const openTotalCountRef = useRef(0);
+  const globalOpenTotalRef = useRef(0);
+  const activeLabelFilterRef = useRef(INBOUND_FILTER_ALL);
   const hasInitialLoadedRef = useRef(false);
   const manualSyncInFlightRef = useRef(false);
+  const labelMutationInFlightRef = useRef(false);
 
   const userId = session?.user?.id || null;
+
+  useEffect(() => {
+    activeLabelFilterRef.current = activeLabelFilter;
+  }, [activeLabelFilter]);
 
   const renderMailIcon = (size = 16) => (
     <svg
@@ -120,24 +167,80 @@ export default function InboundPosteingang({
     );
   };
 
-  // Bei Nutzerwechsel Paginierung & ID-Gedächtnis sauber zurücksetzen
+  // Bei Nutzerwechsel Paginierung, Filter & ID-Gedächtnis sauber zurücksetzen
   useEffect(() => {
     openLimitRef.current = INBOUND_PAGE_STEP;
     archivLimitRef.current = INBOUND_PAGE_STEP;
     knownEmailIdsRef.current = new Set();
-    openTotalCountRef.current = 0;
+    globalOpenTotalRef.current = 0;
     hasInitialLoadedRef.current = false;
+    setActiveLabelFilter(INBOUND_FILTER_ALL);
+    setOpenLabelPickerMailId(null);
+  }, [userId]);
+
+  // Aktualisiert die exakten Badge-Zähler für die Schnellfilter-Leiste im Hintergrund
+  const refreshLabelCounts = useCallback(async () => {
+    if (!userId) return;
+    const { data, error } = await supabase.rpc('get_inbound_label_counts', {
+      p_mailbox_purpose: 'akten_posteingang'
+    });
+    if (!error && data && typeof data === 'object') {
+      setLabelCounts({
+        open_unlabeled: Number(data.open_unlabeled || 0),
+        archiv_unlabeled: Number(data.archiv_unlabeled || 0),
+        open_by_label: data.open_by_label || {},
+        archiv_by_label: data.archiv_by_label || {}
+      });
+    }
   }, [userId]);
 
   const loadInboundData = useCallback(async () => {
     if (!userId) {
-      return { ok: false, openRows: [], archivRows: [], openTotal: 0, archivTotal: 0 };
+      return {
+        ok: false,
+        openRows: [],
+        archivRows: [],
+        openTotal: 0,
+        archivTotal: 0,
+        globalOpen: 0,
+        globalArchiv: 0
+      };
     }
 
     const currentOpenLimit = Math.max(openLimitRef.current, INBOUND_PAGE_STEP);
     const currentArchivLimit = Math.max(archivLimitRef.current, INBOUND_PAGE_STEP);
+    const isFiltered = activeLabelFilter !== INBOUND_FILTER_ALL;
 
-    const [mbRes, openRes, archivRes, neuCountRes] = await Promise.all([
+    let openQuery = supabase
+      .from('inbound_emails')
+      .select('*', { count: 'exact' })
+      .eq('user_id', userId)
+      .eq('mailbox_purpose', 'akten_posteingang')
+      .in('status', ['neu', 'in_pruefung']);
+    openQuery = applyLabelFilterToQuery(openQuery, activeLabelFilter)
+      .order('received_at', { ascending: false })
+      .range(0, currentOpenLimit - 1);
+
+    let archivQuery = supabase
+      .from('inbound_emails')
+      .select('*', { count: 'exact' })
+      .eq('user_id', userId)
+      .eq('mailbox_purpose', 'akten_posteingang')
+      .in('status', ['uebernommen', 'verworfen']);
+    archivQuery = applyLabelFilterToQuery(archivQuery, activeLabelFilter)
+      .order('received_at', { ascending: false })
+      .range(0, currentArchivLimit - 1);
+
+    const [
+      mbRes,
+      openRes,
+      archivRes,
+      neuCountRes,
+      customLabelsRes,
+      labelCountsRes,
+      globalOpenRes,
+      globalArchivRes
+    ] = await Promise.all([
       supabase
         .from('inbound_mailboxes')
         .select('*')
@@ -145,38 +248,52 @@ export default function InboundPosteingang({
         .eq('mailbox_purpose', 'akten_posteingang')
         .eq('is_active', true)
         .order('created_at', { ascending: true }),
-      supabase
-        .from('inbound_emails')
-        .select('*', { count: 'exact' })
-        .eq('user_id', userId)
-        .eq('mailbox_purpose', 'akten_posteingang')
-        .in('status', ['neu', 'in_pruefung'])
-        .order('received_at', { ascending: false })
-        .range(0, currentOpenLimit - 1),
-      supabase
-        .from('inbound_emails')
-        .select('*', { count: 'exact' })
-        .eq('user_id', userId)
-        .eq('mailbox_purpose', 'akten_posteingang')
-        .in('status', ['uebernommen', 'verworfen'])
-        .order('received_at', { ascending: false })
-        .range(0, currentArchivLimit - 1),
+      openQuery,
+      archivQuery,
       supabase
         .from('inbound_emails')
         .select('id', { count: 'exact', head: true })
         .eq('user_id', userId)
         .eq('mailbox_purpose', 'akten_posteingang')
-        .eq('status', 'neu')
+        .eq('status', 'neu'),
+      supabase
+        .from('inbound_custom_labels')
+        .select('*')
+        .eq('user_id', userId)
+        .order('sort_order', { ascending: true })
+        .order('created_at', { ascending: true }),
+      supabase.rpc('get_inbound_label_counts', {
+        p_mailbox_purpose: 'akten_posteingang'
+      }),
+      isFiltered
+        ? supabase
+            .from('inbound_emails')
+            .select('id', { count: 'exact', head: true })
+            .eq('user_id', userId)
+            .eq('mailbox_purpose', 'akten_posteingang')
+            .in('status', ['neu', 'in_pruefung'])
+        : Promise.resolve({ count: null }),
+      isFiltered
+        ? supabase
+            .from('inbound_emails')
+            .select('id', { count: 'exact', head: true })
+            .eq('user_id', userId)
+            .eq('mailbox_purpose', 'akten_posteingang')
+            .in('status', ['uebernommen', 'verworfen'])
+        : Promise.resolve({ count: null })
     ]);
 
     if (openRes.error || archivRes.error) {
       return {
         ok: false,
-        errorMessage: (openRes.error || archivRes.error)?.message || 'Datenbankabfrage fehlgeschlagen',
+        errorMessage:
+          (openRes.error || archivRes.error)?.message || 'Datenbankabfrage fehlgeschlagen',
         openRows: [],
         archivRows: [],
-        openTotal: openTotalCountRef.current,
-        archivTotal: 0
+        openTotal: globalOpenTotalRef.current,
+        archivTotal: 0,
+        globalOpen: globalOpenTotalRef.current,
+        globalArchiv: 0
       };
     }
 
@@ -184,10 +301,23 @@ export default function InboundPosteingang({
     const openRows = Array.isArray(openRes.data) ? openRes.data : [];
     const archivRows = Array.isArray(archivRes.data) ? archivRes.data : [];
 
-    const exactOpenTotal =
+    const exactFilteredOpen =
       typeof openRes.count === 'number' ? openRes.count : openRows.length;
-    const exactArchivTotal =
+    const exactFilteredArchiv =
       typeof archivRes.count === 'number' ? archivRes.count : archivRows.length;
+
+    const exactGlobalOpen = isFiltered
+      ? typeof globalOpenRes?.count === 'number'
+        ? globalOpenRes.count
+        : exactFilteredOpen
+      : exactFilteredOpen;
+
+    const exactGlobalArchiv = isFiltered
+      ? typeof globalArchivRes?.count === 'number'
+        ? globalArchivRes.count
+        : exactFilteredArchiv
+      : exactFilteredArchiv;
+
     const exactNeuTotal =
       typeof neuCountRes.count === 'number'
         ? neuCountRes.count
@@ -196,11 +326,26 @@ export default function InboundPosteingang({
     setMailboxes(mbRows);
     setOpenEmails(openRows);
     setArchivEmails(archivRows);
-    setOpenTotalCount(exactOpenTotal);
-    setArchivTotalCount(exactArchivTotal);
+    setOpenFilteredTotal(exactFilteredOpen);
+    setArchivFilteredTotal(exactFilteredArchiv);
+    setGlobalOpenTotal(exactGlobalOpen);
+    setGlobalArchivTotal(exactGlobalArchiv);
     setUnreadNeuCount(exactNeuTotal);
 
-    openTotalCountRef.current = exactOpenTotal;
+    if (!customLabelsRes.error && Array.isArray(customLabelsRes.data)) {
+      setCustomLabels(customLabelsRes.data);
+    }
+
+    if (!labelCountsRes.error && labelCountsRes.data && typeof labelCountsRes.data === 'object') {
+      setLabelCounts({
+        open_unlabeled: Number(labelCountsRes.data.open_unlabeled || 0),
+        archiv_unlabeled: Number(labelCountsRes.data.archiv_unlabeled || 0),
+        open_by_label: labelCountsRes.data.open_by_label || {},
+        archiv_by_label: labelCountsRes.data.archiv_by_label || {}
+      });
+    }
+
+    globalOpenTotalRef.current = exactGlobalOpen;
     openRows.forEach((r) => {
       if (r?.id) knownEmailIdsRef.current.add(r.id);
     });
@@ -213,16 +358,18 @@ export default function InboundPosteingang({
       ok: true,
       openRows,
       archivRows,
-      openTotal: exactOpenTotal,
-      archivTotal: exactArchivTotal
+      openTotal: exactFilteredOpen,
+      archivTotal: exactFilteredArchiv,
+      globalOpen: exactGlobalOpen,
+      globalArchiv: exactGlobalArchiv
     };
-  }, [userId]);
+  }, [userId, activeLabelFilter]);
 
   useEffect(() => {
     loadInboundData();
   }, [loadInboundData]);
 
-  // Echtzeit-Synchronisation für eingehende E-Mails & Status-Updates
+  // Echtzeit-Synchronisation für eingehende E-Mails, Status- & Label-Updates
   useEffect(() => {
     if (!userId) return;
 
@@ -246,15 +393,25 @@ export default function InboundPosteingang({
             const alreadyKnown = knownEmailIdsRef.current.has(incoming.id);
             knownEmailIdsRef.current.add(incoming.id);
 
+            const fitsCurrentFilter = matchesLabelFilter(
+              incoming.labels,
+              activeLabelFilterRef.current
+            );
+
             if (isOpenStatus) {
-              setOpenEmails((prev) => {
-                if (prev.some((e) => e.id === incoming.id)) return prev;
-                return [incoming, ...prev];
-              });
+              if (fitsCurrentFilter) {
+                setOpenEmails((prev) => {
+                  if (prev.some((e) => e.id === incoming.id)) return prev;
+                  return [incoming, ...prev];
+                });
+                if (!alreadyKnown) {
+                  setOpenFilteredTotal((c) => c + 1);
+                }
+              }
               if (!alreadyKnown) {
-                setOpenTotalCount((c) => {
+                setGlobalOpenTotal((c) => {
                   const next = c + 1;
-                  openTotalCountRef.current = next;
+                  globalOpenTotalRef.current = next;
                   return next;
                 });
                 if (incoming.status === 'neu') {
@@ -268,15 +425,21 @@ export default function InboundPosteingang({
                 );
               }
             } else {
-              setArchivEmails((prev) => {
-                if (prev.some((e) => e.id === incoming.id)) return prev;
-                return [incoming, ...prev];
-              });
+              if (fitsCurrentFilter) {
+                setArchivEmails((prev) => {
+                  if (prev.some((e) => e.id === incoming.id)) return prev;
+                  return [incoming, ...prev];
+                });
+                if (!alreadyKnown) {
+                  setArchivFilteredTotal((c) => c + 1);
+                }
+              }
               if (!alreadyKnown) {
-                setArchivTotalCount((c) => c + 1);
+                setGlobalArchivTotal((c) => c + 1);
               }
             }
-          } else if (!manualSyncInFlightRef.current) {
+            refreshLabelCounts();
+          } else if (!manualSyncInFlightRef.current && !labelMutationInFlightRef.current) {
             loadInboundData();
           }
         }
@@ -286,7 +449,186 @@ export default function InboundPosteingang({
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [userId, loadInboundData, showToast]);
+  }, [userId, loadInboundData, refreshLabelCounts, showToast]);
+
+  // Stufe 5.2: Schnellfilter-Wechsel setzt Paginierung auf Seite 1 zurück
+  const handleSelectLabelFilter = (nextFilterKey) => {
+    const resolved = nextFilterKey || INBOUND_FILTER_ALL;
+    openLimitRef.current = INBOUND_PAGE_STEP;
+    archivLimitRef.current = INBOUND_PAGE_STEP;
+    setOpenLabelPickerMailId(null);
+    setActiveLabelFilter(resolved);
+  };
+
+  // Stufe 5.2: 1-Klick-Label auf einer E-Mail umschalten (0 KI-Scans)
+  const handleToggleEmailLabel = async (emailRow, labelKey, forceAdd = null) => {
+    if (!userId || !emailRow?.id || !labelKey) return;
+
+    labelMutationInFlightRef.current = true;
+    try {
+      const { data: updatedLabels, error } = await supabase.rpc('toggle_inbound_email_label', {
+        p_email_id: emailRow.id,
+        p_label_key: labelKey,
+        p_force_add: typeof forceAdd === 'boolean' ? forceAdd : null
+      });
+
+      if (error) {
+        showToast('Label konnte nicht gespeichert werden: ' + error.message, 'error');
+        return;
+      }
+
+      const finalLabels = Array.isArray(updatedLabels) ? updatedLabels : [];
+      const stillMatches = matchesLabelFilter(finalLabels, activeLabelFilter);
+      const isOpenRow = emailRow.status === 'neu' || emailRow.status === 'in_pruefung';
+
+      if (isOpenRow) {
+        if (stillMatches) {
+          setOpenEmails((prev) =>
+            prev.map((item) =>
+              item.id === emailRow.id ? { ...item, labels: finalLabels } : item
+            )
+          );
+        } else {
+          setOpenEmails((prev) => prev.filter((item) => item.id !== emailRow.id));
+          setOpenFilteredTotal((c) => Math.max(0, c - 1));
+          if (openLabelPickerMailId === emailRow.id) setOpenLabelPickerMailId(null);
+        }
+      } else {
+        if (stillMatches) {
+          setArchivEmails((prev) =>
+            prev.map((item) =>
+              item.id === emailRow.id ? { ...item, labels: finalLabels } : item
+            )
+          );
+        } else {
+          setArchivEmails((prev) => prev.filter((item) => item.id !== emailRow.id));
+          setArchivFilteredTotal((c) => Math.max(0, c - 1));
+          if (openLabelPickerMailId === emailRow.id) setOpenLabelPickerMailId(null);
+        }
+      }
+
+      refreshLabelCounts();
+    } catch (err) {
+      showToast('Fehler beim Ändern des Labels: ' + (err?.message || err), 'error');
+    } finally {
+      setTimeout(() => {
+        labelMutationInFlightRef.current = false;
+      }, 250);
+    }
+  };
+
+  // Stufe 5.2: Eigenes Mandanten-Label anlegen oder bearbeiten (0 KI-Scans)
+  const handleSaveCustomLabel = async ({ id, name, color, unsere_firma }) => {
+    if (!userId) return false;
+
+    try {
+      if (id) {
+        const { data, error } = await supabase
+          .from('inbound_custom_labels')
+          .update({
+            name,
+            color,
+            unsere_firma: unsere_firma || null
+          })
+          .eq('id', id)
+          .eq('user_id', userId)
+          .select('*')
+          .single();
+
+        if (error) {
+          const msg =
+            error.code === '23505'
+              ? 'Ein eigenes Label mit diesem Namen existiert bereits.'
+              : error.message;
+          showToast('Label konnte nicht aktualisiert werden: ' + msg, 'error');
+          return false;
+        }
+
+        setCustomLabels((prev) => prev.map((item) => (item.id === id ? data : item)));
+        showToast(`Label „${data.name}“ aktualisiert.`, 'success');
+        return true;
+      }
+
+      const newKey = generateCustomLabelKey();
+      const { data, error } = await supabase
+        .from('inbound_custom_labels')
+        .insert([
+          {
+            user_id: userId,
+            label_key: newKey,
+            name,
+            color,
+            unsere_firma: unsere_firma || null
+          }
+        ])
+        .select('*')
+        .single();
+
+      if (error) {
+        const msg =
+          error.code === '23505'
+            ? 'Ein eigenes Label mit diesem Namen existiert für diesen Mandanten bereits.'
+            : error.message;
+        showToast('Label konnte nicht erstellt werden: ' + msg, 'error');
+        return false;
+      }
+
+      setCustomLabels((prev) => [...prev, data]);
+      showToast(`Eigenes Label „${data.name}“ angelegt (0 KI-Scans).`, 'success');
+      return true;
+    } catch (err) {
+      showToast('Fehler beim Speichern des Labels: ' + (err?.message || err), 'error');
+      return false;
+    }
+  };
+
+  // Stufe 5.2: Eigenes Mandanten-Label löschen & Referenzen bereinigen
+  const handleDeleteCustomLabel = async (labelItem) => {
+    if (!userId || !labelItem?.id) return;
+
+    const confirmed = window.confirm(
+      `Eigenes Label „${labelItem.name}“ wirklich löschen?\n\nDie zugehörigen E-Mails bleiben vollständig erhalten – es wird lediglich dieses Label entfernt.`
+    );
+    if (!confirmed) return;
+
+    labelMutationInFlightRef.current = true;
+    try {
+      const { error } = await supabase.rpc('delete_inbound_custom_label', {
+        p_label_id: labelItem.id
+      });
+
+      if (error) {
+        showToast('Label konnte nicht gelöscht werden: ' + error.message, 'error');
+        return;
+      }
+
+      const deletedKey = String(labelItem.label_key || '').trim().toLowerCase();
+      setCustomLabels((prev) => prev.filter((item) => item.id !== labelItem.id));
+
+      const stripKey = (rows) =>
+        rows.map((r) => ({
+          ...r,
+          labels: (Array.isArray(r.labels) ? r.labels : []).filter((k) => k !== deletedKey)
+        }));
+
+      setOpenEmails(stripKey);
+      setArchivEmails(stripKey);
+
+      if (activeLabelFilter === deletedKey) {
+        handleSelectLabelFilter(INBOUND_FILTER_ALL);
+      } else {
+        refreshLabelCounts();
+      }
+
+      showToast(`Eigenes Label „${labelItem.name}“ gelöscht.`, 'success');
+    } catch (err) {
+      showToast('Fehler beim Löschen des Labels: ' + (err?.message || err), 'error');
+    } finally {
+      setTimeout(() => {
+        labelMutationInFlightRef.current = false;
+      }, 250);
+    }
+  };
 
   // Stufe 5.1: Manueller Refresh mit sichtbarem Dreh-Spinner & Differenz-Toast
   const handleManualRefresh = async () => {
@@ -294,7 +636,7 @@ export default function InboundPosteingang({
 
     const wasLoadedBefore = hasInitialLoadedRef.current;
     const snapshotIds = new Set(knownEmailIdsRef.current);
-    const snapshotOpenTotal = openTotalCountRef.current;
+    const snapshotGlobalOpen = globalOpenTotalRef.current;
 
     manualSyncInFlightRef.current = true;
     setIsRefreshing(true);
@@ -312,7 +654,7 @@ export default function InboundPosteingang({
       let newlyLoaded = 0;
       if (wasLoadedBefore) {
         const newIdsInOpenBatch = res.openRows.filter((r) => r?.id && !snapshotIds.has(r.id)).length;
-        const countDelta = Math.max(0, res.openTotal - snapshotOpenTotal);
+        const countDelta = Math.max(0, res.globalOpen - snapshotGlobalOpen);
         newlyLoaded = Math.max(newIdsInOpenBatch, countDelta);
       }
 
@@ -337,6 +679,7 @@ export default function InboundPosteingang({
 
     const wasLoadedBefore = hasInitialLoadedRef.current;
     const snapshotIds = new Set(knownEmailIdsRef.current);
+    const snapshotGlobalOpen = globalOpenTotalRef.current;
 
     manualSyncInFlightRef.current = true;
     setIsSyncingResend(true);
@@ -374,7 +717,10 @@ export default function InboundPosteingang({
 
       const newUiCount =
         wasLoadedBefore && reloadRes.ok
-          ? reloadRes.openRows.filter((r) => r?.id && !snapshotIds.has(r.id)).length
+          ? Math.max(
+              reloadRes.openRows.filter((r) => r?.id && !snapshotIds.has(r.id)).length,
+              Math.max(0, reloadRes.globalOpen - snapshotGlobalOpen)
+            )
           : 0;
       const syncedInbox = Math.max(Number(syncRes?.synced_inbox_count || 0), newUiCount);
       const syncedFax = Number(syncRes?.synced_fax_reports || 0);
@@ -411,7 +757,7 @@ export default function InboundPosteingang({
     }
   };
 
-  // Stufe 5.1: Nachlade-Paginierung über das bisherige 80er-Limit hinaus (getrennt für Offen & Archiv)
+  // Stufe 5.1 + 5.2: Nachlade-Paginierung über das 80er-Limit hinaus (inkl. aktivem Label-Filter)
   const handleLoadMoreEmails = async () => {
     if (!userId || isLoadingMore) return;
 
@@ -423,14 +769,18 @@ export default function InboundPosteingang({
 
     setIsLoadingMore(true);
     try {
-      const { data: nextRows, count, error } = await supabase
+      let nextQuery = supabase
         .from('inbound_emails')
         .select('*', { count: 'exact' })
         .eq('user_id', userId)
         .eq('mailbox_purpose', 'akten_posteingang')
-        .in('status', statusFilter)
+        .in('status', statusFilter);
+
+      nextQuery = applyLabelFilterToQuery(nextQuery, activeLabelFilter)
         .order('received_at', { ascending: false })
         .range(fromIdx, toIdx);
+
+      const { data: nextRows, count, error } = await nextQuery;
 
       if (error) {
         showToast('Weitere E-Mails konnten nicht geladen werden: ' + error.message, 'error');
@@ -449,7 +799,10 @@ export default function InboundPosteingang({
           const uniqueAdded = fetched.filter((item) => !existingIds.has(item.id));
           return [...prev, ...uniqueAdded];
         });
-        if (typeof count === 'number') setArchivTotalCount(count);
+        if (typeof count === 'number') {
+          setArchivFilteredTotal(count);
+          if (activeLabelFilter === INBOUND_FILTER_ALL) setGlobalArchivTotal(count);
+        }
       } else {
         openLimitRef.current = Math.max(openLimitRef.current, fromIdx + INBOUND_PAGE_STEP);
         setOpenEmails((prev) => {
@@ -458,8 +811,11 @@ export default function InboundPosteingang({
           return [...prev, ...uniqueAdded];
         });
         if (typeof count === 'number') {
-          setOpenTotalCount(count);
-          openTotalCountRef.current = count;
+          setOpenFilteredTotal(count);
+          if (activeLabelFilter === INBOUND_FILTER_ALL) {
+            setGlobalOpenTotal(count);
+            globalOpenTotalRef.current = count;
+          }
         }
       }
     } catch (err) {
@@ -469,14 +825,25 @@ export default function InboundPosteingang({
     }
   };
 
+  const isFilterActive = activeLabelFilter !== INBOUND_FILTER_ALL;
   const sichtbareListe = showArchiv ? archivEmails : openEmails;
-  const effectiveOpenTotal = Math.max(openTotalCount, openEmails.length);
-  const effectiveArchivTotal = Math.max(archivTotalCount, archivEmails.length);
-  const effectiveNeuCount = Math.max(
-    unreadNeuCount,
-    openEmails.filter((e) => e.status === 'neu').length
-  );
-  const activeTabTotal = showArchiv ? effectiveArchivTotal : effectiveOpenTotal;
+
+  const effectiveGlobalOpenTotal = isFilterActive
+    ? globalOpenTotal
+    : Math.max(globalOpenTotal, openEmails.length);
+  const effectiveGlobalArchivTotal = isFilterActive
+    ? globalArchivTotal
+    : Math.max(globalArchivTotal, archivEmails.length);
+
+  const effectiveFilteredOpenTotal = Math.max(openFilteredTotal, openEmails.length);
+  const effectiveFilteredArchivTotal = Math.max(archivFilteredTotal, archivEmails.length);
+
+  const effectiveNeuCount = isFilterActive
+    ? unreadNeuCount
+    : Math.max(unreadNeuCount, openEmails.filter((e) => e.status === 'neu').length);
+
+  const activeTabTotal = showArchiv ? effectiveFilteredArchivTotal : effectiveFilteredOpenTotal;
+  const unfilteredTabTotal = showArchiv ? effectiveGlobalArchivTotal : effectiveGlobalOpenTotal;
   const remainingToLoad = Math.max(0, activeTabTotal - sichtbareListe.length);
 
   // Lädt einen gespeicherten Anhang aus dem Bucket "dokumente" als echtes Browser-File-Objekt
@@ -527,30 +894,39 @@ export default function InboundPosteingang({
     const wasOpen = prevStatus === 'neu' || prevStatus === 'in_pruefung';
     const nextIsOpen = nextStatus === 'neu' || nextStatus === 'in_pruefung';
     const updatedRow = { ...emailRow, status: nextStatus, processed_at: processedTs };
+    const matchesCurrent = matchesLabelFilter(updatedRow.labels, activeLabelFilter);
 
     if (wasOpen && !nextIsOpen) {
       setOpenEmails((prev) => prev.filter((item) => item.id !== emailRow.id));
-      setArchivEmails((prev) =>
-        sortEmailsByReceivedDesc([updatedRow, ...prev.filter((item) => item.id !== emailRow.id)])
-      );
-      setOpenTotalCount((c) => {
+      if (matchesCurrent) {
+        setArchivEmails((prev) =>
+          sortEmailsByReceivedDesc([updatedRow, ...prev.filter((item) => item.id !== emailRow.id)])
+        );
+        setOpenFilteredTotal((c) => Math.max(0, c - 1));
+        setArchivFilteredTotal((c) => c + 1);
+      }
+      setGlobalOpenTotal((c) => {
         const next = Math.max(0, c - 1);
-        openTotalCountRef.current = next;
+        globalOpenTotalRef.current = next;
         return next;
       });
-      setArchivTotalCount((c) => c + 1);
+      setGlobalArchivTotal((c) => c + 1);
       if (prevStatus === 'neu') {
         setUnreadNeuCount((c) => Math.max(0, c - 1));
       }
     } else if (!wasOpen && nextIsOpen) {
       setArchivEmails((prev) => prev.filter((item) => item.id !== emailRow.id));
-      setOpenEmails((prev) =>
-        sortEmailsByReceivedDesc([updatedRow, ...prev.filter((item) => item.id !== emailRow.id)])
-      );
-      setArchivTotalCount((c) => Math.max(0, c - 1));
-      setOpenTotalCount((c) => {
+      if (matchesCurrent) {
+        setOpenEmails((prev) =>
+          sortEmailsByReceivedDesc([updatedRow, ...prev.filter((item) => item.id !== emailRow.id)])
+        );
+        setArchivFilteredTotal((c) => Math.max(0, c - 1));
+        setOpenFilteredTotal((c) => c + 1);
+      }
+      setGlobalArchivTotal((c) => Math.max(0, c - 1));
+      setGlobalOpenTotal((c) => {
         const next = c + 1;
-        openTotalCountRef.current = next;
+        globalOpenTotalRef.current = next;
         return next;
       });
       if (nextStatus === 'neu') {
@@ -570,6 +946,8 @@ export default function InboundPosteingang({
         prev.map((item) => (item.id === emailRow.id ? updatedRow : item))
       );
     }
+
+    refreshLabelCounts();
 
     if (nextStatus === 'verworfen') {
       showToast('E-Mail in den Papierkorb / Verworfene verschoben.', 'success');
@@ -1425,8 +1803,8 @@ export default function InboundPosteingang({
     mailboxes.length === 0 &&
     openEmails.length === 0 &&
     archivEmails.length === 0 &&
-    openTotalCount === 0 &&
-    archivTotalCount === 0
+    globalOpenTotal === 0 &&
+    globalArchivTotal === 0
   ) {
     return null;
   }
@@ -1473,10 +1851,10 @@ export default function InboundPosteingang({
             {renderMailIcon(17)}
           </span>
           <strong style={{ fontSize: '13.5px', color: theme.textMain, letterSpacing: '0.3px' }}>
-            E-MAIL-POSTEINGANG ({effectiveOpenTotal} offen)
+            E-MAIL-POSTEINGANG ({effectiveGlobalOpenTotal} offen)
           </strong>
 
-          {effectiveOpenTotal > 0 && (
+          {effectiveGlobalOpenTotal > 0 && (
             <span
               style={{
                 background: hasNewUnread ? theme.accent : 'rgba(245, 158, 11, 0.2)',
@@ -1580,7 +1958,7 @@ export default function InboundPosteingang({
               cursor: 'pointer'
             }}
           >
-            {isOpen ? 'Zuklappen ▲' : `Posteingang öffnen (${effectiveOpenTotal}) ▼`}
+            {isOpen ? 'Zuklappen ▲' : `Posteingang öffnen (${effectiveGlobalOpenTotal}) ▼`}
           </button>
         </div>
       </div>
@@ -1665,7 +2043,7 @@ export default function InboundPosteingang({
                   cursor: 'pointer'
                 }}
               >
-                Offen zur Prüfung ({effectiveOpenTotal})
+                Offen zur Prüfung ({effectiveGlobalOpenTotal})
               </button>
               <button
                 type="button"
@@ -1681,7 +2059,7 @@ export default function InboundPosteingang({
                   cursor: 'pointer'
                 }}
               >
-                Übernommen / Verworfen ({effectiveArchivTotal})
+                Übernommen / Verworfen ({effectiveGlobalArchivTotal})
               </button>
             </div>
 
@@ -1692,6 +2070,22 @@ export default function InboundPosteingang({
             )}
           </div>
 
+          {/* STUFE 5.2: SCHNELLFILTER-LEISTE & EDITOR FÜR EIGENE MANDANTEN-LABELS */}
+          <InboundLabelFilterBar
+            theme={theme}
+            btnTextColor={btnTextColor}
+            showArchiv={showArchiv}
+            activeLabelFilter={activeLabelFilter}
+            onSelectLabelFilter={handleSelectLabelFilter}
+            unfilteredTabTotal={unfilteredTabTotal}
+            labelCounts={labelCounts}
+            customLabels={customLabels}
+            mandanten={mandanten}
+            mailboxes={mailboxes}
+            onSaveCustomLabel={handleSaveCustomLabel}
+            onDeleteCustomLabel={handleDeleteCustomLabel}
+          />
+
           {sichtbareListe.length === 0 ? (
             <div
               style={{
@@ -1700,12 +2094,38 @@ export default function InboundPosteingang({
                 color: theme.textMuted,
                 fontSize: '13px',
                 background: theme.inputBg,
-                borderRadius: '8px'
+                borderRadius: '8px',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                gap: '8px'
               }}
             >
-              {showArchiv
-                ? 'Noch keine übernommenen oder verworfenen E-Mails vorhanden.'
-                : 'Aktuell keine offenen E-Mails im Posteingang.'}
+              <span>
+                {isFilterActive
+                  ? 'Keine E-Mails für den gewählten Label-Filter in dieser Ansicht vorhanden.'
+                  : showArchiv
+                    ? 'Noch keine übernommenen oder verworfenen E-Mails vorhanden.'
+                    : 'Aktuell keine offenen E-Mails im Posteingang.'}
+              </span>
+              {isFilterActive && (
+                <button
+                  type="button"
+                  onClick={() => handleSelectLabelFilter(INBOUND_FILTER_ALL)}
+                  style={{
+                    background: 'transparent',
+                    color: theme.accent,
+                    border: `1px solid ${theme.accent}`,
+                    borderRadius: '6px',
+                    padding: '4px 10px',
+                    fontSize: '11.5px',
+                    fontWeight: 'bold',
+                    cursor: 'pointer'
+                  }}
+                >
+                  Label-Filter zurücksetzen
+                </button>
+              )}
             </div>
           ) : (
             <>
@@ -1830,6 +2250,16 @@ export default function InboundPosteingang({
                           </strong>
                           {' • '}An: <span style={{ fontFamily: 'monospace' }}>{mail.to_address}</span>
                         </div>
+
+                        {/* STUFE 5.2: LABEL-CHIPS & 1-KLICK-LABEL-PICKER JE E-MAIL */}
+                        <InboundEmailLabelRow
+                          mail={mail}
+                          theme={theme}
+                          customLabels={customLabels}
+                          isPickerOpen={openLabelPickerMailId === mail.id}
+                          onTogglePicker={setOpenLabelPickerMailId}
+                          onToggleEmailLabel={handleToggleEmailLabel}
+                        />
 
                         {/* ANHÄNGE ALS KLICKBARE CHIPS */}
                         {attachments.length > 0 && (
@@ -2015,7 +2445,7 @@ export default function InboundPosteingang({
                 );
               })}
 
-              {/* STUFE 5.1: PAGINIERUNGS-LEISTE ÜBER DAS 80ER-LIMIT HINAUS */}
+              {/* STUFE 5.1 + 5.2: PAGINIERUNGS-LEISTE ÜBER DAS 80ER-LIMIT HINAUS (INKL. LABEL-FILTER) */}
               {(remainingToLoad > 0 || activeTabTotal > INBOUND_PAGE_STEP) && (
                 <div
                   style={{
@@ -2036,6 +2466,7 @@ export default function InboundPosteingang({
                     Zeige <strong style={{ color: theme.textMain }}>{sichtbareListe.length}</strong> von{' '}
                     <strong style={{ color: theme.textMain }}>{activeTabTotal}</strong>{' '}
                     {showArchiv ? 'archivierten' : 'offenen'} E-Mails
+                    {isFilterActive ? ' (Label-Filter aktiv)' : ''}
                   </span>
 
                   {remainingToLoad > 0 ? (
