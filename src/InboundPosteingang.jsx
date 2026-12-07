@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Icon from './Icon';
 import { supabase } from './supabaseClient';
 import { syncToGithub } from './utils';
@@ -15,6 +15,8 @@ import {
 } from './utils/privacyMasker';
 import { PRIMARY_OWNER_USER_ID } from './config/authRoles';
 
+const INBOUND_PAGE_STEP = 50;
+
 export default function InboundPosteingang({
   session,
   theme,
@@ -26,13 +28,30 @@ export default function InboundPosteingang({
   onImportInboundPayload
 }) {
   const [mailboxes, setMailboxes] = useState([]);
-  const [emails, setEmails] = useState([]);
+  const [openEmails, setOpenEmails] = useState([]);
+  const [archivEmails, setArchivEmails] = useState([]);
+  const [openTotalCount, setOpenTotalCount] = useState(0);
+  const [archivTotalCount, setArchivTotalCount] = useState(0);
+  const [unreadNeuCount, setUnreadNeuCount] = useState(0);
+
   const [isOpen, setIsOpen] = useState(false);
   const [showArchiv, setShowArchiv] = useState(false);
   const [expandedPreviewId, setExpandedPreviewId] = useState(null);
   const [processingId, setProcessingId] = useState(null);
   const [processingStatus, setProcessingStatus] = useState('');
   const [showAddressesModal, setShowAddressesModal] = useState(false);
+
+  // Stufe 5.1: Lade-, Nachabruf- & Paginierungs-States
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isSyncingResend, setIsSyncingResend] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+
+  const openLimitRef = useRef(INBOUND_PAGE_STEP);
+  const archivLimitRef = useRef(INBOUND_PAGE_STEP);
+  const knownEmailIdsRef = useRef(new Set());
+  const openTotalCountRef = useRef(0);
+  const hasInitialLoadedRef = useRef(false);
+  const manualSyncInFlightRef = useRef(false);
 
   const userId = session?.user?.id || null;
 
@@ -53,10 +72,72 @@ export default function InboundPosteingang({
     </svg>
   );
 
-  const loadInboundData = useCallback(async () => {
-    if (!userId) return;
+  const renderRefreshIcon = (size = 13, spinning = false) => (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.3"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      style={{ flexShrink: 0 }}
+    >
+      {spinning && (
+        <animateTransform
+          attributeName="transform"
+          type="rotate"
+          from="0 12 12"
+          to="360 12 12"
+          dur="0.85s"
+          repeatCount="indefinite"
+        />
+      )}
+      <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+      <polyline points="21 3 21 9 15 9" />
+    </svg>
+  );
 
-    const [{ data: mbRows }, { data: mailRows }] = await Promise.all([
+  const renderCloudSyncIcon = (size = 13, spinning = false) => {
+    if (spinning) return renderRefreshIcon(size, true);
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.1"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        style={{ flexShrink: 0 }}
+      >
+        <path d="M20 16.2A4.5 4.5 0 0 0 17.5 8h-1.8A7 7 0 1 0 4 14.9" />
+        <path d="M12 12v9" />
+        <path d="m8 17 4 4 4-4" />
+      </svg>
+    );
+  };
+
+  // Bei Nutzerwechsel Paginierung & ID-Gedächtnis sauber zurücksetzen
+  useEffect(() => {
+    openLimitRef.current = INBOUND_PAGE_STEP;
+    archivLimitRef.current = INBOUND_PAGE_STEP;
+    knownEmailIdsRef.current = new Set();
+    openTotalCountRef.current = 0;
+    hasInitialLoadedRef.current = false;
+  }, [userId]);
+
+  const loadInboundData = useCallback(async () => {
+    if (!userId) {
+      return { ok: false, openRows: [], archivRows: [], openTotal: 0, archivTotal: 0 };
+    }
+
+    const currentOpenLimit = Math.max(openLimitRef.current, INBOUND_PAGE_STEP);
+    const currentArchivLimit = Math.max(archivLimitRef.current, INBOUND_PAGE_STEP);
+
+    const [mbRes, openRes, archivRes, neuCountRes] = await Promise.all([
       supabase
         .from('inbound_mailboxes')
         .select('*')
@@ -66,15 +147,75 @@ export default function InboundPosteingang({
         .order('created_at', { ascending: true }),
       supabase
         .from('inbound_emails')
-        .select('*')
+        .select('*', { count: 'exact' })
         .eq('user_id', userId)
         .eq('mailbox_purpose', 'akten_posteingang')
+        .in('status', ['neu', 'in_pruefung'])
         .order('received_at', { ascending: false })
-        .limit(80)
+        .range(0, currentOpenLimit - 1),
+      supabase
+        .from('inbound_emails')
+        .select('*', { count: 'exact' })
+        .eq('user_id', userId)
+        .eq('mailbox_purpose', 'akten_posteingang')
+        .in('status', ['uebernommen', 'verworfen'])
+        .order('received_at', { ascending: false })
+        .range(0, currentArchivLimit - 1),
+      supabase
+        .from('inbound_emails')
+        .select('id', { count: 'exact', head: true })
+        .eq('user_id', userId)
+        .eq('mailbox_purpose', 'akten_posteingang')
+        .eq('status', 'neu')
     ]);
 
-    if (Array.isArray(mbRows)) setMailboxes(mbRows);
-    if (Array.isArray(mailRows)) setEmails(mailRows);
+    if (openRes.error || archivRes.error) {
+      return {
+        ok: false,
+        errorMessage: (openRes.error || archivRes.error)?.message || 'Datenbankabfrage fehlgeschlagen',
+        openRows: [],
+        archivRows: [],
+        openTotal: openTotalCountRef.current,
+        archivTotal: 0
+      };
+    }
+
+    const mbRows = Array.isArray(mbRes.data) ? mbRes.data : [];
+    const openRows = Array.isArray(openRes.data) ? openRes.data : [];
+    const archivRows = Array.isArray(archivRes.data) ? archivRes.data : [];
+
+    const exactOpenTotal =
+      typeof openRes.count === 'number' ? openRes.count : openRows.length;
+    const exactArchivTotal =
+      typeof archivRes.count === 'number' ? archivRes.count : archivRows.length;
+    const exactNeuTotal =
+      typeof neuCountRes.count === 'number'
+        ? neuCountRes.count
+        : openRows.filter((e) => e.status === 'neu').length;
+
+    setMailboxes(mbRows);
+    setOpenEmails(openRows);
+    setArchivEmails(archivRows);
+    setOpenTotalCount(exactOpenTotal);
+    setArchivTotalCount(exactArchivTotal);
+    setUnreadNeuCount(exactNeuTotal);
+
+    openTotalCountRef.current = exactOpenTotal;
+    openRows.forEach((r) => {
+      if (r?.id) knownEmailIdsRef.current.add(r.id);
+    });
+    archivRows.forEach((r) => {
+      if (r?.id) knownEmailIdsRef.current.add(r.id);
+    });
+    hasInitialLoadedRef.current = true;
+
+    return {
+      ok: true,
+      openRows,
+      archivRows,
+      openTotal: exactOpenTotal,
+      archivTotal: exactArchivTotal
+    };
   }, [userId]);
 
   useEffect(() => {
@@ -100,17 +241,42 @@ export default function InboundPosteingang({
           if (rec?.mailbox_purpose && rec.mailbox_purpose !== 'akten_posteingang') return;
 
           if (payload.eventType === 'INSERT' && payload.new) {
-            setEmails((prev) => {
-              if (prev.some((e) => e.id === payload.new.id)) return prev;
-              return [payload.new, ...prev];
-            });
-            if (typeof showToast === 'function') {
-              showToast(
-                `Neue E-Mail im Posteingang: "${payload.new.subject || '(Ohne Betreff)'}"`,
-                'success'
-              );
+            const incoming = payload.new;
+            const isOpenStatus = incoming.status === 'neu' || incoming.status === 'in_pruefung';
+            const alreadyKnown = knownEmailIdsRef.current.has(incoming.id);
+            knownEmailIdsRef.current.add(incoming.id);
+
+            if (isOpenStatus) {
+              setOpenEmails((prev) => {
+                if (prev.some((e) => e.id === incoming.id)) return prev;
+                return [incoming, ...prev];
+              });
+              if (!alreadyKnown) {
+                setOpenTotalCount((c) => {
+                  const next = c + 1;
+                  openTotalCountRef.current = next;
+                  return next;
+                });
+                if (incoming.status === 'neu') {
+                  setUnreadNeuCount((c) => c + 1);
+                }
+              }
+              if (!manualSyncInFlightRef.current && !alreadyKnown && typeof showToast === 'function') {
+                showToast(
+                  `Neue E-Mail im Posteingang: "${incoming.subject || '(Ohne Betreff)'}"`,
+                  'success'
+                );
+              }
+            } else {
+              setArchivEmails((prev) => {
+                if (prev.some((e) => e.id === incoming.id)) return prev;
+                return [incoming, ...prev];
+              });
+              if (!alreadyKnown) {
+                setArchivTotalCount((c) => c + 1);
+              }
             }
-          } else {
+          } else if (!manualSyncInFlightRef.current) {
             loadInboundData();
           }
         }
@@ -122,9 +288,196 @@ export default function InboundPosteingang({
     };
   }, [userId, loadInboundData, showToast]);
 
-  const offeneEmails = emails.filter((e) => e.status === 'neu' || e.status === 'in_pruefung');
-  const archivEmails = emails.filter((e) => e.status === 'uebernommen' || e.status === 'verworfen');
-  const sichtbareListe = showArchiv ? archivEmails : offeneEmails;
+  // Stufe 5.1: Manueller Refresh mit sichtbarem Dreh-Spinner & Differenz-Toast
+  const handleManualRefresh = async () => {
+    if (!userId || isRefreshing || isSyncingResend) return;
+
+    const wasLoadedBefore = hasInitialLoadedRef.current;
+    const snapshotIds = new Set(knownEmailIdsRef.current);
+    const snapshotOpenTotal = openTotalCountRef.current;
+
+    manualSyncInFlightRef.current = true;
+    setIsRefreshing(true);
+
+    try {
+      const res = await loadInboundData();
+      if (!res.ok) {
+        showToast(
+          'Posteingang konnte nicht aktualisiert werden: ' + (res.errorMessage || 'Unbekannter Fehler'),
+          'error'
+        );
+        return;
+      }
+
+      let newlyLoaded = 0;
+      if (wasLoadedBefore) {
+        const newIdsInOpenBatch = res.openRows.filter((r) => r?.id && !snapshotIds.has(r.id)).length;
+        const countDelta = Math.max(0, res.openTotal - snapshotOpenTotal);
+        newlyLoaded = Math.max(newIdsInOpenBatch, countDelta);
+      }
+
+      if (newlyLoaded === 1) {
+        showToast('1 neue E-Mail geladen.', 'success');
+      } else if (newlyLoaded > 1) {
+        showToast(`${newlyLoaded} neue E-Mails geladen.`, 'success');
+      } else {
+        showToast('Keine neuen Eingänge – Posteingang ist aktuell.', 'info');
+      }
+    } catch (err) {
+      showToast('Fehler beim Aktualisieren: ' + (err?.message || err), 'error');
+    } finally {
+      manualSyncInFlightRef.current = false;
+      setIsRefreshing(false);
+    }
+  };
+
+  // Stufe 5.1: Optionaler serverseitiger Resend-Inbound-Nachabruf für verzögerte Webhooks
+  const handleResendInboundSync = async () => {
+    if (!userId || isSyncingResend || isRefreshing) return;
+
+    const wasLoadedBefore = hasInitialLoadedRef.current;
+    const snapshotIds = new Set(knownEmailIdsRef.current);
+
+    manualSyncInFlightRef.current = true;
+    setIsSyncingResend(true);
+
+    try {
+      const { data: syncRes, error: syncErr } = await supabase.functions.invoke('sonar-inbound-email', {
+        body: {
+          action: 'sync_resend_inbound',
+          limit: 35
+        }
+      });
+
+      if (syncErr) {
+        throw new Error(syncErr.message || 'Edge Function sonar-inbound-email nicht erreichbar.');
+      }
+
+      const reloadRes = await loadInboundData();
+
+      if (syncRes?.api_restricted || syncRes?.api_unavailable) {
+        showToast(
+          syncRes.message ||
+            'Resend-Direktabruf für diesen API-Key nicht freigeschaltet (Echtzeit-Webhooks laufen normal).',
+          'warning'
+        );
+        return;
+      }
+
+      if (syncRes?.api_error || syncRes?.error) {
+        showToast(
+          syncRes.message || syncRes.error || 'Resend-Nachabruf konnte nicht abgeschlossen werden.',
+          'error'
+        );
+        return;
+      }
+
+      const newUiCount =
+        wasLoadedBefore && reloadRes.ok
+          ? reloadRes.openRows.filter((r) => r?.id && !snapshotIds.has(r.id)).length
+          : 0;
+      const syncedInbox = Math.max(Number(syncRes?.synced_inbox_count || 0), newUiCount);
+      const syncedFax = Number(syncRes?.synced_fax_reports || 0);
+      const moreHint = syncRes?.has_more_pending
+        ? ' (Weitere im Puffer – bei Bedarf erneut klicken)'
+        : '';
+
+      if (syncedInbox > 0 && syncedFax > 0) {
+        showToast(
+          `${syncedInbox} neue E-Mail(s) & ${syncedFax} Fax-Sendebericht(e) geladen${moreHint}.`,
+          'success'
+        );
+      } else if (syncedInbox === 1) {
+        showToast(`1 neue E-Mail geladen${moreHint}.`, 'success');
+      } else if (syncedInbox > 1) {
+        showToast(`${syncedInbox} neue E-Mails geladen${moreHint}.`, 'success');
+      } else if (syncedFax > 0) {
+        showToast(
+          `${syncedFax} verzögerte(r) Fax-Sendebericht(e) nachverarbeitet – keine neuen offenen Mails.`,
+          'success'
+        );
+      } else {
+        showToast(
+          `Keine neuen Eingänge im Resend-Puffer (${Number(syncRes?.checked_count || 0)} geprüft).`,
+          'info'
+        );
+      }
+    } catch (err) {
+      console.error('Resend-Inbound-Nachabruf Fehler:', err);
+      showToast('Resend-Nachabruf fehlgeschlagen: ' + (err?.message || err), 'error');
+    } finally {
+      manualSyncInFlightRef.current = false;
+      setIsSyncingResend(false);
+    }
+  };
+
+  // Stufe 5.1: Nachlade-Paginierung über das bisherige 80er-Limit hinaus (getrennt für Offen & Archiv)
+  const handleLoadMoreEmails = async () => {
+    if (!userId || isLoadingMore) return;
+
+    const targetIsArchiv = showArchiv;
+    const currentList = targetIsArchiv ? archivEmails : openEmails;
+    const statusFilter = targetIsArchiv ? ['uebernommen', 'verworfen'] : ['neu', 'in_pruefung'];
+    const fromIdx = currentList.length;
+    const toIdx = fromIdx + INBOUND_PAGE_STEP - 1;
+
+    setIsLoadingMore(true);
+    try {
+      const { data: nextRows, count, error } = await supabase
+        .from('inbound_emails')
+        .select('*', { count: 'exact' })
+        .eq('user_id', userId)
+        .eq('mailbox_purpose', 'akten_posteingang')
+        .in('status', statusFilter)
+        .order('received_at', { ascending: false })
+        .range(fromIdx, toIdx);
+
+      if (error) {
+        showToast('Weitere E-Mails konnten nicht geladen werden: ' + error.message, 'error');
+        return;
+      }
+
+      const fetched = Array.isArray(nextRows) ? nextRows : [];
+      fetched.forEach((r) => {
+        if (r?.id) knownEmailIdsRef.current.add(r.id);
+      });
+
+      if (targetIsArchiv) {
+        archivLimitRef.current = Math.max(archivLimitRef.current, fromIdx + INBOUND_PAGE_STEP);
+        setArchivEmails((prev) => {
+          const existingIds = new Set(prev.map((item) => item.id));
+          const uniqueAdded = fetched.filter((item) => !existingIds.has(item.id));
+          return [...prev, ...uniqueAdded];
+        });
+        if (typeof count === 'number') setArchivTotalCount(count);
+      } else {
+        openLimitRef.current = Math.max(openLimitRef.current, fromIdx + INBOUND_PAGE_STEP);
+        setOpenEmails((prev) => {
+          const existingIds = new Set(prev.map((item) => item.id));
+          const uniqueAdded = fetched.filter((item) => !existingIds.has(item.id));
+          return [...prev, ...uniqueAdded];
+        });
+        if (typeof count === 'number') {
+          setOpenTotalCount(count);
+          openTotalCountRef.current = count;
+        }
+      }
+    } catch (err) {
+      showToast('Fehler beim Nachladen: ' + (err?.message || err), 'error');
+    } finally {
+      setIsLoadingMore(false);
+    }
+  };
+
+  const sichtbareListe = showArchiv ? archivEmails : openEmails;
+  const effectiveOpenTotal = Math.max(openTotalCount, openEmails.length);
+  const effectiveArchivTotal = Math.max(archivTotalCount, archivEmails.length);
+  const effectiveNeuCount = Math.max(
+    unreadNeuCount,
+    openEmails.filter((e) => e.status === 'neu').length
+  );
+  const activeTabTotal = showArchiv ? effectiveArchivTotal : effectiveOpenTotal;
+  const remainingToLoad = Math.max(0, activeTabTotal - sichtbareListe.length);
 
   // Lädt einen gespeicherten Anhang aus dem Bucket "dokumente" als echtes Browser-File-Objekt
   const downloadAttachmentAsFile = async (att) => {
@@ -143,13 +496,24 @@ export default function InboundPosteingang({
     return new File([blob], fname, { type: mime });
   };
 
+  // Hilfsfunktion zur chronologischen Einsortierung bei lokalem Listenwechsel
+  const sortEmailsByReceivedDesc = (list) =>
+    [...list].sort((a, b) => {
+      const tA = a?.received_at ? Date.parse(a.received_at) : 0;
+      const tB = b?.received_at ? Date.parse(b.received_at) : 0;
+      return tB - tA;
+    });
+
   // Status-Update (Verwerfen / Manuell abhaken / Wiederherstellen)
   const handleStatusChange = async (emailRow, nextStatus) => {
+    const processedTs =
+      nextStatus === 'uebernommen' || nextStatus === 'verworfen' ? new Date().toISOString() : null;
+
     const { error } = await supabase
       .from('inbound_emails')
       .update({
         status: nextStatus,
-        processed_at: nextStatus === 'uebernommen' || nextStatus === 'verworfen' ? new Date().toISOString() : null
+        processed_at: processedTs
       })
       .eq('id', emailRow.id)
       .eq('user_id', userId);
@@ -159,9 +523,53 @@ export default function InboundPosteingang({
       return;
     }
 
-    setEmails((prev) =>
-      prev.map((item) => (item.id === emailRow.id ? { ...item, status: nextStatus } : item))
-    );
+    const prevStatus = emailRow.status;
+    const wasOpen = prevStatus === 'neu' || prevStatus === 'in_pruefung';
+    const nextIsOpen = nextStatus === 'neu' || nextStatus === 'in_pruefung';
+    const updatedRow = { ...emailRow, status: nextStatus, processed_at: processedTs };
+
+    if (wasOpen && !nextIsOpen) {
+      setOpenEmails((prev) => prev.filter((item) => item.id !== emailRow.id));
+      setArchivEmails((prev) =>
+        sortEmailsByReceivedDesc([updatedRow, ...prev.filter((item) => item.id !== emailRow.id)])
+      );
+      setOpenTotalCount((c) => {
+        const next = Math.max(0, c - 1);
+        openTotalCountRef.current = next;
+        return next;
+      });
+      setArchivTotalCount((c) => c + 1);
+      if (prevStatus === 'neu') {
+        setUnreadNeuCount((c) => Math.max(0, c - 1));
+      }
+    } else if (!wasOpen && nextIsOpen) {
+      setArchivEmails((prev) => prev.filter((item) => item.id !== emailRow.id));
+      setOpenEmails((prev) =>
+        sortEmailsByReceivedDesc([updatedRow, ...prev.filter((item) => item.id !== emailRow.id)])
+      );
+      setArchivTotalCount((c) => Math.max(0, c - 1));
+      setOpenTotalCount((c) => {
+        const next = c + 1;
+        openTotalCountRef.current = next;
+        return next;
+      });
+      if (nextStatus === 'neu') {
+        setUnreadNeuCount((c) => c + 1);
+      }
+    } else if (nextIsOpen) {
+      setOpenEmails((prev) =>
+        prev.map((item) => (item.id === emailRow.id ? updatedRow : item))
+      );
+      if (prevStatus === 'neu' && nextStatus !== 'neu') {
+        setUnreadNeuCount((c) => Math.max(0, c - 1));
+      } else if (prevStatus !== 'neu' && nextStatus === 'neu') {
+        setUnreadNeuCount((c) => c + 1);
+      }
+    } else {
+      setArchivEmails((prev) =>
+        prev.map((item) => (item.id === emailRow.id ? updatedRow : item))
+      );
+    }
 
     if (nextStatus === 'verworfen') {
       showToast('E-Mail in den Papierkorb / Verworfene verschoben.', 'success');
@@ -719,9 +1127,12 @@ export default function InboundPosteingang({
         .eq('id', emailRow.id)
         .eq('user_id', userId);
 
-      setEmails((prev) =>
+      setOpenEmails((prev) =>
         prev.map((item) => (item.id === emailRow.id ? { ...item, status: 'in_pruefung' } : item))
       );
+      if (emailRow.status === 'neu') {
+        setUnreadNeuCount((c) => Math.max(0, c - 1));
+      }
 
       if (typeof onImportInboundPayload === 'function') {
         onImportInboundPayload(directPayload, emailRow, extraFiles);
@@ -976,9 +1387,12 @@ export default function InboundPosteingang({
         .eq('id', emailRow.id)
         .eq('user_id', userId);
 
-      setEmails((prev) =>
+      setOpenEmails((prev) =>
         prev.map((item) => (item.id === emailRow.id ? { ...item, status: 'in_pruefung' } : item))
       );
+      if (emailRow.status === 'neu') {
+        setUnreadNeuCount((c) => Math.max(0, c - 1));
+      }
 
       if (typeof onImportInboundPayload === 'function') {
         onImportInboundPayload(parsedData, emailRow, extraFilesForForm);
@@ -1007,11 +1421,18 @@ export default function InboundPosteingang({
   };
 
   // Wenn weder Postfächer noch E-Mails für diesen Account existieren (z. B. reiner Demo-Account ohne eigenes Inbound), dezent ausblenden
-  if (mailboxes.length === 0 && emails.length === 0) {
+  if (
+    mailboxes.length === 0 &&
+    openEmails.length === 0 &&
+    archivEmails.length === 0 &&
+    openTotalCount === 0 &&
+    archivTotalCount === 0
+  ) {
     return null;
   }
 
-  const hasNewUnread = offeneEmails.some((e) => e.status === 'neu');
+  const hasNewUnread = effectiveNeuCount > 0;
+  const syncControlsBusy = isRefreshing || isSyncingResend;
 
   return (
     <div
@@ -1052,10 +1473,10 @@ export default function InboundPosteingang({
             {renderMailIcon(17)}
           </span>
           <strong style={{ fontSize: '13.5px', color: theme.textMain, letterSpacing: '0.3px' }}>
-            E-MAIL-POSTEINGANG ({offeneEmails.length} offen)
+            E-MAIL-POSTEINGANG ({effectiveOpenTotal} offen)
           </strong>
 
-          {offeneEmails.length > 0 && (
+          {effectiveOpenTotal > 0 && (
             <span
               style={{
                 background: hasNewUnread ? theme.accent : 'rgba(245, 158, 11, 0.2)',
@@ -1068,7 +1489,7 @@ export default function InboundPosteingang({
               }}
             >
               {hasNewUnread
-                ? `${offeneEmails.filter((e) => e.status === 'neu').length} NEU ZUR PRÜFUNG`
+                ? `${effectiveNeuCount} NEU ZUR PRÜFUNG`
                 : 'In Bearbeitung'}
             </span>
           )}
@@ -1095,22 +1516,54 @@ export default function InboundPosteingang({
             </button>
           )}
 
+          {mailboxes.length > 0 && (
+            <button
+              type="button"
+              disabled={syncControlsBusy}
+              onClick={handleResendInboundSync}
+              style={{
+                background: 'transparent',
+                color: isSyncingResend ? theme.accent : theme.textMuted,
+                border: `1px solid ${isSyncingResend ? theme.accent : theme.border}`,
+                borderRadius: '6px',
+                padding: '5px 10px',
+                fontSize: '11.5px',
+                fontWeight: 'bold',
+                cursor: syncControlsBusy ? 'wait' : 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                opacity: isRefreshing ? 0.6 : 1
+              }}
+              title="Prüft direkt bei Resend auf verzögerte Eingänge oder ausgebliebene Webhooks und lädt diese dublettensicher nach"
+            >
+              {renderCloudSyncIcon(13, isSyncingResend)}
+              <span>{isSyncingResend ? 'Prüfe Resend...' : 'Resend-Nachabruf'}</span>
+            </button>
+          )}
+
           <button
             type="button"
-            onClick={() => loadInboundData()}
+            disabled={syncControlsBusy}
+            onClick={handleManualRefresh}
             style={{
               background: 'transparent',
-              color: theme.textMuted,
-              border: `1px solid ${theme.border}`,
+              color: isRefreshing ? theme.accent : theme.textMuted,
+              border: `1px solid ${isRefreshing ? theme.accent : theme.border}`,
               borderRadius: '6px',
               padding: '5px 10px',
               fontSize: '11.5px',
               fontWeight: 'bold',
-              cursor: 'pointer'
+              cursor: syncControlsBusy ? 'wait' : 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              opacity: isSyncingResend ? 0.6 : 1
             }}
-            title="Posteingang manuell aktualisieren"
+            title="Posteingang aus der Datenbank aktualisieren und auf neue Eingänge prüfen"
           >
-            ↻ Aktualisieren
+            {renderRefreshIcon(13, isRefreshing)}
+            <span>{isRefreshing ? 'Aktualisiere...' : 'Aktualisieren'}</span>
           </button>
 
           <button
@@ -1127,7 +1580,7 @@ export default function InboundPosteingang({
               cursor: 'pointer'
             }}
           >
-            {isOpen ? 'Zuklappen ▲' : `Posteingang öffnen (${offeneEmails.length}) ▼`}
+            {isOpen ? 'Zuklappen ▲' : `Posteingang öffnen (${effectiveOpenTotal}) ▼`}
           </button>
         </div>
       </div>
@@ -1212,7 +1665,7 @@ export default function InboundPosteingang({
                   cursor: 'pointer'
                 }}
               >
-                Offen zur Prüfung ({offeneEmails.length})
+                Offen zur Prüfung ({effectiveOpenTotal})
               </button>
               <button
                 type="button"
@@ -1228,7 +1681,7 @@ export default function InboundPosteingang({
                   cursor: 'pointer'
                 }}
               >
-                Übernommen / Verworfen ({archivEmails.length})
+                Übernommen / Verworfen ({effectiveArchivTotal})
               </button>
             </div>
 
@@ -1255,311 +1708,370 @@ export default function InboundPosteingang({
                 : 'Aktuell keine offenen E-Mails im Posteingang.'}
             </div>
           ) : (
-            sichtbareListe.map((mail) => {
-              const attachments = Array.isArray(mail.attachments) ? mail.attachments : [];
-              const isExpanded = expandedPreviewId === mail.id;
-              const isCurrentlyLoaded = activeInboundEmailId === mail.id;
-              const isThisProcessing = processingId === mail.id;
-              const dtStr = mail.received_at
-                ? new Date(mail.received_at).toLocaleString('de-DE', {
-                    day: '2-digit',
-                    month: '2-digit',
-                    year: 'numeric',
-                    hour: '2-digit',
-                    minute: '2-digit'
-                  })
-                : '-';
+            <>
+              {sichtbareListe.map((mail) => {
+                const attachments = Array.isArray(mail.attachments) ? mail.attachments : [];
+                const isExpanded = expandedPreviewId === mail.id;
+                const isCurrentlyLoaded = activeInboundEmailId === mail.id;
+                const isThisProcessing = processingId === mail.id;
+                const dtStr = mail.received_at
+                  ? new Date(mail.received_at).toLocaleString('de-DE', {
+                      day: '2-digit',
+                      month: '2-digit',
+                      year: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit'
+                    })
+                  : '-';
 
-              return (
-                <div
-                  key={mail.id}
-                  style={{
-                    background: theme.inputBg,
-                    border: isCurrentlyLoaded
-                      ? '1.5px solid #10b981'
-                      : mail.status === 'neu'
-                        ? `1px solid ${theme.accent}`
-                        : `1px solid ${theme.border}`,
-                    borderRadius: '8px',
-                    padding: '12px 14px',
-                    textAlign: 'left',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '8px'
-                  }}
-                >
+                return (
                   <div
+                    key={mail.id}
                     style={{
+                      background: theme.inputBg,
+                      border: isCurrentlyLoaded
+                        ? '1.5px solid #10b981'
+                        : mail.status === 'neu'
+                          ? `1px solid ${theme.accent}`
+                          : `1px solid ${theme.border}`,
+                      borderRadius: '8px',
+                      padding: '12px 14px',
+                      textAlign: 'left',
                       display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'flex-start',
-                      gap: '10px',
-                      flexWrap: 'wrap'
+                      flexDirection: 'column',
+                      gap: '8px'
                     }}
                   >
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', minWidth: '220px', flex: 1 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                        <span style={{ fontSize: '11.5px', color: theme.textMuted, fontFamily: 'monospace' }}>
-                          {dtStr}
-                        </span>
-                        {mail.unsere_firma && (
-                          <span
-                            style={{
-                              background: 'rgba(14, 165, 233, 0.14)',
-                              color: theme.accent,
-                              border: `1px solid ${theme.accent}`,
-                              borderRadius: '4px',
-                              padding: '1px 7px',
-                              fontSize: '11px',
-                              fontWeight: 'bold'
-                            }}
-                          >
-                            {mail.unsere_firma}
-                            {mail.abteilung_oder_nutzer ? ` • ${mail.abteilung_oder_nutzer}` : ''}
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'flex-start',
+                        gap: '10px',
+                        flexWrap: 'wrap'
+                      }}
+                    >
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', minWidth: '220px', flex: 1 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <span style={{ fontSize: '11.5px', color: theme.textMuted, fontFamily: 'monospace' }}>
+                            {dtStr}
                           </span>
-                        )}
-                        {mail.status === 'in_pruefung' && (
-                          <span
-                            style={{
-                              background: 'rgba(245, 158, 11, 0.16)',
-                              color: '#fbbf24',
-                              border: '1px solid #f59e0b',
-                              borderRadius: '4px',
-                              padding: '1px 7px',
-                              fontSize: '11px',
-                              fontWeight: 'bold'
-                            }}
-                          >
-                            In Maske geladen
-                          </span>
-                        )}
-                        {mail.status === 'uebernommen' && (
-                          <span
-                            style={{
-                              background: 'rgba(16, 185, 129, 0.16)',
-                              color: '#10b981',
-                              border: '1px solid #10b981',
-                              borderRadius: '4px',
-                              padding: '1px 7px',
-                              fontSize: '11px',
-                              fontWeight: 'bold'
-                            }}
-                          >
-                            ✓ In Akte übernommen
-                          </span>
-                        )}
-                        {mail.status === 'verworfen' && (
-                          <span
-                            style={{
-                              background: 'rgba(239, 68, 68, 0.14)',
-                              color: '#f87171',
-                              border: '1px solid #ef4444',
-                              borderRadius: '4px',
-                              padding: '1px 7px',
-                              fontSize: '11px',
-                              fontWeight: 'bold'
-                            }}
-                          >
-                            Verworfen
-                          </span>
-                        )}
-                      </div>
-
-                      <div style={{ fontSize: '14px', fontWeight: 800, color: theme.textMain }}>
-                        {mail.subject || '(Ohne Betreff)'}
-                      </div>
-
-                      <div style={{ fontSize: '12.5px', color: theme.textMuted }}>
-                        Von:{' '}
-                        <strong style={{ color: theme.textMain }}>
-                          {mail.from_name ? `${mail.from_name} <${mail.from_email}>` : mail.from_email}
-                        </strong>
-                        {' • '}An: <span style={{ fontFamily: 'monospace' }}>{mail.to_address}</span>
-                      </div>
-
-                      {/* ANHÄNGE ALS KLICKBARE CHIPS */}
-                      {attachments.length > 0 && (
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '4px' }}>
-                          {attachments.map((att, idx) => (
-                            <a
-                              key={idx}
-                              href={att.url || '#'}
-                              target="_blank"
-                              rel="noopener noreferrer"
+                          {mail.unsere_firma && (
+                            <span
                               style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '5px',
-                                background: theme.cardBg,
+                                background: 'rgba(14, 165, 233, 0.14)',
                                 color: theme.accent,
-                                border: `1px solid ${theme.border}`,
+                                border: `1px solid ${theme.accent}`,
                                 borderRadius: '4px',
-                                padding: '3px 8px',
-                                fontSize: '11.5px',
-                                fontWeight: 'bold',
-                                textDecoration: 'none'
+                                padding: '1px 7px',
+                                fontSize: '11px',
+                                fontWeight: 'bold'
                               }}
-                              title="Anhang im neuen Tab ansehen"
                             >
-                              <Icon name="paperclip" size={12} />
-                              <span>{att.filename || `Anhang ${idx + 1}`}</span>
-                            </a>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* AKTIONS-BUTTONS RECHTS (STÜCK FÜR STÜCK) */}
-                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
-                      <button
-                        type="button"
-                        onClick={() => setExpandedPreviewId(isExpanded ? null : mail.id)}
-                        style={{
-                          background: 'transparent',
-                          color: theme.textMain,
-                          border: `1px solid ${theme.border}`,
-                          borderRadius: '6px',
-                          padding: '7px 10px',
-                          fontSize: '12px',
-                          fontWeight: 'bold',
-                          cursor: 'pointer'
-                        }}
-                      >
-                        {isExpanded ? 'Vorschau schließen' : 'Vorschau'}
-                      </button>
-
-                      {!showArchiv ? (
-                        <>
-                          <button
-                            type="button"
-                            disabled={Boolean(processingId)}
-                            onClick={() => handleAiExamineAndLoad(mail)}
-                            style={{
-                              background: theme.accent,
-                              color: btnTextColor,
-                              border: 'none',
-                              borderRadius: '6px',
-                              padding: '7px 12px',
-                              fontSize: '12px',
-                              fontWeight: 800,
-                              cursor: processingId ? 'wait' : 'pointer',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '6px',
-                              opacity: processingId && !isThisProcessing ? 0.6 : 1
-                            }}
-                            title="Schwärzt sensible Stammdaten lokal im Browser, prüft E-Mail & PDF-Anhänge per KI und füllt die Akten-Maske aus"
-                          >
-                            <Icon name="brain" size={14} />
-                            <span>
-                              {isThisProcessing ? 'Prüft...' : 'Jetzt prüfen & in Maske laden'}
+                              {mail.unsere_firma}
+                              {mail.abteilung_oder_nutzer ? ` • ${mail.abteilung_oder_nutzer}` : ''}
                             </span>
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={Boolean(processingId)}
-                            onClick={() => handleDirectTransferWithoutAi(mail)}
-                            style={{
-                              background: 'transparent',
-                              color: theme.accent,
-                              border: `1px solid ${theme.accent}`,
-                              borderRadius: '6px',
-                              padding: '7px 10px',
-                              fontSize: '12px',
-                              fontWeight: 'bold',
-                              cursor: 'pointer'
-                            }}
-                            title="Ohne KI-Aufruf direkt 1:1 in die Akten-Maske übernehmen"
-                          >
-                            Ohne KI laden
-                          </button>
-
-                          {mail.status === 'in_pruefung' && (
-                            <button
-                              type="button"
-                              onClick={() => handleStatusChange(mail, 'uebernommen')}
-                              style={{
-                                background: '#10b981',
-                                color: '#000',
-                                border: 'none',
-                                borderRadius: '6px',
-                                padding: '7px 10px',
-                                fontSize: '12px',
-                                fontWeight: 800,
-                                cursor: 'pointer'
-                              }}
-                              title="Manuell als erledigt/übernommen abhaken"
-                            >
-                              ✓ Erledigt
-                            </button>
                           )}
+                          {mail.status === 'in_pruefung' && (
+                            <span
+                              style={{
+                                background: 'rgba(245, 158, 11, 0.16)',
+                                color: '#fbbf24',
+                                border: '1px solid #f59e0b',
+                                borderRadius: '4px',
+                                padding: '1px 7px',
+                                fontSize: '11px',
+                                fontWeight: 'bold'
+                              }}
+                            >
+                              In Maske geladen
+                            </span>
+                          )}
+                          {mail.status === 'uebernommen' && (
+                            <span
+                              style={{
+                                background: 'rgba(16, 185, 129, 0.16)',
+                                color: '#10b981',
+                                border: '1px solid #10b981',
+                                borderRadius: '4px',
+                                padding: '1px 7px',
+                                fontSize: '11px',
+                                fontWeight: 'bold'
+                              }}
+                            >
+                              ✓ In Akte übernommen
+                            </span>
+                          )}
+                          {mail.status === 'verworfen' && (
+                            <span
+                              style={{
+                                background: 'rgba(239, 68, 68, 0.14)',
+                                color: '#f87171',
+                                border: '1px solid #ef4444',
+                                borderRadius: '4px',
+                                padding: '1px 7px',
+                                fontSize: '11px',
+                                fontWeight: 'bold'
+                              }}
+                            >
+                              Verworfen
+                            </span>
+                          )}
+                        </div>
 
-                          <button
-                            type="button"
-                            disabled={Boolean(processingId)}
-                            onClick={() => handleStatusChange(mail, 'verworfen')}
-                            style={{
-                              background: 'transparent',
-                              color: '#f87171',
-                              border: '1px solid rgba(239, 68, 68, 0.5)',
-                              borderRadius: '6px',
-                              padding: '7px 10px',
-                              fontSize: '12px',
-                              fontWeight: 'bold',
-                              cursor: 'pointer'
-                            }}
-                            title="Werbung / Unwichtiges ohne KI-Kosten verwerfen"
-                          >
-                            Verwerfen
-                          </button>
-                        </>
-                      ) : (
+                        <div style={{ fontSize: '14px', fontWeight: 800, color: theme.textMain }}>
+                          {mail.subject || '(Ohne Betreff)'}
+                        </div>
+
+                        <div style={{ fontSize: '12.5px', color: theme.textMuted }}>
+                          Von:{' '}
+                          <strong style={{ color: theme.textMain }}>
+                            {mail.from_name ? `${mail.from_name} <${mail.from_email}>` : mail.from_email}
+                          </strong>
+                          {' • '}An: <span style={{ fontFamily: 'monospace' }}>{mail.to_address}</span>
+                        </div>
+
+                        {/* ANHÄNGE ALS KLICKBARE CHIPS */}
+                        {attachments.length > 0 && (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '4px' }}>
+                            {attachments.map((att, idx) => (
+                              <a
+                                key={idx}
+                                href={att.url || '#'}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '5px',
+                                  background: theme.cardBg,
+                                  color: theme.accent,
+                                  border: `1px solid ${theme.border}`,
+                                  borderRadius: '4px',
+                                  padding: '3px 8px',
+                                  fontSize: '11.5px',
+                                  fontWeight: 'bold',
+                                  textDecoration: 'none'
+                                }}
+                                title="Anhang im neuen Tab ansehen"
+                              >
+                                <Icon name="paperclip" size={12} />
+                                <span>{att.filename || `Anhang ${idx + 1}`}</span>
+                              </a>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* AKTIONS-BUTTONS RECHTS (STÜCK FÜR STÜCK) */}
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
                         <button
                           type="button"
-                          onClick={() => handleStatusChange(mail, 'neu')}
+                          onClick={() => setExpandedPreviewId(isExpanded ? null : mail.id)}
                           style={{
                             background: 'transparent',
-                            color: theme.accent,
-                            border: `1px solid ${theme.accent}`,
+                            color: theme.textMain,
+                            border: `1px solid ${theme.border}`,
                             borderRadius: '6px',
-                            padding: '7px 12px',
+                            padding: '7px 10px',
                             fontSize: '12px',
                             fontWeight: 'bold',
                             cursor: 'pointer'
                           }}
                         >
-                          ↩ Zurück in Posteingang
+                          {isExpanded ? 'Vorschau schließen' : 'Vorschau'}
                         </button>
-                      )}
-                    </div>
-                  </div>
 
-                  {/* AUFKLAPPBARE TEXT-VORSCHAU */}
-                  {isExpanded && (
-                    <div
+                        {!showArchiv ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={Boolean(processingId)}
+                              onClick={() => handleAiExamineAndLoad(mail)}
+                              style={{
+                                background: theme.accent,
+                                color: btnTextColor,
+                                border: 'none',
+                                borderRadius: '6px',
+                                padding: '7px 12px',
+                                fontSize: '12px',
+                                fontWeight: 800,
+                                cursor: processingId ? 'wait' : 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                opacity: processingId && !isThisProcessing ? 0.6 : 1
+                              }}
+                              title="Schwärzt sensible Stammdaten lokal im Browser, prüft E-Mail & PDF-Anhänge per KI und füllt die Akten-Maske aus"
+                            >
+                              <Icon name="brain" size={14} />
+                              <span>
+                                {isThisProcessing ? 'Prüft...' : 'Jetzt prüfen & in Maske laden'}
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={Boolean(processingId)}
+                              onClick={() => handleDirectTransferWithoutAi(mail)}
+                              style={{
+                                background: 'transparent',
+                                color: theme.accent,
+                                border: `1px solid ${theme.accent}`,
+                                borderRadius: '6px',
+                                padding: '7px 10px',
+                                fontSize: '12px',
+                                fontWeight: 'bold',
+                                cursor: 'pointer'
+                              }}
+                              title="Ohne KI-Aufruf direkt 1:1 in die Akten-Maske übernehmen"
+                            >
+                              Ohne KI laden
+                            </button>
+
+                            {mail.status === 'in_pruefung' && (
+                              <button
+                                type="button"
+                                onClick={() => handleStatusChange(mail, 'uebernommen')}
+                                style={{
+                                  background: '#10b981',
+                                  color: '#000',
+                                  border: 'none',
+                                  borderRadius: '6px',
+                                  padding: '7px 10px',
+                                  fontSize: '12px',
+                                  fontWeight: 800,
+                                  cursor: 'pointer'
+                                }}
+                                title="Manuell als erledigt/übernommen abhaken"
+                              >
+                                ✓ Erledigt
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              disabled={Boolean(processingId)}
+                              onClick={() => handleStatusChange(mail, 'verworfen')}
+                              style={{
+                                background: 'transparent',
+                                color: '#f87171',
+                                border: '1px solid rgba(239, 68, 68, 0.5)',
+                                borderRadius: '6px',
+                                padding: '7px 10px',
+                                fontSize: '12px',
+                                fontWeight: 'bold',
+                                cursor: 'pointer'
+                              }}
+                              title="Werbung / Unwichtiges ohne KI-Kosten verwerfen"
+                            >
+                              Verwerfen
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleStatusChange(mail, 'neu')}
+                            style={{
+                              background: 'transparent',
+                              color: theme.accent,
+                              border: `1px solid ${theme.accent}`,
+                              borderRadius: '6px',
+                              padding: '7px 12px',
+                              fontSize: '12px',
+                              fontWeight: 'bold',
+                              cursor: 'pointer'
+                            }}
+                          >
+                            ↩ Zurück in Posteingang
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* AUFKLAPPBARE TEXT-VORSCHAU */}
+                    {isExpanded && (
+                      <div
+                        style={{
+                          marginTop: '6px',
+                          padding: '10px 12px',
+                          borderRadius: '6px',
+                          background: theme.cardBg,
+                          border: `1px dashed ${theme.border}`,
+                          fontSize: '12.5px',
+                          color: theme.textMain,
+                          whiteSpace: 'pre-wrap',
+                          maxHeight: '240px',
+                          overflowY: 'auto',
+                          fontFamily: 'monospace'
+                        }}
+                      >
+                        {mail.body_text && mail.body_text.trim()
+                          ? mail.body_text
+                          : '(Kein reiner Textinhalt – bitte oben den PDF-Anhang anklicken oder per KI auslesen lassen.)'}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {/* STUFE 5.1: PAGINIERUNGS-LEISTE ÜBER DAS 80ER-LIMIT HINAUS */}
+              {(remainingToLoad > 0 || activeTabTotal > INBOUND_PAGE_STEP) && (
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: '10px',
+                    padding: '10px 14px',
+                    borderRadius: '8px',
+                    background: theme.inputBg,
+                    border: `1px dashed ${theme.border}`,
+                    fontSize: '12px',
+                    color: theme.textMuted
+                  }}
+                >
+                  <span>
+                    Zeige <strong style={{ color: theme.textMain }}>{sichtbareListe.length}</strong> von{' '}
+                    <strong style={{ color: theme.textMain }}>{activeTabTotal}</strong>{' '}
+                    {showArchiv ? 'archivierten' : 'offenen'} E-Mails
+                  </span>
+
+                  {remainingToLoad > 0 ? (
+                    <button
+                      type="button"
+                      disabled={isLoadingMore}
+                      onClick={handleLoadMoreEmails}
                       style={{
-                        marginTop: '6px',
-                        padding: '10px 12px',
+                        background: 'transparent',
+                        color: theme.accent,
+                        border: `1px solid ${theme.accent}`,
                         borderRadius: '6px',
-                        background: theme.cardBg,
-                        border: `1px dashed ${theme.border}`,
-                        fontSize: '12.5px',
-                        color: theme.textMain,
-                        whiteSpace: 'pre-wrap',
-                        maxHeight: '240px',
-                        overflowY: 'auto',
-                        fontFamily: 'monospace'
+                        padding: '6px 12px',
+                        fontSize: '12px',
+                        fontWeight: 800,
+                        cursor: isLoadingMore ? 'wait' : 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px'
                       }}
                     >
-                      {mail.body_text && mail.body_text.trim()
-                        ? mail.body_text
-                        : '(Kein reiner Textinhalt – bitte oben den PDF-Anhang anklicken oder per KI auslesen lassen.)'}
-                    </div>
+                      {renderRefreshIcon(12, isLoadingMore)}
+                      <span>
+                        {isLoadingMore
+                          ? 'Lade weitere E-Mails...'
+                          : `Weitere E-Mails laden (+${INBOUND_PAGE_STEP})`}
+                      </span>
+                    </button>
+                  ) : (
+                    <span style={{ fontWeight: 'bold', color: '#10b981' }}>
+                      ✓ Alle {activeTabTotal} E-Mails geladen
+                    </span>
                   )}
                 </div>
-              );
-            })
+              )}
+            </>
           )}
         </div>
       )}
