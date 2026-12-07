@@ -1,5 +1,5 @@
 // src/hooks/useAktenActions.js
-// KAPSELT SPEICHERN (TWIN-STORAGE + AUTO-FALLAKTE), RESEND-VERSAND (E-MAIL/FAX), ADMIN-SCHLOSS-LOGIK, DUPLIKAT-SCHUTZ, MERGE & NACHTRAGS-UPLOADS
+// KAPSELT SPEICHERN (TWIN-STORAGE + AUTO-FALLAKTE), RESEND-VERSAND (E-MAIL/FAX + SCHEDULED OUTBOUND STUFE 5.3), ADMIN-SCHLOSS-LOGIK, DUPLIKAT-SCHUTZ, MERGE & NACHTRAGS-UPLOADS
 // Saubere Isolierung zwischen primärem Owner (Jens) und Partner-Vollzugang (Nico).
 
 import { supabase } from '../supabaseClient';
@@ -910,12 +910,60 @@ export function useAktenActions({
     e.target.value = '';
   };
 
+  // Setzt die Eingabemaske nach erfolgreichem Speichern / Einplanen vollständig zurück
+  const resetFormMaskeComplete = () => {
+    setUnserZeichen('');
+    setAktenzeichen('');
+    setGegnerName('');
+    setGegnerAnsprechpartner('');
+    setGegnerTelefon('');
+    setGegnerFax('');
+    setGegnerEmail('');
+    setUnsereFirma('');
+    setUnserAnsprechpartner('');
+    setUnserTelefon('');
+    setUnserEmail('');
+    setThema('');
+    setAktion('');
+    setKanal('');
+    setFristExtern('');
+    setWiedervorlage('');
+    setDateien([]);
+    setEmailAnhaenge([]);
+    setBriefEntwurf('');
+    setJsonImport('');
+    setRawText('');
+    setTresorPrompt(null);
+    setGegnerPrompt(null);
+    setFaxZhd('');
+    setBezugId('');
+    setClearOldFristen(true);
+    setVersandPdfUrl(null);
+    autoGenRef.current = '';
+    if (document.getElementById('datei-upload-manuell')) {
+      document.getElementById('datei-upload-manuell').value = '';
+    }
+    if (document.getElementById('email-anhaenge-upload')) {
+      document.getElementById('email-anhaenge-upload').value = '';
+    }
+  };
+
   // --- SPEICHERN (TWIN-STORAGE + DUPLIKAT-SPERRE + AUTO-FALLAKTE) & RESEND-VERSAND ---
   const speichereEintragLogik = async (autoSaveOverrides = null) => {
     setShowUploadReminder(false);
     setLaedt(true);
 
     const alleUrls = [];
+    const uploadedAttachmentsMeta = [];
+
+    if (Array.isArray(autoSaveOverrides?.extraExistingUrls)) {
+      for (const existingUrl of autoSaveOverrides.extraExistingUrls) {
+        if (existingUrl && !alleUrls.includes(existingUrl)) {
+          alleUrls.push(existingUrl);
+        }
+      }
+    }
+
     const zuSpeicherndeDateien = [...dateien, ...emailAnhaenge];
     const zugewieseneFirma =
       unsereFirma || (tresorPrompt && tresorPrompt.typ === 'neu' ? tresorPrompt.obj.unsere_firma : 'Allgemein');
@@ -956,7 +1004,7 @@ export function useAktenActions({
           if (!upErr) {
             const { data: linkData } = supabase.storage.from('dokumente').getPublicUrl(dateiName);
             mdPubUrl = linkData?.publicUrl || null;
-            if (mdPubUrl) alleUrls.push(mdPubUrl);
+            if (mdPubUrl && !alleUrls.includes(mdPubUrl)) alleUrls.push(mdPubUrl);
           }
 
           await insertWissensdatenbankSafe({
@@ -977,7 +1025,17 @@ export function useAktenActions({
           if (!uploadError) {
             const { data: linkData } = supabase.storage.from('dokumente').getPublicUrl(dateiName);
             const pdfPubUrl = linkData.publicUrl;
-            alleUrls.push(pdfPubUrl);
+            if (pdfPubUrl && !alleUrls.includes(pdfPubUrl)) {
+              alleUrls.push(pdfPubUrl);
+            }
+            uploadedAttachmentsMeta.push({
+              filename: f.name,
+              storage_path: dateiName,
+              public_url: pdfPubUrl,
+              content_type: f.type || 'application/octet-stream',
+              size: typeof f.size === 'number' ? f.size : 0
+            });
+
             const hatMdGegenstueck = zuSpeicherndeDateien.some(
               (d) => d.name.toLowerCase() === f.name.toLowerCase().replace('.pdf', '.md')
             );
@@ -1049,7 +1107,10 @@ export function useAktenActions({
     // 2. Versendetes Hauptschreiben (E-Mail / E-Fax) bzw. Entwurf garantiert als PDF + Einzel-MD sichern
     if (activeVersandPdfUrl) {
       // Hauptschreiben-PDF an erste Position der Akten-Historie setzen (vor eventuellen Anhängen)
-      alleUrls.unshift(activeVersandPdfUrl);
+      const withoutDup = alleUrls.filter((u) => u !== activeVersandPdfUrl);
+      alleUrls.length = 0;
+      alleUrls.push(activeVersandPdfUrl, ...withoutDup);
+
       const urlParts = decodeURIComponent(activeVersandPdfUrl).split('/');
       const rawStoragePdfName = urlParts[urlParts.length - 1].split('?')[0];
       const fallbackPrefix = activeTyp === 'Ausgang' ? 'Ausgang' : activeTyp === 'Eingang' ? 'Eingang' : 'Dokument';
@@ -1116,7 +1177,11 @@ export function useAktenActions({
         inhalt_text: briefTxt,
         dokument_url: twinMdPublicUrl
       });
-    } else if (briefEntwurf && briefEntwurf.trim() !== '') {
+    } else if (
+      briefEntwurf &&
+      briefEntwurf.trim() !== '' &&
+      !autoSaveOverrides?.skipDraftTwinBecauseQueued
+    ) {
       const prefix = activeTyp === 'Eingang' ? 'Eingang' : activeTyp === 'Ausgang' ? 'Ausgang' : 'Entwurf';
       const fileName = `${prefix}_${Date.now()}_${(thema || 'Schreiben').replace(/[^a-zA-Z0-9]/g, '_').substring(0, 30)}.md`;
 
@@ -1291,40 +1356,26 @@ export function useAktenActions({
         setIsWarRoomOpen(true);
       }
 
-      setUnserZeichen('');
-      setAktenzeichen('');
-      setGegnerName('');
-      setGegnerAnsprechpartner('');
-      setGegnerTelefon('');
-      setGegnerFax('');
-      setGegnerEmail('');
-      setUnsereFirma('');
-      setUnserAnsprechpartner('');
-      setUnserTelefon('');
-      setUnserEmail('');
-      setThema('');
-      setAktion('');
-      setKanal('');
-      setFristExtern('');
-      setWiedervorlage('');
-      setDateien([]);
-      setEmailAnhaenge([]);
-      setBriefEntwurf('');
-      setJsonImport('');
-      setRawText('');
-      setTresorPrompt(null);
-      setGegnerPrompt(null);
-      setFaxZhd('');
-      setBezugId('');
-      setClearOldFristen(true);
-      setVersandPdfUrl(null);
-      autoGenRef.current = '';
-      if (document.getElementById('datei-upload-manuell')) document.getElementById('datei-upload-manuell').value = '';
-      if (document.getElementById('email-anhaenge-upload')) document.getElementById('email-anhaenge-upload').value = '';
+      if (autoSaveOverrides?.deferReset) {
+        return {
+          akteId: aktuelleAkteId,
+          historieId: neueHistorieId,
+          uploadedAttachmentsMeta,
+          dokumentUrl,
+          finalizeReset: resetFormMaskeComplete
+        };
+      }
+
+      resetFormMaskeComplete();
       ladeDaten();
       showToast('Akteneintrag & Fallakte erfolgreich gespeichert!', 'success');
       setLaedt(false);
-      return { akteId: aktuelleAkteId, historieId: neueHistorieId };
+      return {
+        akteId: aktuelleAkteId,
+        historieId: neueHistorieId,
+        uploadedAttachmentsMeta,
+        dokumentUrl
+      };
     } else {
       showToast('Fehler beim Speichern der Historie: ' + histError.message, 'error');
       setLaedt(false);
@@ -1350,7 +1401,8 @@ export function useAktenActions({
     }
   };
 
-  const handleResendVersand = async (versandArt) => {
+  // --- SOFORTIGER RESEND-/FAX-VERSAND ODER ZEITGESTEUERTE EINREIHUNG IN OUTBOUND_QUEUE (STUFE 5.3) ---
+  const handleResendVersand = async (versandArt, scheduleOptions = null) => {
     if (!briefEntwurf || briefEntwurf.trim() === '') {
       showToast('Bitte gib zuerst einen Text im Schreibfenster ein!', 'warning');
       return;
@@ -1363,6 +1415,34 @@ export function useAktenActions({
       showToast('Bitte trage zuerst eine Faxnummer der Gegenseite ein!', 'warning');
       return;
     }
+
+    const isScheduledSend = Boolean(
+      scheduleOptions &&
+        scheduleOptions.sendMode &&
+        scheduleOptions.sendMode !== 'immediate' &&
+        scheduleOptions.scheduledForIso
+    );
+
+    let targetScheduledIso = scheduleOptions?.scheduledForIso || null;
+    if (isScheduledSend) {
+      const parsedTs = Date.parse(targetScheduledIso);
+      if (isNaN(parsedTs)) {
+        showToast('Bitte wähle einen gültigen Versandzeitpunkt aus.', 'warning');
+        return;
+      }
+      if (scheduleOptions.sendMode === 'custom' && parsedTs < Date.now() + 30 * 1000) {
+        showToast(
+          'Der gewählte Wunschtermin liegt in der Vergangenheit. Bitte zukünftige Uhrzeit wählen oder „Sofort senden“ nutzen.',
+          'warning'
+        );
+        return;
+      }
+      if (parsedTs <= Date.now()) {
+        targetScheduledIso = new Date(Date.now() + 60 * 1000).toISOString();
+      }
+    }
+
+    const editingQueueJob = scheduleOptions?.editingQueueJob || null;
 
     setLaedt(true);
     try {
@@ -1450,11 +1530,290 @@ export function useAktenActions({
           }
         : null;
 
+      const cleanTextForPdf = String(briefEntwurf || '')
+        .replace(/🔴/g, '***')
+        .replace(/\*\*(.*?)\*\*/g, '$1');
+
+      const defaultFirmaName = isOwnerAccount
+        ? isBamActive
+          ? 'Brand & Market GmbH i.L.'
+          : 'Jens Wilsdorf'
+        : matchedMandant?.firmenname || safeUnserAnsprechpartner || 'Mandant';
+
+      const resolvedSenderFirma = unsereFirma || matchedMandant?.firmenname || defaultFirmaName;
+
       const alleAnhangDateien = [...emailAnhaenge, ...dateien].filter(
         (f) => f && f.name && !f.name.toLowerCase().endsWith('.md')
       );
 
+      // =======================================================================
+      // STUFE 5.3 – PFAD A: ZEITGESTEUERTE EINREIHUNG IN PUBLIC.OUTBOUND_QUEUE
+      // =======================================================================
+      if (isScheduledSend) {
+        const schedDisplayDe = new Date(targetScheduledIso).toLocaleString('de-DE', {
+          timeZone: 'Europe/Berlin',
+          day: '2-digit',
+          month: '2-digit',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit'
+        });
+
+        const plannedAktion =
+          versandArt === 'fax'
+            ? `⏳ Cloud-Fax eingeplant für ${schedDisplayDe} Uhr an ${formattedFax || rawFax} (bis Versand anhaltbar)`
+            : `⏳ E-Mail eingeplant für ${schedDisplayDe} Uhr an ${targetAddress} (bis Versand anhaltbar)`;
+
+        const plannedKanal =
+          versandArt === 'fax' ? 'Cloud-Fax (Zeitgesteuert)' : 'E-Mail (Zeitgesteuert)';
+
+        const carriedMeta = Array.isArray(editingQueueJob?.attachments_meta)
+          ? editingQueueJob.attachments_meta
+          : [];
+        const carriedUrls = carriedMeta.map((m) => m?.public_url).filter(Boolean);
+
+        const isInPlaceQueueUpdate = Boolean(
+          editingQueueJob?.id &&
+            editingQueueJob?.historie_id &&
+            modus === 'bestehend' &&
+            selectedAkteId &&
+            String(selectedAkteId) === String(editingQueueJob.akte_id || '')
+        );
+
+        // Fall A1: Direkte Aktualisierung eines bestehenden, angehaltenen Queue-Auftrags in derselben Akte
+        if (isInPlaceQueueUpdate) {
+          const newUploadedMeta = [];
+          for (const f of alleAnhangDateien) {
+            const safeName = `${Date.now()}_${f.name.replace(/[^a-zA-Z0-9.-]/g, '_')}`;
+            const { error: upErr } = await supabase.storage
+              .from('dokumente')
+              .upload(safeName, f, { upsert: true });
+            if (!upErr) {
+              const { data: pubData } = supabase.storage.from('dokumente').getPublicUrl(safeName);
+              const pubUrl = pubData?.publicUrl || null;
+              newUploadedMeta.push({
+                filename: f.name,
+                storage_path: safeName,
+                public_url: pubUrl,
+                content_type: f.type || 'application/octet-stream',
+                size: typeof f.size === 'number' ? f.size : 0
+              });
+            }
+          }
+
+          const mergedMeta = [...carriedMeta, ...newUploadedMeta];
+          const mergedDocUrls = Array.from(
+            new Set(mergedMeta.map((m) => m?.public_url).filter(Boolean))
+          );
+
+          const histUpdatePayload = {
+            typ: 'Ausgang',
+            datum: datum || new Date().toISOString().split('T')[0],
+            aktion: plannedAktion,
+            kanal: plannedKanal,
+            frist_extern: fristExtern || null,
+            wiedervorlage: wiedervorlage || null,
+            brief_entwurf: briefEntwurf || null
+          };
+          if (mergedDocUrls.length > 0) {
+            histUpdatePayload.dokument_url = mergedDocUrls.join(',');
+          }
+
+          await supabase
+            .from('akten_historie')
+            .update(histUpdatePayload)
+            .eq('id', editingQueueJob.historie_id);
+
+          const { error: qUpdErr } = await supabase
+            .from('outbound_queue')
+            .update({
+              channel: versandArt === 'fax' ? 'fax' : 'email',
+              schedule_mode: scheduleOptions.sendMode === 'custom' ? 'custom' : 'next_window',
+              status: 'scheduled',
+              paused_at: null,
+              scheduled_for: targetScheduledIso,
+              unser_zeichen: unserZeichen || null,
+              aktenzeichen: aktenzeichen || null,
+              thema: thema || null,
+              unsere_firma: resolvedSenderFirma || null,
+              unser_ansprechpartner: safeUnserAnsprechpartner || null,
+              unser_telefon: unserTelefon || null,
+              unser_email: resolvedMandantEmail || unserEmail || null,
+              gegner_name: gegnerName || null,
+              gegner_ansprechpartner: gegnerAnsprechpartner || null,
+              gegner_telefon: gegnerTelefon || null,
+              gegner_email: gegnerEmail || null,
+              gegner_fax: formattedFax || rawFax || null,
+              fax_zhd: faxZhd || gegnerAnsprechpartner || null,
+              recipient_address: versandArt === 'fax' ? formattedFax || rawFax : targetAddress,
+              subject: betreff,
+              body_text: cleanTextForPdf,
+              frist_extern: fristExtern || null,
+              wiedervorlage: wiedervorlage || null,
+              sender_context: {
+                mandantProfil,
+                mandantCopyEmail: resolvedMandantEmail,
+                signatureUrl: effectiveSignatureUrl,
+                isOwnerAccount: Boolean(isOwnerAccount),
+                isFullAccessAccount: Boolean(effectiveFullAccess)
+              },
+              attachments_meta: mergedMeta,
+              legal_confirmed_at: new Date().toISOString(),
+              attempt_count: 0,
+              last_error: null
+            })
+            .eq('id', editingQueueJob.id)
+            .eq('user_id', session.user.id);
+
+          if (qUpdErr) {
+            throw new Error('Aktualisierung des geplanten Versandauftrags fehlgeschlagen: ' + qUpdErr.message);
+          }
+
+          if (selectedAkteId) {
+            syncFallakteById(selectedAkteId);
+          }
+
+          resetFormMaskeComplete();
+          ladeDaten();
+          if (typeof scheduleOptions.onAfterQueueSuccess === 'function') {
+            scheduleOptions.onAfterQueueSuccess();
+          }
+          showToast(
+            `Korrigierter Auftrag für ${schedDisplayDe} Uhr wieder eingeplant!`,
+            'success'
+          );
+          setLaedt(false);
+          return;
+        }
+
+        // Fall A2: Neue Einplanung (legt Akte/Historien-Vormerkung an & reiht verlustsicher in outbound_queue ein)
+        const savedPlan = await speichereEintragLogik({
+          overrideTyp: 'Ausgang',
+          overrideAktion: plannedAktion,
+          overrideKanal: plannedKanal,
+          extraExistingUrls: carriedUrls,
+          skipDraftTwinBecauseQueued: true,
+          deferReset: true,
+          preventWarRoom: true
+        });
+
+        if (!savedPlan) {
+          setLaedt(false);
+          return;
+        }
+
+        const mergedMeta = [...carriedMeta, ...(savedPlan.uploadedAttachmentsMeta || [])];
+
+        const { error: queueInsErr } = await supabase.from('outbound_queue').insert([
+          {
+            user_id: session.user.id,
+            akte_id: savedPlan.akteId ? String(savedPlan.akteId) : null,
+            historie_id: savedPlan.historieId ? String(savedPlan.historieId) : null,
+            bezug_id: bezugId ? String(bezugId) : null,
+            channel: versandArt === 'fax' ? 'fax' : 'email',
+            schedule_mode: scheduleOptions.sendMode === 'custom' ? 'custom' : 'next_window',
+            status: 'scheduled',
+            scheduled_for: targetScheduledIso,
+            unser_zeichen: unserZeichen || null,
+            aktenzeichen: aktenzeichen || null,
+            thema: thema || null,
+            unsere_firma: resolvedSenderFirma || null,
+            unser_ansprechpartner: safeUnserAnsprechpartner || null,
+            unser_telefon: unserTelefon || null,
+            unser_email: resolvedMandantEmail || unserEmail || null,
+            gegner_name: gegnerName || null,
+            gegner_ansprechpartner: gegnerAnsprechpartner || null,
+            gegner_telefon: gegnerTelefon || null,
+            gegner_email: gegnerEmail || null,
+            gegner_fax: formattedFax || rawFax || null,
+            fax_zhd: faxZhd || gegnerAnsprechpartner || null,
+            recipient_address: versandArt === 'fax' ? formattedFax || rawFax : targetAddress,
+            subject: betreff,
+            body_text: cleanTextForPdf,
+            frist_extern: fristExtern || null,
+            wiedervorlage: wiedervorlage || null,
+            sender_context: {
+              mandantProfil,
+              mandantCopyEmail: resolvedMandantEmail,
+              signatureUrl: effectiveSignatureUrl,
+              isOwnerAccount: Boolean(isOwnerAccount),
+              isFullAccessAccount: Boolean(effectiveFullAccess)
+            },
+            attachments_meta: mergedMeta,
+            legal_confirmed_at: new Date().toISOString()
+          }
+        ]);
+
+        if (queueInsErr) {
+          if (savedPlan.historieId) {
+            await supabase.from('akten_historie').delete().eq('id', savedPlan.historieId);
+          }
+          throw new Error('Einreihen in Versand-Warteschlange fehlgeschlagen: ' + queueInsErr.message);
+        }
+
+        // Falls ein alter Queue-Job aus einer anderen Akte ersetzt wurde, diesen sauber stornieren
+        if (editingQueueJob?.id) {
+          try {
+            await supabase.rpc('set_outbound_queue_status', {
+              p_queue_id: editingQueueJob.id,
+              p_action: 'cancel'
+            });
+            if (editingQueueJob.historie_id && editingQueueJob.historie_id !== savedPlan.historieId) {
+              await supabase.from('akten_historie').delete().eq('id', editingQueueJob.historie_id);
+            }
+          } catch (_cleanupErr) {}
+        }
+
+        savedPlan.finalizeReset();
+        ladeDaten();
+        if (typeof scheduleOptions.onAfterQueueSuccess === 'function') {
+          scheduleOptions.onAfterQueueSuccess();
+        }
+        showToast(
+          `${versandArt === 'fax' ? 'Cloud-Fax' : 'E-Mail'} für ${schedDisplayDe} Uhr eingeplant & in Akte vermerkt!`,
+          'success'
+        );
+        setLaedt(false);
+        return;
+      }
+
+      // =======================================================================
+      // PFAD B: REGULÄRER SOFORTVERSAND (E-MAIL / CLOUD-FAX)
+      // =======================================================================
       const extraAttachments = [];
+      const carriedImmediateUrls = [];
+
+      // Falls aus einem angehaltenen Queue-Auftrag auf "Sofort senden" gewechselt wurde: vorhandene Storage-Anhänge mitnehmen!
+      if (Array.isArray(editingQueueJob?.attachments_meta) && editingQueueJob.attachments_meta.length > 0) {
+        for (const storedAtt of editingQueueJob.attachments_meta) {
+          try {
+            let blob = null;
+            if (storedAtt?.storage_path) {
+              const { data: dlData, error: dlErr } = await supabase.storage
+                .from('dokumente')
+                .download(storedAtt.storage_path);
+              if (!dlErr && dlData) blob = dlData;
+            }
+            if (!blob && storedAtt?.public_url) {
+              const resp = await fetch(storedAtt.public_url);
+              if (resp.ok) blob = await resp.blob();
+            }
+            if (blob) {
+              const fileWrap = new File([blob], storedAtt.filename || 'Anlage.pdf', {
+                type: storedAtt.content_type || blob.type || 'application/octet-stream'
+              });
+              const b64 = await fileToBase64(fileWrap);
+              extraAttachments.push({ filename: fileWrap.name, content: b64 });
+            }
+            if (storedAtt?.public_url) {
+              carriedImmediateUrls.push(storedAtt.public_url);
+            }
+          } catch (carryErr) {
+            console.warn('Hinweis beim Übernehmen gespeicherter Queue-Anhänge:', carryErr);
+          }
+        }
+      }
+
       if (alleAnhangDateien.length > 0) {
         showToast(
           versandArt === 'email' ? 'Verarbeite Dateien für E-Mail-Anhang...' : 'Verarbeite Dateien für Fax-Anhang...',
@@ -1469,18 +1828,6 @@ export function useAktenActions({
           }
         }
       }
-
-      const cleanTextForPdf = String(briefEntwurf || '')
-        .replace(/🔴/g, '***')
-        .replace(/\*\*(.*?)\*\*/g, '$1');
-
-      const defaultFirmaName = isOwnerAccount
-        ? isBamActive
-          ? 'Brand & Market GmbH i.L.'
-          : 'Jens Wilsdorf'
-        : matchedMandant?.firmenname || safeUnserAnsprechpartner || 'Mandant';
-
-      const resolvedSenderFirma = unsereFirma || matchedMandant?.firmenname || defaultFirmaName;
 
       // --- AKTIVES SESSION-JWT VORAB AUFLÖSEN (FÜR CLOUD-FAX & SAAS-TARIFPRÜFUNG IN SEND-EMAIL) ---
       let resData = null;
@@ -1635,8 +1982,29 @@ export function useAktenActions({
         overridePdfUrl: resData.pdfUrl || null,
         overrideAktion: successAktion,
         overrideKanal: successKanal,
-        overrideTyp: 'Ausgang'
+        overrideTyp: 'Ausgang',
+        extraExistingUrls: carriedImmediateUrls
       });
+
+      // Falls zuvor ein angehaltener Queue-Auftrag in Korrektur war, diesen nach erfolgreichem Sofortversand sauber bereinigen
+      if (editingQueueJob?.id) {
+        try {
+          await supabase.rpc('set_outbound_queue_status', {
+            p_queue_id: editingQueueJob.id,
+            p_action: 'cancel'
+          });
+          if (editingQueueJob.historie_id && editingQueueJob.historie_id !== savedRefs?.historieId) {
+            await supabase.from('akten_historie').delete().eq('id', editingQueueJob.historie_id);
+            if (savedRefs?.akteId) {
+              syncFallakteById(savedRefs.akteId);
+            }
+            ladeDaten();
+          }
+          if (typeof scheduleOptions?.onAfterQueueSuccess === 'function') {
+            scheduleOptions.onAfterQueueSuccess();
+          }
+        } catch (_cleanImmediateErr) {}
+      }
 
       // Fax-Job nach dem Auto-Save mit der erzeugten Akten- und Historien-ID verknüpfen (für den automatischen PDF-Sendebericht)
       if (versandArt === 'fax' && resData.faxJobId && savedRefs?.historieId) {
@@ -1701,7 +2069,7 @@ export function useAktenActions({
       }
     } catch (e) {
       console.error('Versandfehler:', e);
-      showToast((versandArt === 'fax' ? 'Cloud-Fax Fehler: ' : 'Rückmeldung von Resend: ') + e.message, 'error');
+      showToast((versandArt === 'fax' ? 'Cloud-Fax Fehler: ' : 'Rückmeldung Versand: ') + e.message, 'error');
       setLaedt(false);
     }
   };
