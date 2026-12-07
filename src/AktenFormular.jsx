@@ -1,9 +1,10 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import Icon from './Icon';
 import { supabase } from './supabaseClient';
 import { isFullAccessSession } from './config/authRoles';
 import { checkPrivacyGateForWarRoom } from './utils/privacyMasker';
 import { extractFilename } from './utils';
+import OutboundSchedulePanel from './outbound/OutboundSchedulePanel';
 
 const MAX_DEMO_AKTEN_LIMIT = 10;
 const PAID_SAAS_TIERS = ['bronze', 'silber', 'gold', 'enterprise_byok', 'owner_unlimited'];
@@ -199,6 +200,132 @@ export default function AktenFormular({
     setIsLegalConfirmed(false);
   }, [selectedAkteId, modus]);
 
+  // --- STUFE 5.3: SCHEDULED OUTBOUND & WARTESCHLANGEN-KORREKTUR-ZUSTAND ---
+  const [editingQueueJob, setEditingQueueJob] = useState(null);
+  const [scheduleConfig, setScheduleConfig] = useState({
+    sendMode: 'immediate',
+    scheduledForIso: null,
+    scheduleLabel: '',
+    hasHardCollision: false,
+    editingQueueJob: null,
+    reloadQueue: null
+  });
+
+  const handleScheduleConfigChange = useCallback((nextCfg) => {
+    if (nextCfg && typeof nextCfg === 'object') {
+      setScheduleConfig(nextCfg);
+    }
+  }, []);
+
+  // Lädt einen angehaltenen Warteschlangen-Auftrag zur Überarbeitung in alle Felder der Schreibmaske
+  const handleLoadQueueJobIntoForm = useCallback(
+    (job) => {
+      if (!job) return;
+      setEditingQueueJob(job);
+
+      if (job.akte_id) {
+        setModus('bestehend');
+        if (typeof handleAkteAuswahl === 'function') {
+          handleAkteAuswahl({ target: { value: String(job.akte_id) } });
+        }
+      } else {
+        setModus('neu');
+      }
+
+      if (job.bezug_id !== undefined) setBezugId(job.bezug_id || '');
+      if (job.unser_zeichen !== undefined) setUnserZeichen(job.unser_zeichen || '');
+      if (job.aktenzeichen !== undefined) setAktenzeichen(job.aktenzeichen || '');
+      if (job.thema !== undefined && job.thema !== null) setThema(job.thema);
+
+      if (job.unsere_firma !== undefined && job.unsere_firma !== null) {
+        setUnsereFirma(job.unsere_firma);
+      }
+      if (job.unser_ansprechpartner !== undefined && job.unser_ansprechpartner !== null) {
+        setUnserAnsprechpartner(job.unser_ansprechpartner);
+      }
+      if (
+        job.unser_telefon !== undefined &&
+        job.unser_telefon !== null &&
+        typeof setUnserTelefon === 'function'
+      ) {
+        setUnserTelefon(job.unser_telefon);
+      }
+      if (job.unser_email !== undefined && job.unser_email !== null) {
+        setUnserEmail(job.unser_email);
+      }
+
+      if (job.gegner_name !== undefined && job.gegner_name !== null) {
+        setGegnerName(job.gegner_name);
+      }
+      if (job.gegner_ansprechpartner !== undefined && job.gegner_ansprechpartner !== null) {
+        setGegnerAnsprechpartner(job.gegner_ansprechpartner);
+      }
+      if (job.gegner_telefon !== undefined && job.gegner_telefon !== null) {
+        setGegnerTelefon(job.gegner_telefon);
+      }
+      if (job.gegner_email !== undefined && job.gegner_email !== null) {
+        setGegnerEmail(job.gegner_email);
+      }
+      if (job.gegner_fax !== undefined && job.gegner_fax !== null) {
+        setGegnerFax(job.gegner_fax);
+      }
+      if (job.fax_zhd !== undefined && job.fax_zhd !== null) {
+        setFaxZhd(job.fax_zhd);
+      }
+
+      if (job.frist_extern !== undefined) {
+        if (typeof handleFristChange === 'function') {
+          handleFristChange(job.frist_extern || '');
+        } else {
+          setFristExtern(job.frist_extern || '');
+        }
+      }
+      if (job.wiedervorlage !== undefined) {
+        if (typeof handleWVChange === 'function') {
+          handleWVChange(job.wiedervorlage || '');
+        } else {
+          setWiedervorlage(job.wiedervorlage || '');
+        }
+      }
+
+      setTyp('Ausgang');
+      setAktion(job.subject || '');
+      setBriefEntwurf(job.body_text || '');
+      setIsLegalConfirmed(false);
+    },
+    [
+      setModus,
+      handleAkteAuswahl,
+      setBezugId,
+      setUnserZeichen,
+      setAktenzeichen,
+      setThema,
+      setUnsereFirma,
+      setUnserAnsprechpartner,
+      setUnserTelefon,
+      setUnserEmail,
+      setGegnerName,
+      setGegnerAnsprechpartner,
+      setGegnerTelefon,
+      setGegnerEmail,
+      setGegnerFax,
+      setFaxZhd,
+      handleFristChange,
+      setFristExtern,
+      handleWVChange,
+      setWiedervorlage,
+      setTyp,
+      setAktion,
+      setBriefEntwurf
+    ]
+  );
+
+  const isScheduledModeActive = Boolean(
+    !isDemoMode &&
+      scheduleConfig.sendMode &&
+      scheduleConfig.sendMode !== 'immediate'
+  );
+
   // --- STATES & REFS FÜR DIE ZWEISTUFIGE DEMO-VERSAND-SICHERHEITSSPERRE ---
   const [demoVersandWarningStep, setDemoVersandWarningStep] = useState(0); // 0 = geschlossen, 1 = Stufe 1, 2 = Stufe 2 (Letzte Warnung)
   const [pendingDemoKanal, setPendingDemoKanal] = useState(null); // 'email' | 'fax'
@@ -295,7 +422,7 @@ export default function AktenFormular({
     }
   };
 
-  // Führt den eigentlichen Versand aus (MUSTER-Stempel strikt nur im reinen Demo-Modus!)
+  // Führt den eigentlichen Versand bzw. die Warteschlangen-Einreihung aus (MUSTER-Stempel strikt nur im reinen Demo-Modus!)
   const executeActualVersand = (kanalTyp) => {
     if (isDemoMode && briefEntwurf && !briefEntwurf.includes('MUSTER / UNVERBINDLICHE DEMO-ANSICHT')) {
       const stampedText = [
@@ -313,10 +440,30 @@ export default function AktenFormular({
     setDemoVersandWarningStep(0);
     setPendingDemoKanal(null);
     setIsLegalConfirmed(false);
-    handleResendVersand(kanalTyp);
+
+    const shouldPassScheduleContext = Boolean(
+      (isScheduledModeActive && scheduleConfig.scheduledForIso) || editingQueueJob
+    );
+
+    handleResendVersand(
+      kanalTyp,
+      shouldPassScheduleContext
+        ? {
+            sendMode: isDemoMode ? 'immediate' : scheduleConfig.sendMode,
+            scheduledForIso: isScheduledModeActive ? scheduleConfig.scheduledForIso : null,
+            editingQueueJob: editingQueueJob || null,
+            onAfterQueueSuccess: () => {
+              setEditingQueueJob(null);
+              if (typeof scheduleConfig.reloadQueue === 'function') {
+                scheduleConfig.reloadQueue();
+              }
+            }
+          }
+        : null
+    );
   };
 
-  // Fängt Klick auf "E-Mail senden" oder "E-Fax" ab (inkl. Stammdaten-Schranke, Empfänger-/Formatprüfung für ALLE & Demo-Warn-Pop-up)
+  // Fängt Klick auf "E-Mail senden" oder "E-Fax" ab (inkl. Stammdaten-Schranke, Empfänger-/Formatprüfung, Frist-Kollisionsschutz & Demo-Warn-Pop-up)
   const handleProtectedVersand = (kanalTyp) => {
     const validMandanten = Array.isArray(mandanten)
       ? mandanten.filter((m) => m && String(m.firmenname || '').trim().length >= 2)
@@ -427,6 +574,27 @@ export default function AktenFormular({
       }
     }
 
+    // Stufe 5.3: Zeitsteuerungs- & Fristkollisions-Schranke vor dem Einplanen
+    if (isScheduledModeActive) {
+      if (!scheduleConfig.scheduledForIso) {
+        if (typeof showToast === 'function') {
+          showToast('Bitte wähle einen gültigen Versandtermin für die Einplanung aus.', 'warning');
+        }
+        return;
+      }
+
+      if (scheduleConfig.hasHardCollision) {
+        const proceedDespiteCollision = window.confirm(
+          'AKUTE FRIST-KOLLISIONS-WARNUNG:\n\n' +
+            'Der gewählte Versandzeitpunkt liegt am Tag des behördlichen Fristablaufs oder sogar danach!\n\n' +
+            'Klicke auf „Abbrechen“, um oben auf „Sofort senden“ umzuschalten (dringend empfohlen), oder auf „OK“, falls du den zeitversetzten Versand dennoch eigenverantwortlich einplanen möchtest.'
+        );
+        if (!proceedDespiteCollision) {
+          return;
+        }
+      }
+    }
+
     if (!isDemoMode) {
       executeActualVersand(kanalTyp);
       return;
@@ -521,7 +689,7 @@ export default function AktenFormular({
     if (taskType === 'Zahlung / Überweisung') {
       neuAktion = `TERMIN ZAHLUNG: ${taskBetrag ? taskBetrag + ' € ' : ''}an ${empf} (Fällig: ${formatDatum(zielDatum)})`;
       blockLines = [
-        `=== INTERNE ZAHLUNGSANWEISUNG / TERMIN ===`,
+        `=== INTERNE ZAHLUNGSANWESTUNG / TERMIN ===`.replace('ZAHLUNGSANWESTUNG', 'ZAHLUNGSANWEISUNG'),
         `Aufgabe: ${taskType}`,
         `Fälligkeitsdatum (WV): ${formatDatum(zielDatum)}`,
         `Empfänger: ${empf}`,
@@ -740,6 +908,7 @@ export default function AktenFormular({
     setTaskVwz('');
     setTaskNotiz('');
     setIsLegalConfirmed(false);
+    setEditingQueueJob(null);
 
     if (typeof handleSpeichernCheck === 'function') {
       handleSpeichernCheck(e);
@@ -1578,6 +1747,24 @@ export default function AktenFormular({
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '15px', flexWrap: 'wrap', gap: '10px' }}>
             <label style={{ ...labelStyle, color: theme.accent, margin: 0, display: 'flex', alignItems: 'center', gap: '6px' }}><Icon name="file" size={16} /> Textentwurf / Schreiben verfassen / Arbeitsanweisung & Notizen</label>
 
+            {/* --- STUFE 5.3: VERSANDZEIT-STEUERUNG, FRIST-KOLLISIONSSCHUTZ & LIVE-WARTESCHLANGE --- */}
+            <OutboundSchedulePanel
+              session={session}
+              theme={theme}
+              btnTextColor={btnTextColor}
+              inputStyle={inputStyle}
+              isDemoMode={isDemoMode}
+              unsereFirma={unsereFirma || activeAkteObj?.unsere_firma || ''}
+              selectedAkteId={modus === 'bestehend' ? selectedAkteId : null}
+              fristExtern={fristExtern}
+              showToast={showToast}
+              ladeDaten={ladeDaten}
+              editingQueueJob={editingQueueJob}
+              onClearEditingQueueJob={() => setEditingQueueJob(null)}
+              onLoadJobIntoForm={handleLoadQueueJobIntoForm}
+              onScheduleConfigChange={handleScheduleConfigChange}
+            />
+
             {/* --- VERPFLICHTENDE CLICK-WRAP-CHECKBOX UNMITTELBAR VOR DEN VERSAND-BUTTONS --- */}
             <div
               data-help="akten_clickwrap_confirm"
@@ -1651,9 +1838,16 @@ export default function AktenFormular({
                     justifyContent: 'center',
                     gap: '6px'
                   }}
-                  title={!isLegalConfirmed ? 'Bitte bestätigen Sie zuerst die eigenverantwortliche Prüfung des Entwurfs.' : 'Schreiben per E-Mail versenden'}
+                  title={
+                    !isLegalConfirmed
+                      ? 'Bitte bestätigen Sie zuerst die eigenverantwortliche Prüfung des Entwurfs.'
+                      : isScheduledModeActive && scheduleConfig.scheduleLabel
+                        ? `E-Mail zeitgesteuert einplanen für ${scheduleConfig.scheduleLabel}`
+                        : 'Schreiben per E-Mail versenden'
+                  }
                 >
-                  <Icon name="send" size={16} /> E-Mail senden
+                  <Icon name="send" size={16} />
+                  <span>{isScheduledModeActive ? 'E-Mail einplanen' : 'E-Mail senden'}</span>
                 </button>
               </div>
 
@@ -1680,9 +1874,16 @@ export default function AktenFormular({
                     justifyContent: 'center',
                     gap: '6px'
                   }}
-                  title={!isLegalConfirmed ? 'Bitte bestätigen Sie zuerst die eigenverantwortliche Prüfung des Entwurfs.' : 'Schreiben per E-Fax versenden'}
+                  title={
+                    !isLegalConfirmed
+                      ? 'Bitte bestätigen Sie zuerst die eigenverantwortliche Prüfung des Entwurfs.'
+                      : isScheduledModeActive && scheduleConfig.scheduleLabel
+                        ? `Cloud-Fax zeitgesteuert einplanen für ${scheduleConfig.scheduleLabel}`
+                        : 'Schreiben per E-Fax versenden'
+                  }
                 >
-                  <Icon name="phone" size={16} /> E-Fax
+                  <Icon name="phone" size={16} />
+                  <span>{isScheduledModeActive ? 'E-Fax einplanen' : 'E-Fax'}</span>
                 </button>
               </div>
 
