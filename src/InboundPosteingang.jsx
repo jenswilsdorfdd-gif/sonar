@@ -28,14 +28,25 @@ import {
   InboundHeldBufferBanner,
   InboundQuietHoursSettingsPanel
 } from './inbound/InboundQuietHoursModule';
+import {
+  collectBlockedSendersSummary,
+  InboundJunkActionButtons,
+  InboundJunkRestoreActions,
+  InboundBlocklistManagerPanel
+} from './inbound/InboundJunkModule';
 
 const INBOUND_PAGE_STEP = 50;
 
 const EMPTY_LABEL_COUNTS = {
   open_unlabeled: 0,
   archiv_unlabeled: 0,
+  junk_total: 0,
+  junk_unlabeled: 0,
+  held_count: 0,
+  next_deliver_at: null,
   open_by_label: {},
-  archiv_by_label: {}
+  archiv_by_label: {},
+  junk_by_label: {}
 };
 
 // Prüft lokal, ob ein E-Mail-Label-Array zum aktiven Schnellfilter passt
@@ -55,6 +66,12 @@ function applyLabelFilterToQuery(query, filterKey) {
   return query.contains('labels', [filterKey]);
 }
 
+function getStatusFilterForView(viewTab) {
+  if (viewTab === 'junk') return ['junk'];
+  if (viewTab === 'archiv') return ['uebernommen', 'verworfen'];
+  return ['neu', 'in_pruefung'];
+}
+
 export default function InboundPosteingang({
   session,
   theme,
@@ -68,12 +85,15 @@ export default function InboundPosteingang({
   const [mailboxes, setMailboxes] = useState([]);
   const [openEmails, setOpenEmails] = useState([]);
   const [archivEmails, setArchivEmails] = useState([]);
+  const [junkEmails, setJunkEmails] = useState([]);
 
   // Gefilterte Zähler (für aktuelle Liste & Paginierung) vs. globale Zähler (für Header & Reiter)
   const [openFilteredTotal, setOpenFilteredTotal] = useState(0);
   const [archivFilteredTotal, setArchivFilteredTotal] = useState(0);
+  const [junkFilteredTotal, setJunkFilteredTotal] = useState(0);
   const [globalOpenTotal, setGlobalOpenTotal] = useState(0);
   const [globalArchivTotal, setGlobalArchivTotal] = useState(0);
+  const [globalJunkTotal, setGlobalJunkTotal] = useState(0);
   const [unreadNeuCount, setUnreadNeuCount] = useState(0);
 
   // Stufe 5.2: Eigene Mandanten-Labels, Schnellfilter & Picker-Zustand
@@ -88,8 +108,12 @@ export default function InboundPosteingang({
   const [showQuietSettingsModal, setShowQuietSettingsModal] = useState(false);
   const [isReleasingHeld, setIsReleasingHeld] = useState(false);
 
+  // Stufe 5.5: 1-Klick-Junk, getrennte Junk-Ansicht ('open' | 'archiv' | 'junk') & Blockliste
+  const [activeViewTab, setActiveViewTab] = useState('open');
+  const [openJunkMenuMailId, setOpenJunkMenuMailId] = useState(null);
+  const [showBlocklistPanel, setShowBlocklistPanel] = useState(false);
+
   const [isOpen, setIsOpen] = useState(false);
-  const [showArchiv, setShowArchiv] = useState(false);
   const [expandedPreviewId, setExpandedPreviewId] = useState(null);
   const [processingId, setProcessingId] = useState(null);
   const [processingStatus, setProcessingStatus] = useState('');
@@ -102,6 +126,7 @@ export default function InboundPosteingang({
 
   const openLimitRef = useRef(INBOUND_PAGE_STEP);
   const archivLimitRef = useRef(INBOUND_PAGE_STEP);
+  const junkLimitRef = useRef(INBOUND_PAGE_STEP);
   const knownEmailIdsRef = useRef(new Set());
   const globalOpenTotalRef = useRef(0);
   const heldCountRef = useRef(0);
@@ -182,10 +207,11 @@ export default function InboundPosteingang({
     );
   };
 
-  // Bei Nutzerwechsel Paginierung, Filter, Puffer & ID-Gedächtnis sauber zurücksetzen
+  // Bei Nutzerwechsel Paginierung, Filter, Puffer, Junk & ID-Gedächtnis sauber zurücksetzen
   useEffect(() => {
     openLimitRef.current = INBOUND_PAGE_STEP;
     archivLimitRef.current = INBOUND_PAGE_STEP;
+    junkLimitRef.current = INBOUND_PAGE_STEP;
     knownEmailIdsRef.current = new Set();
     globalOpenTotalRef.current = 0;
     heldCountRef.current = 0;
@@ -193,11 +219,13 @@ export default function InboundPosteingang({
     hasInitialLoadedRef.current = false;
     setHeldCount(0);
     setNextDeliverAt(null);
+    setActiveViewTab('open');
     setActiveLabelFilter(INBOUND_FILTER_ALL);
     setOpenLabelPickerMailId(null);
+    setOpenJunkMenuMailId(null);
   }, [userId]);
 
-  // Aktualisiert die exakten Badge- & Ruhe-Puffer-Zähler im Hintergrund
+  // Aktualisiert die exakten Badge-, Label- & Ruhe-Puffer-Zähler im Hintergrund
   const refreshLabelCounts = useCallback(async () => {
     if (!userId) return;
     const { data, error } = await supabase.rpc('get_inbound_label_counts', {
@@ -207,13 +235,20 @@ export default function InboundPosteingang({
       setLabelCounts({
         open_unlabeled: Number(data.open_unlabeled || 0),
         archiv_unlabeled: Number(data.archiv_unlabeled || 0),
+        junk_total: Number(data.junk_total || 0),
+        junk_unlabeled: Number(data.junk_unlabeled || 0),
+        held_count: Number(data.held_count || 0),
+        next_deliver_at: data.next_deliver_at || null,
         open_by_label: data.open_by_label || {},
-        archiv_by_label: data.archiv_by_label || {}
+        archiv_by_label: data.archiv_by_label || {},
+        junk_by_label: data.junk_by_label || {}
       });
       const nextHeld = Number(data.held_count || 0);
       const nextDeliv = data.next_deliver_at || null;
+      const nextJunk = Number(data.junk_total || 0);
       setHeldCount(nextHeld);
       setNextDeliverAt(nextDeliv);
+      setGlobalJunkTotal(nextJunk);
       heldCountRef.current = nextHeld;
       nextDeliverAtRef.current = nextDeliv;
     }
@@ -225,16 +260,20 @@ export default function InboundPosteingang({
         ok: false,
         openRows: [],
         archivRows: [],
+        junkRows: [],
         openTotal: 0,
         archivTotal: 0,
+        junkTotal: 0,
         globalOpen: 0,
         globalArchiv: 0,
+        globalJunk: 0,
         heldCount: 0
       };
     }
 
     const currentOpenLimit = Math.max(openLimitRef.current, INBOUND_PAGE_STEP);
     const currentArchivLimit = Math.max(archivLimitRef.current, INBOUND_PAGE_STEP);
+    const currentJunkLimit = Math.max(junkLimitRef.current, INBOUND_PAGE_STEP);
     const isFiltered = activeLabelFilter !== INBOUND_FILTER_ALL;
     const nowIso = new Date().toISOString();
 
@@ -259,15 +298,27 @@ export default function InboundPosteingang({
       .order('received_at', { ascending: false })
       .range(0, currentArchivLimit - 1);
 
+    let junkQuery = supabase
+      .from('inbound_emails')
+      .select('*', { count: 'exact' })
+      .eq('user_id', userId)
+      .eq('mailbox_purpose', 'akten_posteingang')
+      .eq('status', 'junk');
+    junkQuery = applyLabelFilterToQuery(junkQuery, activeLabelFilter)
+      .order('received_at', { ascending: false })
+      .range(0, currentJunkLimit - 1);
+
     const [
       mbRes,
       openRes,
       archivRes,
+      junkRes,
       neuCountRes,
       customLabelsRes,
       labelCountsRes,
       globalOpenRes,
-      globalArchivRes
+      globalArchivRes,
+      globalJunkRes
     ] = await Promise.all([
       supabase
         .from('inbound_mailboxes')
@@ -278,6 +329,7 @@ export default function InboundPosteingang({
         .order('created_at', { ascending: true }),
       openQuery,
       archivQuery,
+      junkQuery,
       supabase
         .from('inbound_emails')
         .select('id', { count: 'exact', head: true })
@@ -310,20 +362,32 @@ export default function InboundPosteingang({
             .eq('user_id', userId)
             .eq('mailbox_purpose', 'akten_posteingang')
             .in('status', ['uebernommen', 'verworfen'])
+        : Promise.resolve({ count: null }),
+      isFiltered
+        ? supabase
+            .from('inbound_emails')
+            .select('id', { count: 'exact', head: true })
+            .eq('user_id', userId)
+            .eq('mailbox_purpose', 'akten_posteingang')
+            .eq('status', 'junk')
         : Promise.resolve({ count: null })
     ]);
 
-    if (openRes.error || archivRes.error) {
+    if (openRes.error || archivRes.error || junkRes.error) {
       return {
         ok: false,
         errorMessage:
-          (openRes.error || archivRes.error)?.message || 'Datenbankabfrage fehlgeschlagen',
+          (openRes.error || archivRes.error || junkRes.error)?.message ||
+          'Datenbankabfrage fehlgeschlagen',
         openRows: [],
         archivRows: [],
+        junkRows: [],
         openTotal: globalOpenTotalRef.current,
         archivTotal: 0,
+        junkTotal: 0,
         globalOpen: globalOpenTotalRef.current,
         globalArchiv: 0,
+        globalJunk: 0,
         heldCount: heldCountRef.current
       };
     }
@@ -331,11 +395,14 @@ export default function InboundPosteingang({
     const mbRows = Array.isArray(mbRes.data) ? mbRes.data : [];
     const openRows = Array.isArray(openRes.data) ? openRes.data : [];
     const archivRows = Array.isArray(archivRes.data) ? archivRes.data : [];
+    const junkRows = Array.isArray(junkRes.data) ? junkRes.data : [];
 
     const exactFilteredOpen =
       typeof openRes.count === 'number' ? openRes.count : openRows.length;
     const exactFilteredArchiv =
       typeof archivRes.count === 'number' ? archivRes.count : archivRows.length;
+    const exactFilteredJunk =
+      typeof junkRes.count === 'number' ? junkRes.count : junkRows.length;
 
     const exactGlobalOpen = isFiltered
       ? typeof globalOpenRes?.count === 'number'
@@ -349,6 +416,12 @@ export default function InboundPosteingang({
         : exactFilteredArchiv
       : exactFilteredArchiv;
 
+    const exactGlobalJunk = isFiltered
+      ? typeof globalJunkRes?.count === 'number'
+        ? globalJunkRes.count
+        : exactFilteredJunk
+      : exactFilteredJunk;
+
     const exactNeuTotal =
       typeof neuCountRes.count === 'number'
         ? neuCountRes.count
@@ -360,10 +433,13 @@ export default function InboundPosteingang({
     setMailboxes(mbRows);
     setOpenEmails(openRows);
     setArchivEmails(archivRows);
+    setJunkEmails(junkRows);
     setOpenFilteredTotal(exactFilteredOpen);
     setArchivFilteredTotal(exactFilteredArchiv);
+    setJunkFilteredTotal(exactFilteredJunk);
     setGlobalOpenTotal(exactGlobalOpen);
     setGlobalArchivTotal(exactGlobalArchiv);
+    setGlobalJunkTotal(exactGlobalJunk);
     setUnreadNeuCount(exactNeuTotal);
 
     if (!customLabelsRes.error && Array.isArray(customLabelsRes.data)) {
@@ -374,8 +450,13 @@ export default function InboundPosteingang({
       setLabelCounts({
         open_unlabeled: Number(labelCountsRes.data.open_unlabeled || 0),
         archiv_unlabeled: Number(labelCountsRes.data.archiv_unlabeled || 0),
+        junk_total: Number(labelCountsRes.data.junk_total || 0),
+        junk_unlabeled: Number(labelCountsRes.data.junk_unlabeled || 0),
+        held_count: Number(labelCountsRes.data.held_count || 0),
+        next_deliver_at: labelCountsRes.data.next_deliver_at || null,
         open_by_label: labelCountsRes.data.open_by_label || {},
-        archiv_by_label: labelCountsRes.data.archiv_by_label || {}
+        archiv_by_label: labelCountsRes.data.archiv_by_label || {},
+        junk_by_label: labelCountsRes.data.junk_by_label || {}
       });
       resolvedHeldCount = Number(labelCountsRes.data.held_count || 0);
       resolvedNextDeliver = labelCountsRes.data.next_deliver_at || null;
@@ -392,16 +473,22 @@ export default function InboundPosteingang({
     archivRows.forEach((r) => {
       if (r?.id) knownEmailIdsRef.current.add(r.id);
     });
+    junkRows.forEach((r) => {
+      if (r?.id) knownEmailIdsRef.current.add(r.id);
+    });
     hasInitialLoadedRef.current = true;
 
     return {
       ok: true,
       openRows,
       archivRows,
+      junkRows,
       openTotal: exactFilteredOpen,
       archivTotal: exactFilteredArchiv,
+      junkTotal: exactFilteredJunk,
       globalOpen: exactGlobalOpen,
       globalArchiv: exactGlobalArchiv,
+      globalJunk: exactGlobalJunk,
       heldCount: resolvedHeldCount
     };
   }, [userId, activeLabelFilter]);
@@ -455,7 +542,7 @@ export default function InboundPosteingang({
     };
   }, [userId, loadInboundData, showToast]);
 
-  // Echtzeit-Synchronisation für eingehende E-Mails, Quiet-Hours-Puffer, Status- & Label-Updates
+  // Echtzeit-Synchronisation für eingehende E-Mails, Junk-Quarantäne, Quiet Hours, Status- & Label-Updates
   useEffect(() => {
     if (!userId) return;
 
@@ -475,6 +562,24 @@ export default function InboundPosteingang({
 
           if (payload.eventType === 'INSERT' && payload.new) {
             const incoming = payload.new;
+            const alreadyKnown = knownEmailIdsRef.current.has(incoming.id);
+            knownEmailIdsRef.current.add(incoming.id);
+
+            // Stufe 5.5: Stille Quarantäne – blockierte Absender/Domains landen geräuschlos im Junk-Ordner
+            if (incoming.status === 'junk') {
+              if (!alreadyKnown) {
+                setGlobalJunkTotal((c) => c + 1);
+                if (matchesLabelFilter(incoming.labels, activeLabelFilterRef.current)) {
+                  setJunkFilteredTotal((c) => c + 1);
+                  setJunkEmails((prev) => {
+                    if (prev.some((e) => e.id === incoming.id)) return prev;
+                    return [incoming, ...prev];
+                  });
+                }
+              }
+              refreshLabelCounts();
+              return;
+            }
 
             // Stufe 5.4: Während Quiet Hours / Zustellfenstern ruhig im Hintergrund puffern (kein Toast!)
             if (isEmailHeldByQuietHours(incoming)) {
@@ -496,9 +601,6 @@ export default function InboundPosteingang({
             }
 
             const isOpenStatus = incoming.status === 'neu' || incoming.status === 'in_pruefung';
-            const alreadyKnown = knownEmailIdsRef.current.has(incoming.id);
-            knownEmailIdsRef.current.add(incoming.id);
-
             const fitsCurrentFilter = matchesLabelFilter(
               incoming.labels,
               activeLabelFilterRef.current
@@ -556,6 +658,132 @@ export default function InboundPosteingang({
       supabase.removeChannel(channel);
     };
   }, [userId, loadInboundData, refreshLabelCounts, showToast]);
+
+  // Stufe 5.5: 1-Klick-Junk-Markierung (inkl. optionalem Stummschalten von Absender oder Domain; 0 KI-Scans)
+  const handleMarkEmailAsJunk = async (emailRow, blockScope = 'none') => {
+    if (!userId || !emailRow?.id) return;
+
+    manualSyncInFlightRef.current = true;
+    try {
+      const { data: res, error } = await supabase.rpc('mark_inbound_email_as_junk', {
+        p_email_id: emailRow.id,
+        p_block_scope: blockScope,
+        p_apply_to_all_mailboxes: true,
+        p_sweep_existing_open: true
+      });
+
+      if (error) {
+        showToast('Junk-Aktion konnte nicht ausgeführt werden: ' + error.message, 'error');
+        return;
+      }
+
+      setOpenJunkMenuMailId(null);
+      await loadInboundData();
+
+      const addedRule = res?.added_rule || null;
+      const sweptCount = Number(res?.swept_count || 0);
+
+      if (addedRule) {
+        const extraSweep = sweptCount > 0 ? ` (+${sweptCount} weitere offene mitverschoben)` : '';
+        showToast(
+          `In Junk verschoben & „${addedRule}“ dauerhaft stummgeschaltet${extraSweep} (0 KI-Scans).`,
+          'success'
+        );
+      } else {
+        showToast('E-Mail in den Ordner „Junk / Spam“ verschoben (0 KI-Scans).', 'success');
+      }
+    } catch (err) {
+      showToast('Fehler beim Verschieben in Junk: ' + (err?.message || err), 'error');
+    } finally {
+      manualSyncInFlightRef.current = false;
+    }
+  };
+
+  // Stufe 5.5: Wiederherstellung aus Junk in den offenen Posteingang (optional inkl. Entsperren des Absenders)
+  const handleRestoreFromJunk = async (emailRow, unblockSender = true) => {
+    if (!userId || !emailRow?.id) return;
+
+    manualSyncInFlightRef.current = true;
+    try {
+      const { data: res, error } = await supabase.rpc('restore_inbound_email_from_junk', {
+        p_email_id: emailRow.id,
+        p_unblock_sender: Boolean(unblockSender)
+      });
+
+      if (error) {
+        showToast('Wiederherstellung fehlgeschlagen: ' + error.message, 'error');
+        return;
+      }
+
+      await loadInboundData();
+      showToast(
+        res?.sender_unblocked
+          ? 'E-Mail in den Posteingang geholt & Absender-Sperre aufgehoben.'
+          : 'E-Mail wieder in den offenen Posteingang gelegt.',
+        'success'
+      );
+    } catch (err) {
+      showToast('Fehler bei der Wiederherstellung: ' + (err?.message || err), 'error');
+    } finally {
+      manualSyncInFlightRef.current = false;
+    }
+  };
+
+  // Stufe 5.5: Regel in blocked_senders hinzufügen
+  const handleAddBlockedRule = async ({ rule, mailboxId }) => {
+    if (!userId || !rule) return false;
+
+    manualSyncInFlightRef.current = true;
+    try {
+      const { data: res, error } = await supabase.rpc('manage_inbound_blocked_senders', {
+        p_action: 'add',
+        p_rule: rule,
+        p_mailbox_id: mailboxId || null
+      });
+
+      if (error) {
+        showToast('Blocklisten-Regel fehlgeschlagen: ' + error.message, 'error');
+        return false;
+      }
+
+      await loadInboundData();
+      showToast(`„${res?.rule || rule}“ wurde auf die Blockliste gesetzt (0 KI-Scans).`, 'success');
+      return true;
+    } catch (err) {
+      showToast('Fehler beim Speichern der Blockliste: ' + (err?.message || err), 'error');
+      return false;
+    } finally {
+      manualSyncInFlightRef.current = false;
+    }
+  };
+
+  // Stufe 5.5: Regel aus blocked_senders entfernen
+  const handleRemoveBlockedRule = async ({ rule, mailboxId }) => {
+    if (!userId || !rule) return false;
+
+    manualSyncInFlightRef.current = true;
+    try {
+      const { error } = await supabase.rpc('manage_inbound_blocked_senders', {
+        p_action: 'remove',
+        p_rule: rule,
+        p_mailbox_id: mailboxId || null
+      });
+
+      if (error) {
+        showToast('Sperre konnte nicht aufgehoben werden: ' + error.message, 'error');
+        return false;
+      }
+
+      await loadInboundData();
+      showToast(`Sperre für „${rule}“ aufgehoben.`, 'success');
+      return true;
+    } catch (err) {
+      showToast('Fehler beim Entfernen der Sperre: ' + (err?.message || err), 'error');
+      return false;
+    } finally {
+      manualSyncInFlightRef.current = false;
+    }
+  };
 
   // Stufe 5.4: Empfangszeiten / Quiet Hours pro Postfach speichern
   const handleSaveQuietSettings = async ({
@@ -623,7 +851,7 @@ export default function InboundPosteingang({
       const releasedCount = Number(data?.released_count || 0);
       await loadInboundData();
       setIsOpen(true);
-      setShowArchiv(false);
+      setActiveViewTab('open');
 
       if (releasedCount === 1) {
         showToast('1 gepufferte E-Mail außerplanmäßig in den Posteingang geladen.', 'success');
@@ -648,6 +876,7 @@ export default function InboundPosteingang({
     const resolved = nextFilterKey || INBOUND_FILTER_ALL;
     openLimitRef.current = INBOUND_PAGE_STEP;
     archivLimitRef.current = INBOUND_PAGE_STEP;
+    junkLimitRef.current = INBOUND_PAGE_STEP;
     setOpenLabelPickerMailId(null);
     setActiveLabelFilter(resolved);
   };
@@ -672,6 +901,7 @@ export default function InboundPosteingang({
       const finalLabels = Array.isArray(updatedLabels) ? updatedLabels : [];
       const stillMatches = matchesLabelFilter(finalLabels, activeLabelFilter);
       const isOpenRow = emailRow.status === 'neu' || emailRow.status === 'in_pruefung';
+      const isJunkRow = emailRow.status === 'junk';
 
       if (isOpenRow) {
         if (stillMatches) {
@@ -683,6 +913,18 @@ export default function InboundPosteingang({
         } else {
           setOpenEmails((prev) => prev.filter((item) => item.id !== emailRow.id));
           setOpenFilteredTotal((c) => Math.max(0, c - 1));
+          if (openLabelPickerMailId === emailRow.id) setOpenLabelPickerMailId(null);
+        }
+      } else if (isJunkRow) {
+        if (stillMatches) {
+          setJunkEmails((prev) =>
+            prev.map((item) =>
+              item.id === emailRow.id ? { ...item, labels: finalLabels } : item
+            )
+          );
+        } else {
+          setJunkEmails((prev) => prev.filter((item) => item.id !== emailRow.id));
+          setJunkFilteredTotal((c) => Math.max(0, c - 1));
           if (openLabelPickerMailId === emailRow.id) setOpenLabelPickerMailId(null);
         }
       } else {
@@ -805,6 +1047,7 @@ export default function InboundPosteingang({
 
       setOpenEmails(stripKey);
       setArchivEmails(stripKey);
+      setJunkEmails(stripKey);
 
       if (activeLabelFilter === deletedKey) {
         handleSelectLabelFilter(INBOUND_FILTER_ALL);
@@ -822,7 +1065,7 @@ export default function InboundPosteingang({
     }
   };
 
-  // Stufe 5.1 + 5.4: Manueller Refresh mit sichtbarem Dreh-Spinner & Quiet-Hours-Differenz-Toast
+  // Stufe 5.1 + 5.4 + 5.5: Manueller Refresh mit sichtbarem Dreh-Spinner & Differenz-Toast
   const handleManualRefresh = async () => {
     if (!userId || isRefreshing || isSyncingResend) return;
 
@@ -878,7 +1121,7 @@ export default function InboundPosteingang({
     }
   };
 
-  // Stufe 5.1 + 5.4: Optionaler serverseitiger Resend-Inbound-Nachabruf für verzögerte Webhooks
+  // Stufe 5.1 + 5.4 + 5.5: Optionaler serverseitiger Resend-Inbound-Nachabruf für verzögerte Webhooks
   const handleResendInboundSync = async () => {
     if (!userId || isSyncingResend || isRefreshing) return;
 
@@ -934,25 +1177,31 @@ export default function InboundPosteingang({
           : 0;
 
       const syncedInbox = Math.max(Number(syncRes?.synced_inbox_count || 0), newUiCount + newHeldCount);
+      const syncedJunk = Number(syncRes?.synced_junk_count || 0);
       const syncedFax = Number(syncRes?.synced_fax_reports || 0);
       const moreHint = syncRes?.has_more_pending
         ? ' (Weitere im Puffer – bei Bedarf erneut klicken)'
         : '';
 
-      if (syncedInbox > 0 && newHeldCount > 0 && newUiCount === 0) {
-        showToast(
-          `${syncedInbox} E-Mail(s) nachgeladen und gemäß Empfangsfenster im Ruhe-Puffer geparkt${moreHint}.`,
-          'success'
-        );
-      } else if (syncedInbox > 0 && syncedFax > 0) {
+      if (syncedInbox > 0 && syncedFax > 0) {
         showToast(
           `${syncedInbox} neue E-Mail(s) & ${syncedFax} Fax-Sendebericht(e) geladen${moreHint}.`,
+          'success'
+        );
+      } else if (syncedInbox > 0 && newHeldCount > 0 && newUiCount === 0) {
+        showToast(
+          `${syncedInbox} E-Mail(s) nachgeladen und gemäß Empfangsfenster im Ruhe-Puffer geparkt${moreHint}.`,
           'success'
         );
       } else if (syncedInbox === 1) {
         showToast(`1 neue E-Mail geladen${moreHint}.`, 'success');
       } else if (syncedInbox > 1) {
         showToast(`${syncedInbox} neue E-Mails geladen${moreHint}.`, 'success');
+      } else if (syncedJunk > 0) {
+        showToast(
+          `${syncedJunk} blockierte E-Mail(s) in den Junk-Ordner sortiert – keine neuen offenen Mails.`,
+          'info'
+        );
       } else if (syncedFax > 0) {
         showToast(
           `${syncedFax} verzögerte(r) Fax-Sendebericht(e) nachverarbeitet – keine neuen offenen Mails.`,
@@ -973,13 +1222,18 @@ export default function InboundPosteingang({
     }
   };
 
-  // Stufe 5.1 + 5.2 + 5.4: Nachlade-Paginierung über das 80er-Limit hinaus (inkl. Label-Filter & Quiet Hours)
+  // Stufe 5.1 + 5.2 + 5.4 + 5.5: Nachlade-Paginierung über das 80er-Limit hinaus (Offen, Archiv & Junk)
   const handleLoadMoreEmails = async () => {
     if (!userId || isLoadingMore) return;
 
-    const targetIsArchiv = showArchiv;
-    const currentList = targetIsArchiv ? archivEmails : openEmails;
-    const statusFilter = targetIsArchiv ? ['uebernommen', 'verworfen'] : ['neu', 'in_pruefung'];
+    const currentTab = activeViewTab;
+    const currentList =
+      currentTab === 'junk'
+        ? junkEmails
+        : currentTab === 'archiv'
+          ? archivEmails
+          : openEmails;
+    const statusFilter = getStatusFilterForView(currentTab);
     const fromIdx = currentList.length;
     const toIdx = fromIdx + INBOUND_PAGE_STEP - 1;
 
@@ -992,7 +1246,7 @@ export default function InboundPosteingang({
         .eq('mailbox_purpose', 'akten_posteingang')
         .in('status', statusFilter);
 
-      if (!targetIsArchiv) {
+      if (currentTab === 'open') {
         nextQuery = nextQuery.lte('deliver_at', new Date().toISOString());
       }
 
@@ -1012,7 +1266,18 @@ export default function InboundPosteingang({
         if (r?.id) knownEmailIdsRef.current.add(r.id);
       });
 
-      if (targetIsArchiv) {
+      if (currentTab === 'junk') {
+        junkLimitRef.current = Math.max(junkLimitRef.current, fromIdx + INBOUND_PAGE_STEP);
+        setJunkEmails((prev) => {
+          const existingIds = new Set(prev.map((item) => item.id));
+          const uniqueAdded = fetched.filter((item) => !existingIds.has(item.id));
+          return [...prev, ...uniqueAdded];
+        });
+        if (typeof count === 'number') {
+          setJunkFilteredTotal(count);
+          if (activeLabelFilter === INBOUND_FILTER_ALL) setGlobalJunkTotal(count);
+        }
+      } else if (currentTab === 'archiv') {
         archivLimitRef.current = Math.max(archivLimitRef.current, fromIdx + INBOUND_PAGE_STEP);
         setArchivEmails((prev) => {
           const existingIds = new Set(prev.map((item) => item.id));
@@ -1046,7 +1311,12 @@ export default function InboundPosteingang({
   };
 
   const isFilterActive = activeLabelFilter !== INBOUND_FILTER_ALL;
-  const sichtbareListe = showArchiv ? archivEmails : openEmails;
+  const sichtbareListe =
+    activeViewTab === 'junk'
+      ? junkEmails
+      : activeViewTab === 'archiv'
+        ? archivEmails
+        : openEmails;
 
   const effectiveGlobalOpenTotal = isFilterActive
     ? globalOpenTotal
@@ -1054,16 +1324,32 @@ export default function InboundPosteingang({
   const effectiveGlobalArchivTotal = isFilterActive
     ? globalArchivTotal
     : Math.max(globalArchivTotal, archivEmails.length);
+  const effectiveGlobalJunkTotal = isFilterActive
+    ? globalJunkTotal
+    : Math.max(globalJunkTotal, junkEmails.length);
 
   const effectiveFilteredOpenTotal = Math.max(openFilteredTotal, openEmails.length);
   const effectiveFilteredArchivTotal = Math.max(archivFilteredTotal, archivEmails.length);
+  const effectiveFilteredJunkTotal = Math.max(junkFilteredTotal, junkEmails.length);
 
   const effectiveNeuCount = isFilterActive
     ? unreadNeuCount
     : Math.max(unreadNeuCount, openEmails.filter((e) => e.status === 'neu').length);
 
-  const activeTabTotal = showArchiv ? effectiveFilteredArchivTotal : effectiveFilteredOpenTotal;
-  const unfilteredTabTotal = showArchiv ? effectiveGlobalArchivTotal : effectiveGlobalOpenTotal;
+  const activeTabTotal =
+    activeViewTab === 'junk'
+      ? effectiveFilteredJunkTotal
+      : activeViewTab === 'archiv'
+        ? effectiveFilteredArchivTotal
+        : effectiveFilteredOpenTotal;
+
+  const unfilteredTabTotal =
+    activeViewTab === 'junk'
+      ? effectiveGlobalJunkTotal
+      : activeViewTab === 'archiv'
+        ? effectiveGlobalArchivTotal
+        : effectiveGlobalOpenTotal;
+
   const remainingToLoad = Math.max(0, activeTabTotal - sichtbareListe.length);
 
   // Lädt einen gespeicherten Anhang aus dem Bucket "dokumente" als echtes Browser-File-Objekt
@@ -1118,11 +1404,23 @@ export default function InboundPosteingang({
 
     const prevStatus = emailRow.status;
     const wasOpen = prevStatus === 'neu' || prevStatus === 'in_pruefung';
+    const wasJunk = prevStatus === 'junk';
     const nextIsOpen = nextStatus === 'neu' || nextStatus === 'in_pruefung';
     const updatedRow = { ...emailRow, ...updatePayload };
     const matchesCurrent = matchesLabelFilter(updatedRow.labels, activeLabelFilter);
 
-    if (wasOpen && !nextIsOpen) {
+    if (wasJunk) {
+      setJunkEmails((prev) => prev.filter((item) => item.id !== emailRow.id));
+      if (matchesCurrent) {
+        setJunkFilteredTotal((c) => Math.max(0, c - 1));
+        setArchivFilteredTotal((c) => c + 1);
+        setArchivEmails((prev) =>
+          sortEmailsByReceivedDesc([updatedRow, ...prev.filter((item) => item.id !== emailRow.id)])
+        );
+      }
+      setGlobalJunkTotal((c) => Math.max(0, c - 1));
+      setGlobalArchivTotal((c) => c + 1);
+    } else if (wasOpen && !nextIsOpen) {
       setOpenEmails((prev) => prev.filter((item) => item.id !== emailRow.id));
       if (matchesCurrent) {
         setArchivEmails((prev) =>
@@ -2024,13 +2322,15 @@ export default function InboundPosteingang({
     }
   };
 
-  // Wenn weder Postfächer noch E-Mails (inkl. Ruhe-Puffer) für diesen Account existieren, dezent ausblenden
+  // Wenn weder Postfächer noch E-Mails (inkl. Ruhe-Puffer & Junk) für diesen Account existieren, dezent ausblenden
   if (
     mailboxes.length === 0 &&
     openEmails.length === 0 &&
     archivEmails.length === 0 &&
+    junkEmails.length === 0 &&
     globalOpenTotal === 0 &&
     globalArchivTotal === 0 &&
+    globalJunkTotal === 0 &&
     heldCount === 0
   ) {
     return null;
@@ -2039,6 +2339,7 @@ export default function InboundPosteingang({
   const hasNewUnread = effectiveNeuCount > 0;
   const syncControlsBusy = isRefreshing || isSyncingResend;
   const quietModeConfigured = hasAnyQuietModeConfigured(mailboxes);
+  const blockedSummary = collectBlockedSendersSummary(mailboxes);
 
   return (
     <div
@@ -2116,9 +2417,55 @@ export default function InboundPosteingang({
               🌙 {heldCount} im Ruhe-Puffer
             </span>
           )}
+
+          {effectiveGlobalJunkTotal > 0 && (
+            <span
+              style={{
+                background: 'rgba(251, 146, 60, 0.14)',
+                color: '#fb923c',
+                border: '1px solid rgba(251, 146, 60, 0.45)',
+                borderRadius: '999px',
+                padding: '2px 9px',
+                fontSize: '11px',
+                fontWeight: 700
+              }}
+              title="Getrennt im Junk-Ordner geparkte E-Mails"
+            >
+              🚫 {effectiveGlobalJunkTotal} Junk
+            </span>
+          )}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          {mailboxes.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowBlocklistPanel((prev) => !prev)}
+              style={{
+                background: showBlocklistPanel ? theme.inputBg : 'transparent',
+                color:
+                  showBlocklistPanel || blockedSummary.totalUniqueRules > 0
+                    ? '#fb923c'
+                    : theme.textMuted,
+                border: `1px dashed ${
+                  showBlocklistPanel || blockedSummary.totalUniqueRules > 0
+                    ? 'rgba(251, 146, 60, 0.7)'
+                    : theme.border
+                }`,
+                borderRadius: '6px',
+                padding: '5px 10px',
+                fontSize: '11.5px',
+                fontWeight: 'bold',
+                cursor: 'pointer'
+              }}
+              title="Stummgeschaltete Absender & Domains verwalten (0 KI-Scans)"
+            >
+              {showBlocklistPanel
+                ? '🔇 Blockliste schließen'
+                : `🔇 Blockliste (${blockedSummary.totalUniqueRules})`}
+            </button>
+          )}
+
           {mailboxes.length > 0 && (
             <button
               type="button"
@@ -2249,6 +2596,18 @@ export default function InboundPosteingang({
         />
       )}
 
+      {/* STUFE 5.5: EINKLAPPBARE ABSENDER- & DOMAIN-BLOCKLISTE */}
+      {showBlocklistPanel && mailboxes.length > 0 && (
+        <InboundBlocklistManagerPanel
+          theme={theme}
+          btnTextColor={btnTextColor}
+          mailboxes={mailboxes}
+          onAddRule={handleAddBlockedRule}
+          onRemoveRule={handleRemoveBlockedRule}
+          showToast={showToast}
+        />
+      )}
+
       {/* STUFE 5.4: EINKLAPPBARE QUIET-HOURS- & ZUSTELLFENSTER-STEUERUNG PRO POSTFACH */}
       {showQuietSettingsModal && mailboxes.length > 0 && (
         <InboundQuietHoursSettingsPanel
@@ -2334,11 +2693,11 @@ export default function InboundPosteingang({
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
               <button
                 type="button"
-                onClick={() => setShowArchiv(false)}
+                onClick={() => setActiveViewTab('open')}
                 style={{
-                  background: !showArchiv ? theme.accent : 'transparent',
-                  color: !showArchiv ? btnTextColor : theme.textMuted,
-                  border: `1px solid ${!showArchiv ? theme.accent : theme.border}`,
+                  background: activeViewTab === 'open' ? theme.accent : 'transparent',
+                  color: activeViewTab === 'open' ? btnTextColor : theme.textMuted,
+                  border: `1px solid ${activeViewTab === 'open' ? theme.accent : theme.border}`,
                   borderRadius: '6px',
                   padding: '5px 11px',
                   fontSize: '12px',
@@ -2350,11 +2709,11 @@ export default function InboundPosteingang({
               </button>
               <button
                 type="button"
-                onClick={() => setShowArchiv(true)}
+                onClick={() => setActiveViewTab('archiv')}
                 style={{
-                  background: showArchiv ? theme.accent : 'transparent',
-                  color: showArchiv ? btnTextColor : theme.textMuted,
-                  border: `1px solid ${showArchiv ? theme.accent : theme.border}`,
+                  background: activeViewTab === 'archiv' ? theme.accent : 'transparent',
+                  color: activeViewTab === 'archiv' ? btnTextColor : theme.textMuted,
+                  border: `1px solid ${activeViewTab === 'archiv' ? theme.accent : theme.border}`,
                   borderRadius: '6px',
                   padding: '5px 11px',
                   fontSize: '12px',
@@ -2363,6 +2722,23 @@ export default function InboundPosteingang({
                 }}
               >
                 Übernommen / Verworfen ({effectiveGlobalArchivTotal})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveViewTab('junk')}
+                style={{
+                  background:
+                    activeViewTab === 'junk' ? '#fb923c' : 'rgba(251, 146, 60, 0.08)',
+                  color: activeViewTab === 'junk' ? '#000000' : '#fb923c',
+                  border: '1px solid rgba(251, 146, 60, 0.55)',
+                  borderRadius: '6px',
+                  padding: '5px 11px',
+                  fontSize: '12px',
+                  fontWeight: 800,
+                  cursor: 'pointer'
+                }}
+              >
+                🚫 Junk / Spam ({effectiveGlobalJunkTotal})
               </button>
             </div>
 
@@ -2377,7 +2753,7 @@ export default function InboundPosteingang({
           <InboundLabelFilterBar
             theme={theme}
             btnTextColor={btnTextColor}
-            showArchiv={showArchiv}
+            showArchiv={activeViewTab === 'archiv'}
             activeLabelFilter={activeLabelFilter}
             onSelectLabelFilter={handleSelectLabelFilter}
             unfilteredTabTotal={unfilteredTabTotal}
@@ -2407,11 +2783,13 @@ export default function InboundPosteingang({
               <span>
                 {isFilterActive
                   ? 'Keine E-Mails für den gewählten Label-Filter in dieser Ansicht vorhanden.'
-                  : showArchiv
-                    ? 'Noch keine übernommenen oder verworfenen E-Mails vorhanden.'
-                    : heldCount > 0
-                      ? `Aktuell keine fälligen E-Mails offen (${heldCount} im Ruhe-Puffer geparkt).`
-                      : 'Aktuell keine offenen E-Mails im Posteingang.'}
+                  : activeViewTab === 'junk'
+                    ? 'Aktuell keine E-Mails im Ordner „Junk / Spam“.'
+                    : activeViewTab === 'archiv'
+                      ? 'Noch keine übernommenen oder verworfenen E-Mails vorhanden.'
+                      : heldCount > 0
+                        ? `Aktuell keine fälligen E-Mails offen (${heldCount} im Ruhe-Puffer geparkt).`
+                        : 'Aktuell keine offenen E-Mails im Posteingang.'}
               </span>
               {isFilterActive && (
                 <button
@@ -2439,6 +2817,7 @@ export default function InboundPosteingang({
                 const isExpanded = expandedPreviewId === mail.id;
                 const isCurrentlyLoaded = activeInboundEmailId === mail.id;
                 const isThisProcessing = processingId === mail.id;
+                const isJunkMail = mail.status === 'junk';
                 const dtStr = mail.received_at
                   ? new Date(mail.received_at).toLocaleString('de-DE', {
                       day: '2-digit',
@@ -2456,9 +2835,11 @@ export default function InboundPosteingang({
                       background: theme.inputBg,
                       border: isCurrentlyLoaded
                         ? '1.5px solid #10b981'
-                        : mail.status === 'neu'
-                          ? `1px solid ${theme.accent}`
-                          : `1px solid ${theme.border}`,
+                        : isJunkMail
+                          ? '1px solid rgba(251, 146, 60, 0.5)'
+                          : mail.status === 'neu'
+                            ? `1px solid ${theme.accent}`
+                            : `1px solid ${theme.border}`,
                       borderRadius: '8px',
                       padding: '12px 14px',
                       textAlign: 'left',
@@ -2542,6 +2923,21 @@ export default function InboundPosteingang({
                               Verworfen
                             </span>
                           )}
+                          {isJunkMail && (
+                            <span
+                              style={{
+                                background: 'rgba(251, 146, 60, 0.16)',
+                                color: '#fb923c',
+                                border: '1px solid rgba(251, 146, 60, 0.6)',
+                                borderRadius: '4px',
+                                padding: '1px 7px',
+                                fontSize: '11px',
+                                fontWeight: 800
+                              }}
+                            >
+                              🚫 {mail.junk_reason || 'Junk / Spam'}
+                            </span>
+                          )}
                         </div>
 
                         <div style={{ fontSize: '14px', fontWeight: 800, color: theme.textMain }}>
@@ -2599,7 +2995,7 @@ export default function InboundPosteingang({
                       </div>
 
                       {/* AKTIONS-BUTTONS RECHTS (STÜCK FÜR STÜCK) */}
-                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'flex-start' }}>
                         <button
                           type="button"
                           onClick={() => setExpandedPreviewId(isExpanded ? null : mail.id)}
@@ -2617,7 +3013,16 @@ export default function InboundPosteingang({
                           {isExpanded ? 'Vorschau schließen' : 'Vorschau'}
                         </button>
 
-                        {!showArchiv ? (
+                        {activeViewTab === 'junk' ? (
+                          <InboundJunkRestoreActions
+                            mail={mail}
+                            mailboxes={mailboxes}
+                            theme={theme}
+                            disabled={Boolean(processingId)}
+                            onRestoreFromJunk={handleRestoreFromJunk}
+                            onDiscardPermanently={(row) => handleStatusChange(row, 'verworfen')}
+                          />
+                        ) : activeViewTab === 'open' ? (
                           <>
                             <button
                               type="button"
@@ -2683,6 +3088,16 @@ export default function InboundPosteingang({
                                 ✓ Erledigt
                               </button>
                             )}
+
+                            <InboundJunkActionButtons
+                              mail={mail}
+                              mailboxes={mailboxes}
+                              theme={theme}
+                              disabled={Boolean(processingId)}
+                              isMenuOpen={openJunkMenuMailId === mail.id}
+                              onToggleMenu={setOpenJunkMenuMailId}
+                              onMarkJunk={handleMarkEmailAsJunk}
+                            />
 
                             <button
                               type="button"
@@ -2750,7 +3165,7 @@ export default function InboundPosteingang({
                 );
               })}
 
-              {/* STUFE 5.1 + 5.2 + 5.4: PAGINIERUNGS-LEISTE ÜBER DAS 80ER-LIMIT HINAUS */}
+              {/* STUFE 5.1 + 5.2 + 5.4 + 5.5: PAGINIERUNGS-LEISTE ÜBER DAS 80ER-LIMIT HINAUS */}
               {(remainingToLoad > 0 || activeTabTotal > INBOUND_PAGE_STEP) && (
                 <div
                   style={{
@@ -2770,7 +3185,12 @@ export default function InboundPosteingang({
                   <span>
                     Zeige <strong style={{ color: theme.textMain }}>{sichtbareListe.length}</strong> von{' '}
                     <strong style={{ color: theme.textMain }}>{activeTabTotal}</strong>{' '}
-                    {showArchiv ? 'archivierten' : 'offenen'} E-Mails
+                    {activeViewTab === 'junk'
+                      ? 'Junk-'
+                      : activeViewTab === 'archiv'
+                        ? 'archivierten '
+                        : 'offenen '}
+                    E-Mails
                     {isFilterActive ? ' (Label-Filter aktiv)' : ''}
                   </span>
 
