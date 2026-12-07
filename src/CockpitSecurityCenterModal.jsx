@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { supabase } from './supabaseClient';
 import Icon from './Icon';
+import { runEuDataActZipExport } from './utils/euDataActZipExporter';
 
 // Erzeugt einen stabilen, datensparsamen SHA-256-Geräte-Fingerprint für das 30-Tage-2FA-Gerätevertrauen
 async function computeCockpitDeviceHash() {
@@ -221,7 +222,7 @@ export function CockpitMfaChallengeScreen({ factorId, onVerified, onLogout }) {
   );
 }
 
-// Modal: 60-Min.-Support-Freigabe (Zero-Standing-Access) + 2FA & Gerätevertrauen
+// Modal: 60-Min.-Support-Freigabe (Zero-Standing-Access), 2FA & EU-Data-Act-1-Klick-ZIP-Export
 export default function CockpitSecurityCenterModal({
   session,
   theme,
@@ -240,12 +241,20 @@ export default function CockpitSecurityCenterModal({
   const [enrollData, setEnrollData] = useState(null);
   const [totpCode, setTotpCode] = useState('');
 
+  // Stufe 6.1d: EU Data Act 1-Klick-Datenexport (.zip)
+  const [ownCompanies, setOwnCompanies] = useState([]);
+  const [exportCompanyFilter, setExportCompanyFilter] = useState('');
+  const [exportIncludeInbound, setExportIncludeInbound] = useState(true);
+  const [exportRunning, setExportRunning] = useState(false);
+  const [exportProgress, setExportProgress] = useState(null);
+  const [exportResult, setExportResult] = useState(null);
+
   const loadSecurityProfile = useCallback(async () => {
     if (!session?.user?.id) return;
     setLoading(true);
     try {
       const deviceHash = await computeCockpitDeviceHash();
-      const [grantRes, mfaRes, devRes] = await Promise.all([
+      const [grantRes, mfaRes, devRes, mandantenRes] = await Promise.all([
         supabase
           .from('support_access_grants')
           .select('*')
@@ -258,7 +267,12 @@ export default function CockpitSecurityCenterModal({
           .limit(1)
           .maybeSingle(),
         supabase.auth.mfa.listFactors(),
-        supabase.rpc('check_my_trusted_device', { p_device_hash: deviceHash })
+        supabase.rpc('check_my_trusted_device', { p_device_hash: deviceHash }),
+        supabase
+          .from('mandanten')
+          .select('firmenname')
+          .eq('user_id', session.user.id)
+          .order('firmenname', { ascending: true })
       ]);
 
       const grant = !grantRes.error && grantRes.data ? grantRes.data : null;
@@ -268,6 +282,17 @@ export default function CockpitSecurityCenterModal({
         setMfaFactors(mfaRes.data.totp.filter((f) => f.status === 'verified'));
       }
       setDeviceTrustedUntil(devRes?.data?.trusted ? devRes.data.trusted_until : null);
+
+      if (!mandantenRes.error && Array.isArray(mandantenRes.data)) {
+        const uniqueNames = Array.from(
+          new Set(
+            mandantenRes.data
+              .map((m) => String(m?.firmenname || '').trim())
+              .filter(Boolean)
+          )
+        );
+        setOwnCompanies(uniqueNames);
+      }
     } catch (err) {
       console.warn('Sicherheitsprofil Hinweis:', err);
     } finally {
@@ -405,21 +430,52 @@ export default function CockpitSecurityCenterModal({
     }
   };
 
+  // Stufe 6.1d: 1-Klick-EU-Data-Act-Komplettexport (.zip)
+  const handleRunEuDataActExport = async () => {
+    if (exportRunning || busy) return;
+    setExportRunning(true);
+    setExportResult(null);
+    setExportProgress({ stage: 'manifest', percent: 3, detail: 'Starte EU-Data-Act-Komplettexport...' });
+    try {
+      const result = await runEuDataActZipExport({
+        includeInbound: exportIncludeInbound,
+        companyFilter: exportCompanyFilter || null,
+        onProgress: (prog) => setExportProgress(prog)
+      });
+      setExportResult(result);
+      showToast?.(
+        `EU-Data-Act-Export erfolgreich erstellt (${result.zipFileName} • ${result.totalEntries} Dateien).`,
+        'success'
+      );
+    } catch (err) {
+      showToast?.('Datenexport fehlgeschlagen: ' + (err?.message || err), 'error');
+      setExportProgress(null);
+    } finally {
+      setExportRunning(false);
+    }
+  };
+
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Sicherheit, 2FA und Support-Freigabe"
+      aria-label="Sicherheit, 2FA, Support-Freigabe und EU-Data-Act-Datenexport"
       style={{ position: 'fixed', inset: 0, zIndex: 10090, background: 'rgba(2, 6, 23, 0.78)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}
-      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+      onClick={(e) => { if (e.target === e.currentTarget && !exportRunning) onClose(); }}
     >
-      <div style={{ width: '100%', maxWidth: '640px', maxHeight: '90vh', overflowY: 'auto', background: theme.cardBg, color: theme.textMain, border: `1.5px solid ${theme.accent}`, borderRadius: '14px', padding: '22px', display: 'flex', flexDirection: 'column', gap: '16px', textAlign: 'left' }}>
+      <div style={{ width: '100%', maxWidth: '660px', maxHeight: '90vh', overflowY: 'auto', background: theme.cardBg, color: theme.textMain, border: `1.5px solid ${theme.accent}`, borderRadius: '14px', padding: '22px', display: 'flex', flexDirection: 'column', gap: '16px', textAlign: 'left' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', borderBottom: `1px solid ${theme.border}`, paddingBottom: '12px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '17px', fontWeight: 800, color: theme.accent }}>
             <Icon name="shield" size={20} />
-            <span>Konto-Sicherheit, 2FA &amp; Support-Freigabe</span>
+            <span>Konto-Sicherheit, 2FA, Support &amp; Datenexport</span>
           </div>
-          <button type="button" onClick={onClose} aria-label="Schließen" style={{ background: 'transparent', border: 'none', color: theme.textMuted, cursor: 'pointer', padding: '4px' }}>
+          <button
+            type="button"
+            disabled={exportRunning}
+            onClick={onClose}
+            aria-label="Schließen"
+            style={{ background: 'transparent', border: 'none', color: theme.textMuted, cursor: exportRunning ? 'not-allowed' : 'pointer', padding: '4px' }}
+          >
             <Icon name="x" size={20} />
           </button>
         </div>
@@ -534,6 +590,99 @@ export default function CockpitSecurityCenterModal({
                   </button>
                 </div>
               )}
+            </div>
+
+            {/* BLOCK 3: EU DATA ACT 1-KLICK-DATENEXPORT (.ZIP – STUFE 6.1d) */}
+            <div style={{ padding: '14px 16px', borderRadius: '10px', background: isDarkMode ? 'rgba(15,23,42,0.85)' : '#f8fafc', border: `1.5px solid ${isDarkMode ? 'rgba(45,212,191,0.45)' : '#0f766e'}`, display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                <strong style={{ fontSize: '14.5px', color: theme.tresorAccent }}>📦 EU Data Act 1-Klick-Datenexport (.zip)</strong>
+                <span style={{ fontSize: '11.5px', fontWeight: 700, color: theme.textMuted }}>
+                  Verordnung (EU) 2023/2854 &amp; Art. 20 DSGVO
+                </span>
+              </div>
+              <div style={{ fontSize: '12.5px', color: theme.textMuted, lineHeight: 1.5 }}>
+                Exportiert jederzeit deine kompletten eigenen Akten, <code>FALLAKTE_*.md</code>-Dossiers, Original-PDFs, <code>.md</code>-Zwillinge, Stammdaten (JSON &amp; CSV) sowie optional dein E-Mail-Archiv als strukturiertes ZIP-Archiv.
+              </div>
+
+              <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+                {ownCompanies.length > 1 && (
+                  <select
+                    aria-label="Export auf eine eigene Firma eingrenzen"
+                    disabled={exportRunning}
+                    value={exportCompanyFilter}
+                    onChange={(e) => setExportCompanyFilter(e.target.value)}
+                    style={{ flex: '1 1 200px', padding: '8px 10px', borderRadius: '8px', background: theme.inputBg, border: `1px solid ${theme.inputBorder}`, color: theme.textMain, fontSize: '12.5px' }}
+                  >
+                    <option value="">Alle eigenen Firmen &amp; Akten</option>
+                    {ownCompanies.map((name) => (
+                      <option key={name} value={name}>
+                        Nur Firma: {name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '7px', fontSize: '12.5px', color: theme.textMain, cursor: exportRunning ? 'not-allowed' : 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    disabled={exportRunning}
+                    checked={exportIncludeInbound}
+                    onChange={(e) => setExportIncludeInbound(e.target.checked)}
+                    style={{ accentColor: theme.tresorAccent }}
+                  />
+                  <span>E-Mail-Posteingang &amp; Anhänge einbeziehen</span>
+                </label>
+              </div>
+
+              {exportProgress && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', padding: '10px 12px', borderRadius: '8px', background: theme.inputBg, border: `1px solid ${theme.border}` }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', fontWeight: 700 }}>
+                    <span>{exportProgress.detail}</span>
+                    <span style={{ color: theme.tresorAccent }}>{exportProgress.percent}%</span>
+                  </div>
+                  <div style={{ width: '100%', height: '8px', borderRadius: '999px', background: isDarkMode ? '#1e293b' : '#e2e8f0', overflow: 'hidden' }}>
+                    <div
+                      style={{
+                        width: `${Math.min(100, Math.max(0, Number(exportProgress.percent || 0)))}%`,
+                        height: '100%',
+                        background: theme.tresorAccent,
+                        transition: 'width 0.2s ease'
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {exportResult && !exportRunning && (
+                <div style={{ padding: '10px 12px', borderRadius: '8px', background: 'rgba(16,185,129,0.12)', border: '1px solid rgba(16,185,129,0.45)', fontSize: '12px', color: isDarkMode ? '#a7f3d0' : '#065f46', lineHeight: 1.5 }}>
+                  <strong>✓ Download gestartet:</strong> <code>{exportResult.zipFileName}</code> ({exportResult.totalEntries} Einträge • {exportResult.binary_size_mb} MB Dokumente).
+                  {exportResult.files_skipped_ram_limit > 0 && (
+                    <span style={{ display: 'block', marginTop: '4px', color: '#f59e0b', fontWeight: 700 }}>
+                      Hinweis: {exportResult.files_skipped_ram_limit} Datei(en) wurden wegen des 350-MB-Browser-RAM-Schutzes ausgelassen – nutze oben den Firmenfilter für Teil-Exporte.
+                    </span>
+                  )}
+                </div>
+              )}
+
+              <div>
+                <button
+                  type="button"
+                  disabled={exportRunning || busy}
+                  onClick={handleRunEuDataActExport}
+                  style={{
+                    background: theme.tresorAccent,
+                    color: isDarkMode ? '#020617' : '#ffffff',
+                    border: 'none',
+                    padding: '9px 16px',
+                    borderRadius: '8px',
+                    fontWeight: 800,
+                    fontSize: '12.5px',
+                    cursor: exportRunning || busy ? 'wait' : 'pointer'
+                  }}
+                >
+                  {exportRunning ? '⏳ Packe ZIP-Archiv...' : '📦 Komplettexport (.zip) jetzt herunterladen'}
+                </button>
+              </div>
             </div>
           </>
         )}
