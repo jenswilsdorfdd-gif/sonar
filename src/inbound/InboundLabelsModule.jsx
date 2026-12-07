@@ -1,0 +1,685 @@
+import React, { useState, useMemo } from 'react';
+
+export const INBOUND_FILTER_ALL = '__all__';
+export const INBOUND_FILTER_UNLABELED = '__unlabeled__';
+
+// 6 feste, unlöschbare Standard-Labels (Key 'rechnung' dient zugleich als Brücke für Stufe 5.6)
+export const STANDARD_INBOUND_LABELS = [
+  { key: 'ablage', name: 'Ablage', color: '#64748b', isSystem: true },
+  { key: 'rechnung', name: 'Rechnung', color: '#f59e0b', isSystem: true },
+  { key: 'behoerde_frist', name: 'Behörde / Frist', color: '#ef4444', isSystem: true },
+  { key: 'vertrag', name: 'Vertrag', color: '#8b5cf6', isSystem: true },
+  { key: 'steuer', name: 'Steuer', color: '#10b981', isSystem: true },
+  { key: 'info', name: 'Info', color: '#0ea5e9', isSystem: true }
+];
+
+export const CUSTOM_LABEL_PALETTE = [
+  '#0ea5e9',
+  '#10b981',
+  '#f59e0b',
+  '#ef4444',
+  '#8b5cf6',
+  '#ec4899',
+  '#14b8a6',
+  '#64748b'
+];
+
+// Wandelt #RRGGBB sicher in eine halbtransparente Hintergrundfarbe für helle & dunkle Themes um
+export function hexToSoftRgba(hex, alpha = 0.16) {
+  const clean = String(hex || '').trim().replace(/^#/, '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) {
+    return `rgba(14, 165, 233, ${alpha})`;
+  }
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+// Erzeugt einen kollisionssicheren technischen Schlüssel für neue Mandanten-Labels
+export function generateCustomLabelKey() {
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 10)
+      : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  return `custom_${rand.toLowerCase()}`;
+}
+
+// Vereint die 6 Standard-Labels mit den nutzereigenen Labels aus public.inbound_custom_labels
+export function buildMergedLabelCatalog(customLabels = []) {
+  const customMapped = (Array.isArray(customLabels) ? customLabels : []).map((row) => ({
+    id: row.id,
+    key: String(row.label_key || '').trim().toLowerCase(),
+    name: String(row.name || '').trim() || 'Label',
+    color: /^#[0-9A-Fa-f]{6}$/.test(String(row.color || '')) ? row.color : '#0ea5e9',
+    unsere_firma: row.unsere_firma ? String(row.unsere_firma).trim() : null,
+    isSystem: false
+  }));
+  return [...STANDARD_INBOUND_LABELS, ...customMapped];
+}
+
+// Extrahiert alle verfügbaren Mandanten-/Firmennamen aus dem Reiter WIR und den aktiven Postfächern
+export function extractMandantNameOptions(mandanten = [], mailboxes = []) {
+  const set = new Set();
+  for (const m of Array.isArray(mandanten) ? mandanten : []) {
+    const candidate = String(
+      m?.firma || m?.firmenname || m?.name || m?.unsere_firma || m?.bezeichnung || ''
+    ).trim();
+    if (candidate) set.add(candidate);
+  }
+  for (const mb of Array.isArray(mailboxes) ? mailboxes : []) {
+    const candidate = String(mb?.unsere_firma || '').trim();
+    if (candidate) set.add(candidate);
+  }
+  return Array.from(set).sort((a, b) => a.localeCompare(b, 'de'));
+}
+
+// Klickbare Schnellfilter-Leiste + einklappbare Verwaltung für eigene Mandanten-Labels
+export function InboundLabelFilterBar({
+  theme,
+  btnTextColor,
+  showArchiv,
+  activeLabelFilter,
+  onSelectLabelFilter,
+  unfilteredTabTotal,
+  labelCounts,
+  customLabels,
+  mandanten,
+  mailboxes,
+  onSaveCustomLabel,
+  onDeleteCustomLabel
+}) {
+  const [showManager, setShowManager] = useState(false);
+  const [editingId, setEditingId] = useState(null);
+  const [draftName, setDraftName] = useState('');
+  const [draftColor, setDraftColor] = useState(CUSTOM_LABEL_PALETTE[0]);
+  const [draftFirma, setDraftFirma] = useState('');
+  const [isSavingLabel, setIsSavingLabel] = useState(false);
+
+  const catalog = useMemo(() => buildMergedLabelCatalog(customLabels), [customLabels]);
+  const mandantOptions = useMemo(
+    () => extractMandantNameOptions(mandanten, mailboxes),
+    [mandanten, mailboxes]
+  );
+
+  const countMap = showArchiv
+    ? labelCounts?.archiv_by_label || {}
+    : labelCounts?.open_by_label || {};
+  const unlabeledCount = showArchiv
+    ? Number(labelCounts?.archiv_unlabeled || 0)
+    : Number(labelCounts?.open_unlabeled || 0);
+
+  const resetForm = () => {
+    setEditingId(null);
+    setDraftName('');
+    setDraftColor(CUSTOM_LABEL_PALETTE[0]);
+    setDraftFirma('');
+  };
+
+  const startEditLabel = (lbl) => {
+    setEditingId(lbl.id);
+    setDraftName(lbl.name || '');
+    setDraftColor(lbl.color || CUSTOM_LABEL_PALETTE[0]);
+    setDraftFirma(lbl.unsere_firma || '');
+    setShowManager(true);
+  };
+
+  const handleSubmitCustomLabel = async (e) => {
+    e.preventDefault();
+    const cleanName = draftName.trim();
+    if (!cleanName || isSavingLabel) return;
+
+    const validColor = /^#[0-9A-Fa-f]{6}$/.test(draftColor)
+      ? draftColor
+      : CUSTOM_LABEL_PALETTE[0];
+
+    setIsSavingLabel(true);
+    try {
+      const ok = await onSaveCustomLabel({
+        id: editingId || null,
+        name: cleanName.slice(0, 48),
+        color: validColor,
+        unsere_firma: draftFirma.trim() || null
+      });
+      if (ok !== false) {
+        resetForm();
+      }
+    } finally {
+      setIsSavingLabel(false);
+    }
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+      {/* SCHNELLFILTER-LEISTE */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: '6px'
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
+          <span
+            style={{
+              fontSize: '11.5px',
+              fontWeight: 700,
+              color: theme.textMuted,
+              marginRight: '2px'
+            }}
+          >
+            Labels:
+          </span>
+
+          {/* Filter: Alle */}
+          <button
+            type="button"
+            onClick={() => onSelectLabelFilter(INBOUND_FILTER_ALL)}
+            style={{
+              background:
+                activeLabelFilter === INBOUND_FILTER_ALL ? theme.accent : 'transparent',
+              color:
+                activeLabelFilter === INBOUND_FILTER_ALL ? btnTextColor : theme.textMuted,
+              border: `1px solid ${
+                activeLabelFilter === INBOUND_FILTER_ALL ? theme.accent : theme.border
+              }`,
+              borderRadius: '999px',
+              padding: '3px 10px',
+              fontSize: '11.5px',
+              fontWeight: 'bold',
+              cursor: 'pointer'
+            }}
+          >
+            Alle ({unfilteredTabTotal})
+          </button>
+
+          {/* Filter: Ohne Label */}
+          <button
+            type="button"
+            onClick={() => onSelectLabelFilter(INBOUND_FILTER_UNLABELED)}
+            style={{
+              background:
+                activeLabelFilter === INBOUND_FILTER_UNLABELED
+                  ? 'rgba(148, 163, 184, 0.24)'
+                  : 'transparent',
+              color:
+                activeLabelFilter === INBOUND_FILTER_UNLABELED
+                  ? theme.textMain
+                  : theme.textMuted,
+              border: `1px dashed ${
+                activeLabelFilter === INBOUND_FILTER_UNLABELED
+                  ? theme.textMain
+                  : theme.border
+              }`,
+              borderRadius: '999px',
+              padding: '3px 10px',
+              fontSize: '11.5px',
+              fontWeight: 'bold',
+              cursor: 'pointer'
+            }}
+          >
+            Ohne Label ({unlabeledCount})
+          </button>
+
+          {/* 6 Standard-Labels + eigene Mandanten-Labels */}
+          {catalog.map((lbl) => {
+            const cnt = Number(countMap[lbl.key] || 0);
+            const isSelected = activeLabelFilter === lbl.key;
+            return (
+              <button
+                key={lbl.key}
+                type="button"
+                onClick={() =>
+                  onSelectLabelFilter(isSelected ? INBOUND_FILTER_ALL : lbl.key)
+                }
+                style={{
+                  background: isSelected
+                    ? hexToSoftRgba(lbl.color, 0.28)
+                    : hexToSoftRgba(lbl.color, 0.08),
+                  color: isSelected ? theme.textMain : theme.textMuted,
+                  border: `${isSelected ? '1.5px' : '1px'} solid ${
+                    isSelected ? lbl.color : hexToSoftRgba(lbl.color, 0.45)
+                  }`,
+                  borderRadius: '999px',
+                  padding: '3px 10px',
+                  fontSize: '11.5px',
+                  fontWeight: isSelected ? 800 : 700,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}
+                title={
+                  lbl.unsere_firma
+                    ? `Mandanten-Label für ${lbl.unsere_firma} (0 KI-Scans)`
+                    : `${lbl.name} filtern (0 KI-Scans)`
+                }
+              >
+                <span
+                  style={{
+                    width: '8px',
+                    height: '8px',
+                    borderRadius: '50%',
+                    background: lbl.color,
+                    flexShrink: 0
+                  }}
+                />
+                <span>
+                  {lbl.name}
+                  {lbl.unsere_firma ? ` [${lbl.unsere_firma}]` : ''}
+                </span>
+                <span style={{ opacity: 0.85 }}>({cnt})</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            if (showManager) resetForm();
+            setShowManager((prev) => !prev);
+          }}
+          style={{
+            background: showManager ? theme.inputBg : 'transparent',
+            color: showManager ? theme.accent : theme.textMuted,
+            border: `1px dashed ${showManager ? theme.accent : theme.border}`,
+            borderRadius: '6px',
+            padding: '4px 10px',
+            fontSize: '11.5px',
+            fontWeight: 'bold',
+            cursor: 'pointer'
+          }}
+          title="Eigene Ordner-Labels mit Farbauswahl je Mandant anlegen oder bearbeiten (0 KI-Scans)"
+        >
+          {showManager ? 'Label-Editor schließen ▲' : '+ Eigene Labels'}
+        </button>
+      </div>
+
+      {/* EINKLAPPBARER EDITOR FÜR FREI WÄHLBARE MANDANTEN-LABELS */}
+      {showManager && (
+        <div
+          style={{
+            padding: '12px 14px',
+            borderRadius: '8px',
+            background: theme.inputBg,
+            border: `1px solid ${theme.border}`,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '10px',
+            textAlign: 'left'
+          }}
+        >
+          <div style={{ fontSize: '12px', color: theme.textMuted }}>
+            <strong style={{ color: theme.textMain }}>
+              Eigene Postfach-Labels verwalten (0 KI-Scans Verbrauch):
+            </strong>{' '}
+            Die 6 Standard-Labels (Ablage, Rechnung, Behörde / Frist, Vertrag, Steuer, Info) sind fest integriert; hier kannst du beliebig eigene Ordner-Tags mit Wunschfarbe anlegen.
+          </div>
+
+          <form
+            onSubmit={handleSubmitCustomLabel}
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              gap: '8px'
+            }}
+          >
+            <input
+              type="text"
+              maxLength={48}
+              value={draftName}
+              onChange={(e) => setDraftName(e.target.value)}
+              placeholder="Label-Name (z. B. Personal, Bank, Rückruf)..."
+              style={{
+                background: theme.cardBg,
+                color: theme.textMain,
+                border: `1px solid ${theme.border}`,
+                borderRadius: '6px',
+                padding: '6px 10px',
+                fontSize: '12px',
+                minWidth: '210px',
+                flex: '1 1 210px'
+              }}
+            />
+
+            <select
+              value={draftFirma}
+              onChange={(e) => setDraftFirma(e.target.value)}
+              style={{
+                background: theme.cardBg,
+                color: theme.textMain,
+                border: `1px solid ${theme.border}`,
+                borderRadius: '6px',
+                padding: '6px 10px',
+                fontSize: '12px',
+                minWidth: '185px'
+              }}
+              title="Optional auf eine bestimmte eigene Firma beschränken"
+            >
+              <option value="">Alle eigenen Mandanten (WIR)</option>
+              {mandantOptions.map((firma) => (
+                <option key={firma} value={firma}>
+                  Nur: {firma}
+                </option>
+              ))}
+            </select>
+
+            {/* Farbauswahl-Palette + freier Color-Picker */}
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+              {CUSTOM_LABEL_PALETTE.map((hex) => (
+                <button
+                  key={hex}
+                  type="button"
+                  onClick={() => setDraftColor(hex)}
+                  style={{
+                    width: '20px',
+                    height: '20px',
+                    borderRadius: '50%',
+                    background: hex,
+                    border:
+                      draftColor.toLowerCase() === hex.toLowerCase()
+                        ? `2.5px solid ${theme.textMain}`
+                        : `1px solid ${theme.border}`,
+                    cursor: 'pointer',
+                    padding: 0
+                  }}
+                  title={`Farbe ${hex}`}
+                />
+              ))}
+              <input
+                type="color"
+                value={/^#[0-9A-Fa-f]{6}$/.test(draftColor) ? draftColor : '#0ea5e9'}
+                onChange={(e) => setDraftColor(e.target.value)}
+                style={{
+                  width: '24px',
+                  height: '22px',
+                  padding: 0,
+                  border: 'none',
+                  background: 'transparent',
+                  cursor: 'pointer'
+                }}
+                title="Eigene Wunschfarbe wählen"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={!draftName.trim() || isSavingLabel}
+              style={{
+                background: theme.accent,
+                color: btnTextColor,
+                border: 'none',
+                borderRadius: '6px',
+                padding: '6px 12px',
+                fontSize: '12px',
+                fontWeight: 800,
+                cursor: !draftName.trim() || isSavingLabel ? 'not-allowed' : 'pointer',
+                opacity: !draftName.trim() || isSavingLabel ? 0.6 : 1
+              }}
+            >
+              {isSavingLabel
+                ? 'Speichere...'
+                : editingId
+                  ? 'Änderung speichern'
+                  : '+ Label erstellen'}
+            </button>
+
+            {editingId && (
+              <button
+                type="button"
+                onClick={resetForm}
+                style={{
+                  background: 'transparent',
+                  color: theme.textMuted,
+                  border: `1px solid ${theme.border}`,
+                  borderRadius: '6px',
+                  padding: '6px 10px',
+                  fontSize: '12px',
+                  cursor: 'pointer'
+                }}
+              >
+                Abbrechen
+              </button>
+            )}
+          </form>
+
+          {/* Bestehende eigene Labels auflisten (Umbenennen / Umfärben / Löschen) */}
+          {Array.isArray(customLabels) && customLabels.length > 0 && (
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: '6px',
+                paddingTop: '6px',
+                borderTop: `1px dashed ${theme.border}`
+              }}
+            >
+              {customLabels.map((item) => (
+                <div
+                  key={item.id}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    background: theme.cardBg,
+                    border: `1px solid ${item.color || theme.border}`,
+                    borderRadius: '6px',
+                    padding: '4px 8px',
+                    fontSize: '11.5px'
+                  }}
+                >
+                  <span
+                    style={{
+                      width: '9px',
+                      height: '9px',
+                      borderRadius: '50%',
+                      background: item.color || '#0ea5e9'
+                    }}
+                  />
+                  <strong style={{ color: theme.textMain }}>{item.name}</strong>
+                  {item.unsere_firma && (
+                    <span style={{ color: theme.textMuted }}>({item.unsere_firma})</span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => startEditLabel(item)}
+                    style={{
+                      background: 'transparent',
+                      border: 'none',
+                      color: theme.accent,
+                      fontSize: '11px',
+                      fontWeight: 'bold',
+                      cursor: 'pointer',
+                      padding: '0 3px'
+                    }}
+                    title="Label bearbeiten"
+                  >
+                    ✎
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteCustomLabel(item)}
+                    style={{
+                      background: 'transparent',
+                      border: 'none',
+                      color: '#f87171',
+                      fontSize: '12px',
+                      fontWeight: 'bold',
+                      cursor: 'pointer',
+                      padding: '0 3px'
+                    }}
+                    title="Eigenes Label löschen"
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Kompakte Label-Chips + 1-Klick-Zuweisungsmenü innerhalb jeder einzelnen E-Mail-Zeile
+export function InboundEmailLabelRow({
+  mail,
+  theme,
+  customLabels,
+  isPickerOpen,
+  onTogglePicker,
+  onToggleEmailLabel
+}) {
+  const catalog = useMemo(() => buildMergedLabelCatalog(customLabels), [customLabels]);
+  const assignedKeys = Array.isArray(mail?.labels) ? mail.labels : [];
+  const mailFirma = String(mail?.unsere_firma || '').trim().toLowerCase();
+
+  // Zeigt für diese Mail die 6 Standard-Labels + globale eigene Labels + passende Mandanten-Labels zuerst
+  const selectableLabels = useMemo(() => {
+    return catalog.filter((lbl) => {
+      if (lbl.isSystem || !lbl.unsere_firma) return true;
+      if (!mailFirma) return true;
+      return lbl.unsere_firma.toLowerCase() === mailFirma || assignedKeys.includes(lbl.key);
+    });
+  }, [catalog, mailFirma, assignedKeys]);
+
+  const resolveLabelMeta = (key) => {
+    const found = catalog.find((l) => l.key === key);
+    if (found) return found;
+    return { key, name: key, color: '#64748b', isSystem: false };
+  };
+
+  return (
+    <div
+      style={{
+        display: 'flex',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        gap: '6px',
+        marginTop: '3px',
+        position: 'relative'
+      }}
+    >
+      {assignedKeys.map((key) => {
+        const meta = resolveLabelMeta(key);
+        return (
+          <span
+            key={key}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '5px',
+              background: hexToSoftRgba(meta.color, 0.18),
+              color: theme.textMain,
+              border: `1px solid ${meta.color}`,
+              borderRadius: '999px',
+              padding: '1px 8px',
+              fontSize: '11px',
+              fontWeight: 700
+            }}
+          >
+            <span
+              style={{
+                width: '7px',
+                height: '7px',
+                borderRadius: '50%',
+                background: meta.color
+              }}
+            />
+            <span>{meta.name}</span>
+            <button
+              type="button"
+              onClick={() => onToggleEmailLabel(mail, key, false)}
+              style={{
+                background: 'transparent',
+                border: 'none',
+                color: theme.textMuted,
+                cursor: 'pointer',
+                fontSize: '12px',
+                fontWeight: 'bold',
+                padding: '0 0 0 2px',
+                lineHeight: 1
+              }}
+              title={`Label „${meta.name}“ entfernen`}
+            >
+              ×
+            </button>
+          </span>
+        );
+      })}
+
+      <button
+        type="button"
+        onClick={() => onTogglePicker(isPickerOpen ? null : mail.id)}
+        style={{
+          background: isPickerOpen ? theme.cardBg : 'transparent',
+          color: isPickerOpen ? theme.accent : theme.textMuted,
+          border: `1px dashed ${isPickerOpen ? theme.accent : theme.border}`,
+          borderRadius: '999px',
+          padding: '1px 8px',
+          fontSize: '11px',
+          fontWeight: 'bold',
+          cursor: 'pointer'
+        }}
+        title="Postfach-Label vergeben oder entfernen (0 KI-Scans)"
+      >
+        {isPickerOpen ? 'Labels schließen' : '+ Label'}
+      </button>
+
+      {isPickerOpen && (
+        <div
+          style={{
+            width: '100%',
+            marginTop: '4px',
+            padding: '8px 10px',
+            borderRadius: '8px',
+            background: theme.cardBg,
+            border: `1px solid ${theme.accent}`,
+            display: 'flex',
+            flexWrap: 'wrap',
+            gap: '6px'
+          }}
+        >
+          {selectableLabels.map((lbl) => {
+            const active = assignedKeys.includes(lbl.key);
+            return (
+              <button
+                key={lbl.key}
+                type="button"
+                onClick={() => onToggleEmailLabel(mail, lbl.key, !active)}
+                style={{
+                  background: active ? hexToSoftRgba(lbl.color, 0.25) : 'transparent',
+                  color: active ? theme.textMain : theme.textMuted,
+                  border: `1px solid ${active ? lbl.color : theme.border}`,
+                  borderRadius: '999px',
+                  padding: '3px 9px',
+                  fontSize: '11.5px',
+                  fontWeight: active ? 800 : 600,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px'
+                }}
+              >
+                <span
+                  style={{
+                    width: '8px',
+                    height: '8px',
+                    borderRadius: '50%',
+                    background: lbl.color
+                  }}
+                />
+                <span>{active ? `✓ ${lbl.name}` : lbl.name}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
