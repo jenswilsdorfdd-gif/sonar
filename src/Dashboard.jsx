@@ -16,6 +16,11 @@ import SystemCheckupModal from './SystemCheckupModal';
 import SaasSetupAssistantBar from './SaasSetupAssistantBar';
 import { getActiveLegalOperator } from './config/sonarLegalConfig';
 import { isFullAccessSession } from './config/authRoles';
+import CockpitSecurityCenterModal, {
+  useCockpitSecurityGate,
+  CockpitLockdownScreen,
+  CockpitMfaChallengeScreen
+} from './CockpitSecurityCenterModal';
 
 export default function Dashboard({ session }) {
   // Vollzugangs-Erkennung (Jens + Partner-Vollzugang Nico) sowie Mandanten-Tariferkennung (Bronze/Silber/Gold/BYOK)
@@ -50,6 +55,11 @@ export default function Dashboard({ session }) {
   // --- SYSTEM-CHECK-UP & FUNKTIONSKONTROLL-PROTOKOLLE (FÜR JENS & NICO) ---
   const [isCheckupOpen, setIsCheckupOpen] = useState(false);
   const [latestCheckStatus, setLatestCheckStatus] = useState(null);
+
+  // --- KONTO-SICHERHEIT, DEFCON-SPERRWAND, 2FA & 60-MIN.-SUPPORT-FREIGABE (STUFE 6.2d / 6.1b) ---
+  const { gateState, mfaPrompt, setMfaPrompt } = useCockpitSecurityGate(session);
+  const [isSecurityOpen, setIsSecurityOpen] = useState(false);
+  const [hasActiveSupportGrant, setHasActiveSupportGrant] = useState(false);
 
   // --- STATE FÜR DAS AUSGELAGERTE 3-TAB RECHTS-MODAL ('impressum' | 'datenschutz' | 'haftung' | null) ---
   const [legalModalTab, setLegalModalTab] = useState(null);
@@ -652,18 +662,37 @@ export default function Dashboard({ session }) {
   }, []);
 
   useEffect(() => {
-    if (!approvalChecking && !approvalDenied) {
+    if (
+      !approvalChecking &&
+      !approvalDenied &&
+      !gateState.checking &&
+      (gateState.allowed || gateState.ownerBypass) &&
+      !mfaPrompt.required
+    ) {
       ladeDaten();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session?.user?.id, approvalChecking, approvalDenied, isPaidTenant]);
+  }, [
+    session?.user?.id,
+    approvalChecking,
+    approvalDenied,
+    isPaidTenant,
+    gateState.checking,
+    gateState.allowed,
+    gateState.ownerBypass,
+    mfaPrompt.required
+  ]);
 
-  if (approvalChecking) {
+  if (approvalChecking || gateState.checking) {
     return (
       <div style={{ minHeight: '100vh', background: '#020617', color: '#94a3b8', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '14px', fontWeight: 'bold' }}>
-        Prüfe Zugangs-Freigabe...
+        Prüfe Zugangs- &amp; Sicherheits-Freigabe...
       </div>
     );
+  }
+
+  if (!gateState.allowed && !gateState.ownerBypass) {
+    return <CockpitLockdownScreen gateState={gateState} onLogout={handleLogout} />;
   }
 
   if (approvalDenied) {
@@ -676,6 +705,16 @@ export default function Dashboard({ session }) {
           </p>
         </div>
       </div>
+    );
+  }
+
+  if (mfaPrompt.required && mfaPrompt.factorId) {
+    return (
+      <CockpitMfaChallengeScreen
+        factorId={mfaPrompt.factorId}
+        onVerified={() => setMfaPrompt({ required: false, factorId: null })}
+        onLogout={handleLogout}
+      />
     );
   }
 
@@ -823,6 +862,17 @@ export default function Dashboard({ session }) {
         showToast={showToast}
       />
 
+      {/* --- KONTO-SICHERHEIT, 2FA & 60-MIN.-SUPPORT-FREIGABE (STUFE 6.2d / 6.1b) --- */}
+      <CockpitSecurityCenterModal
+        session={session}
+        theme={theme}
+        isDarkMode={isDarkMode}
+        isOpen={isSecurityOpen}
+        onClose={() => setIsSecurityOpen(false)}
+        onSupportGrantStateChange={setHasActiveSupportGrant}
+        showToast={showToast}
+      />
+
       {/* --- GLOBAL TOAST CONTAINER --- */}
       <div
         role="region"
@@ -935,7 +985,7 @@ export default function Dashboard({ session }) {
                 data-sonar-help-ignore="true"
                 aria-pressed={isCheckupOpen}
                 aria-label="System-Check-up und Funktionskontroll-Protokolle öffnen"
-                title="6-Säulen System-Check-up & Art.-32-DSGVO-Prüfprotokolle öffnen"
+                title="7-Säulen System-Check-up & Art.-32-DSGVO-Prüfprotokolle öffnen"
                 onClick={() => setIsCheckupOpen(!isCheckupOpen)}
                 style={{
                   ...getHeaderActionPillStyle(isCheckupOpen),
@@ -1020,6 +1070,45 @@ export default function Dashboard({ session }) {
               )}
             </button>
 
+            {/* 2b. KONTO-SICHERHEIT, 2FA & 60-MIN.-SUPPORT-FREIGABE */}
+            <button
+              type="button"
+              data-sonar-help-ignore="true"
+              aria-pressed={isSecurityOpen}
+              aria-label={
+                hasActiveSupportGrant
+                  ? 'Konto-Sicherheit öffnen (60-Minuten-Support-Freigabe aktiv)'
+                  : 'Konto-Sicherheit, 2FA und Support-Freigabe öffnen'
+              }
+              title={
+                hasActiveSupportGrant
+                  ? '60-Min.-Support-Freigabe aktiv – Klicken zum Verwalten oder Schließen'
+                  : 'Konto-Sicherheit, 2FA & 60-Min.-Support-Freigabe'
+              }
+              onClick={() => setIsSecurityOpen(!isSecurityOpen)}
+              style={{
+                ...getHeaderActionPillStyle(isSecurityOpen),
+                position: 'relative',
+                gap: isMobile ? '0' : '8px'
+              }}
+            >
+              <Icon name="shield" size={18} />
+              {!isMobile && <span>Sicherheit</span>}
+              {hasActiveSupportGrant && (
+                <span
+                  aria-hidden="true"
+                  style={{
+                    width: '9px',
+                    height: '9px',
+                    borderRadius: '999px',
+                    background: '#f59e0b',
+                    boxShadow: '0 0 8px rgba(245, 158, 11, 0.85)',
+                    flexShrink: 0
+                  }}
+                />
+              )}
+            </button>
+
             {/* 3. LIGHT / DARK MODE */}
             <button
               type="button"
@@ -1050,6 +1139,49 @@ export default function Dashboard({ session }) {
             </button>
           </div>
         </header>
+
+        {/* --- OWNER-HINWEIS BEI AKTIVEM DEFCON-LOCKDOWN --- */}
+        {gateState.globalLockdown && gateState.ownerBypass && (
+          <div
+            role="alert"
+            style={{
+              marginBottom: '16px',
+              padding: '12px 16px',
+              borderRadius: '10px',
+              background: 'rgba(185, 28, 28, 0.22)',
+              border: '2px solid #ef4444',
+              color: '#fecaca',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '10px',
+              fontSize: '13px',
+              fontWeight: 700,
+              textAlign: 'left'
+            }}
+          >
+            <span>
+              🚨 DEFCON LOCKDOWN AKTIV („Haus ist dicht“): Alle externen Zugänge sind gesperrt – du arbeitest im geschützten Owner-Analyse-Modus.
+            </span>
+            <a
+              href="https://management.sonar-hub.de"
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{
+                color: '#ffffff',
+                background: '#dc2626',
+                padding: '5px 11px',
+                borderRadius: '6px',
+                textDecoration: 'none',
+                fontSize: '12px',
+                fontWeight: 800
+              }}
+            >
+              In Flügel B entriegeln ↗
+            </a>
+          </div>
+        )}
 
         {/* --- GLOBALER WARTUNGS- & UPDATE-HINWEIS IM COCKPIT (WENN IM SUPPORT-CENTER AKTIVIERT) --- */}
         {maintenanceActive && (
