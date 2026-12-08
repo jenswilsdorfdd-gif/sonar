@@ -1,0 +1,267 @@
+name: SONAR Hetzner FTPS Standby Mirror (cockpit-standby)
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - ".github/workflows/sync-to-drive.yml"
+      - "README.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sonar-hetzner-standby-cockpit
+  cancel-in-progress: true
+
+jobs:
+  deploy-standby-cockpit:
+    name: Build & Explicit-FTPS Sync -> cockpit-standby.agenturbooster.de
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Prüfe Build- & FTPS-Secrets vorab (Fail-Safe)
+        env:
+          CHECK_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          CHECK_FTP_HOST: ${{ secrets.SONAR_HETZNER_STANDBY_FTP_HOST }}
+          CHECK_FTP_USER: ${{ secrets.SONAR_HETZNER_STANDBY_FTP_USER }}
+          CHECK_FTP_PASS: ${{ secrets.SONAR_HETZNER_STANDBY_FTP_PASSWORD }}
+        run: |
+          missing=()
+          [ -z "${CHECK_ANON_KEY// }" ] && missing+=("VITE_SUPABASE_ANON_KEY")
+          [ -z "${CHECK_FTP_HOST// }" ] && missing+=("SONAR_HETZNER_STANDBY_FTP_HOST")
+          [ -z "${CHECK_FTP_USER// }" ] && missing+=("SONAR_HETZNER_STANDBY_FTP_USER")
+          [ -z "${CHECK_FTP_PASS// }" ] && missing+=("SONAR_HETZNER_STANDBY_FTP_PASSWORD")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Fehlende GitHub Actions Secrets: ${missing[*]}"
+            exit 1
+          fi
+
+      - name: Installiere Dependencies & baue Vite-Produktionsbundle
+        env:
+          RAW_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || secrets.SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          SONAR_BUILD_TARGET: "hetzner_standby"
+        run: |
+          CLEAN_URL="$(printf '%s' "${RAW_SUPABASE_URL}" | xargs)"
+          export VITE_SUPABASE_URL="${CLEAN_URL:-https://loyzfkxkuyypgteskxkm.supabase.co}"
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+          npm run build
+          test -f dist/index.html || { echo "::error::dist/index.html fehlt nach dem Build!"; exit 1; }
+          test -f dist/build-meta.json || { echo "::error::dist/build-meta.json fehlt nach dem Build!"; exit 1; }
+
+      - name: Erzeuge selbstheilende dist/.htaccess (SPA-Routing, PDF.js-MIME, No-Cache & SEO-Noindex)
+        run: |
+          cat << 'HTACCESS' > dist/.htaccess
+          DirectoryIndex index.html
+
+          <IfModule mod_mime.c>
+            # Saubere MIME-Typen fuer Vite-ES-Module und PDF.js-Worker (.mjs / .wasm) unter nosniff
+            AddType text/javascript .js .mjs
+            AddType application/wasm .wasm
+            AddType application/json .json
+          </IfModule>
+
+          <IfModule mod_headers.c>
+            # Standby-Spiegel niemals in Suchmaschinen indexieren (SEO-Schutz fuer sonar-hub.de)
+            Header always set X-Robots-Tag "noindex, nofollow, noarchive"
+            Header always set X-Content-Type-Options "nosniff"
+            Header always set Referrer-Policy "strict-origin-when-cross-origin"
+
+            # HTML-Einstieg und Build-Metadaten niemals veraltet aus dem Cache liefern
+            <FilesMatch "^(index\.html|build-meta\.json)$">
+              Header set Cache-Control "no-store, no-cache, must-revalidate, max-age=0"
+              Header set Pragma "no-cache"
+            </FilesMatch>
+          </IfModule>
+
+          <IfModule mod_rewrite.c>
+            RewriteEngine On
+            RewriteBase /
+
+            # HTTPS erzwingen
+            RewriteCond %{HTTPS} !=on
+            RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+
+            # Vorhandene Dateien und Verzeichnisse direkt ausliefern
+            RewriteCond %{REQUEST_FILENAME} -f [OR]
+            RewriteCond %{REQUEST_FILENAME} -d
+            RewriteRule ^ - [L]
+
+            # Fehlende Assets/JSON nicht als index.html ausliefern (echter 404 statt MIME-Crash)
+            RewriteCond %{REQUEST_URI} ^/(assets/|build-meta\.json$)
+            RewriteRule ^ - [L]
+
+            # React-SPA-Fallback auf /index.html
+            RewriteRule ^ index.html [L]
+          </IfModule>
+          HTACCESS
+          chmod -R u=rwX,go=rX dist
+          test -s dist/.htaccess
+
+      - name: Synchronisiere dist/ per Explicit-FTPS (Port 21) auf Hetzner EU
+        env:
+          FTP_HOST_RAW: ${{ secrets.SONAR_HETZNER_STANDBY_FTP_HOST }}
+          FTP_USER_RAW: ${{ secrets.SONAR_HETZNER_STANDBY_FTP_USER }}
+          FTP_PASS_RAW: ${{ secrets.SONAR_HETZNER_STANDBY_FTP_PASSWORD }}
+          TARGET_SUBDIR: "cockpit"
+        run: |
+          if ! command -v lftp >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq lftp ca-certificates
+          fi
+
+          node << 'EOF'
+          const { execFileSync } = require("node:child_process");
+          const fs = require("node:fs");
+
+          const host = String(process.env.FTP_HOST_RAW || "")
+            .trim()
+            .replace(/^(ftps?|sftp):\/\//i, "")
+            .replace(/\/+$/, "")
+            .replace(/:21$/, "");
+          const user = String(process.env.FTP_USER_RAW || "").trim();
+          const pass = String(process.env.FTP_PASS_RAW || "").trim();
+          const subdir = String(process.env.TARGET_SUBDIR || "cockpit").trim();
+
+          const q = (v) => '"' + String(v).replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
+
+          const baseSettings = [
+            "set cmd:fail-exit true",
+            "set net:timeout 20",
+            "set net:max-retries 3",
+            "set net:reconnect-interval-base 4",
+            "set ftp:passive-mode true",
+            "set ftp:list-options -a",
+            "set ftp:ssl-allow true",
+            "set ftp:ssl-force true",
+            "set ftp:ssl-auth TLS",
+            "set ftp:ssl-protect-data true",
+            "set ftp:ssl-protect-list true",
+            "set ssl:verify-certificate true",
+            `open -p 21 ${q(host)}`,
+            `user ${q(user)} ${q(pass)}`,
+          ];
+
+          const probeFile = "/tmp/sonar_lftp_probe.txt";
+          let lsOutput = "";
+          try {
+            fs.writeFileSync(probeFile, [...baseSettings, "ls", "bye"].join("\n") + "\n", { mode: 0o600 });
+            lsOutput = execFileSync("lftp", ["-f", probeFile], { encoding: "utf8" });
+          } finally {
+            fs.rmSync(probeFile, { force: true });
+          }
+
+          const entries = lsOutput
+            .split(/\r?\n/)
+            .map((line) => line.trim().split(/\s+/).pop() || "")
+            .map((name) => name.replace(/\/+$/, ""))
+            .filter((name) => name && name !== "." && name !== "..");
+
+          if (entries.includes("sonar_mail_relay") || entries.includes("public_html") || entries.includes("sonar_standby")) {
+            console.error(
+              "::error::SICHERHEITS-STOPP: Der FTP-Benutzer ist nicht hart auf /public_html/sonar_standby begrenzt (gesehene Ordner: " +
+                entries.join(", ") +
+                "). Bitte in konsoleH korrigieren."
+            );
+            process.exit(1);
+          }
+
+          const syncFile = "/tmp/sonar_lftp_sync.txt";
+          try {
+            const syncCommands = [
+              ...baseSettings,
+              ...(entries.includes(subdir) ? [] : [`mkdir -p ${q(subdir)}`]),
+              `mirror --reverse --delete --verbose --parallel=3 dist/ ${q(subdir)}`,
+              "bye",
+            ];
+            fs.writeFileSync(syncFile, syncCommands.join("\n") + "\n", { mode: 0o600 });
+            execFileSync("lftp", ["-f", syncFile], { stdio: "inherit" });
+          } finally {
+            fs.rmSync(syncFile, { force: true });
+          }
+          EOF
+
+      - name: Verifiziere Live-Standby (HTTPS, /build-meta.json, SPA-Deep-Link & SEO-Noindex)
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+          STANDBY_ORIGIN: "https://cockpit-standby.agenturbooster.de"
+          SPA_TEST_PATH: "/impressum"
+        run: |
+          node << 'EOF'
+          const fs = require("node:fs");
+          const origin = process.env.STANDBY_ORIGIN;
+          const expectedSha = String(process.env.EXPECTED_SHA || "").trim().toLowerCase();
+          const expectedShort = expectedSha.slice(0, 7);
+          const spaPath = process.env.SPA_TEST_PATH || "/impressum";
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+          (async () => {
+            let metaOk = false;
+            let liveSha = "unbekannt";
+            let robotsHeader = "-";
+            let spaOk = false;
+
+            for (let attempt = 1; attempt <= 4; attempt++) {
+              try {
+                const metaRes = await fetch(`${origin}/build-meta.json?t=${Date.now()}`, {
+                  headers: { "Cache-Control": "no-cache" },
+                });
+                robotsHeader = metaRes.headers.get("x-robots-tag") || "-";
+                if (metaRes.ok) {
+                  const meta = await metaRes.json();
+                  liveSha = String(meta.commit_sha || "").toLowerCase();
+                  if (liveSha === expectedSha) {
+                    metaOk = true;
+                    break;
+                  }
+                }
+              } catch (_) {}
+              await sleep(3000);
+            }
+
+            const spaRes = await fetch(`${origin}${spaPath}`, { redirect: "follow" });
+            const spaHtml = spaRes.ok ? await spaRes.text() : "";
+            spaOk = spaRes.ok && /<(!doctype|html)\b/i.test(spaHtml);
+            if (robotsHeader === "-") {
+              robotsHeader = spaRes.headers.get("x-robots-tag") || "-";
+            }
+
+            const summary = [
+              `## 🛡️ Hetzner FTPS Standby-Spiegel: \`${origin}\``,
+              "",
+              "| Prüfpunkt | Status | Detail |",
+              "| :--- | :---: | :--- |",
+              `| Chroot-Isolation (\`/public_html/sonar_standby\`) | ✅ OK | \`sonar_mail_relay\` & \`public_html\` abgeschirmt |`,
+              `| \`/build-meta.json\` Commit-Sync | ${metaOk ? "✅ OK" : "🚨 DRIFT"} | Erwartet: \`${expectedShort}\` • Live: \`${liveSha.slice(0, 7)}\` |`,
+              `| SPA-Deep-Link (\`${spaPath}\` via \`.htaccess\`) | ${spaOk ? "✅ OK" : "🚨 FEHLER"} | HTTP ${spaRes.status} |`,
+              `| SEO-Schutz (\`X-Robots-Tag\`) | ${robotsHeader.includes("noindex") ? "✅ OK" : "⚠️ PRÜFEN"} | \`${robotsHeader}\` |`,
+              "",
+            ].join("\n");
+
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
+            }
+            console.log(summary);
+
+            if (!metaOk || !spaOk) {
+              process.exit(1);
+            }
+          })();
+          EOF
