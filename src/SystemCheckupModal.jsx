@@ -13,6 +13,19 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+function parseJsonArray(val) {
+  if (Array.isArray(val)) return val;
+  if (typeof val === 'string') {
+    try {
+      const parsed = JSON.parse(val);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (_e) {
+      return [];
+    }
+  }
+  return [];
+}
+
 function getStatusColors(status, isDarkMode) {
   const norm = String(status || 'ok').toLowerCase();
   if (norm === 'kritisch') {
@@ -116,21 +129,21 @@ export default function SystemCheckupModal({
   if (!hasAdminAccess || !isOpen) return null;
 
   const activeLog = logs.find((l) => l.id === selectedLogId) || logs[0] || null;
-  const checksList = Array.isArray(activeLog?.checks_detail) ? activeLog.checks_detail : [];
-  const healedList = Array.isArray(activeLog?.self_healing_actions) ? activeLog.self_healing_actions : [];
+  const checksList = parseJsonArray(activeLog?.checks_detail);
+  const healedList = parseJsonArray(activeLog?.self_healing_actions);
   const twinCheck = checksList.find((c) => c.key === 'pillar_5_twin_storage' || c.key === 'db_twin_index_preview');
   const remainingTwins = Number(
     twinCheck?.details?.remaining_missing_twins ?? twinCheck?.details?.missing_md_twins ?? 0
   );
 
-  // Einzelner 6-Säulen-System-Check-up (inkl. bis zu 35 Auto-Heilungen)
+  // Einzelner 7-Säulen-System-Check-up (inkl. Deployment-Drift, Hetzner-Relay & bis zu 40 Auto-Heilungen)
   const handleRunSingleCheckup = async () => {
     if (runningCheck) return;
     setRunningCheck(true);
-    setBatchProgress('Prüfe 6 System-Säulen & heile offene .md-Zwillinge...');
+    setBatchProgress('Prüfe 7 System-Säulen (inkl. Deployment-Drift & Hetzner-Relay) & heile offene .md-Zwillinge...');
     try {
       const { data, error } = await supabase.functions.invoke('sonar-system-checkup', {
-        body: { heal_twins: true, heal_batch_size: 35, trigger_mode: 'manual' }
+        body: { heal_twins: true, heal_batch_size: 40, trigger_mode: 'manual' }
       });
       if (error || !data?.success) {
         throw new Error(error?.message || data?.error || 'Check-up fehlgeschlagen');
@@ -175,7 +188,7 @@ export default function SystemCheckupModal({
         const healedNow = Number(lastProto?.auto_healed_count || 0);
         totalHealed += healedNow;
 
-        const p5 = (lastProto?.checks_detail || []).find((c) => c.key === 'pillar_5_twin_storage');
+        const p5 = parseJsonArray(lastProto?.checks_detail).find((c) => c.key === 'pillar_5_twin_storage');
         const rem = Number(p5?.details?.remaining_missing_twins ?? 0);
         if (rem === 0 || healedNow === 0) break;
       }
@@ -199,8 +212,8 @@ export default function SystemCheckupModal({
   const handleDownloadMarkdown = (logRow) => {
     if (!logRow) return;
     const dt = new Date(logRow.created_at).toLocaleString('de-DE');
-    const cRows = Array.isArray(logRow.checks_detail) ? logRow.checks_detail : [];
-    const hRows = Array.isArray(logRow.self_healing_actions) ? logRow.self_healing_actions : [];
+    const cRows = parseJsonArray(logRow.checks_detail);
+    const hRows = parseJsonArray(logRow.self_healing_actions);
 
     const md = [
       `# FUNKTIONSKONTROLL- & WIRKSAMKEITS-PRÜFPROTOKOLL (${logRow.protocol_number})`,
@@ -211,10 +224,10 @@ export default function SystemCheckupModal({
       `- **Gesamtergebnis:** ${String(logRow.overall_status || '').toUpperCase()} (${logRow.passed_checks}/${logRow.total_checks} OK, ${logRow.warning_checks} Hinweise, ${logRow.failed_checks} Kritisch, Dauer: ${logRow.duration_ms} ms)`,
       `- **Automatisch geheilte Einträge:** ${logRow.auto_healed_count || 0}`,
       '',
-      '## Einzelprüfung der System-Säulen',
+      '## Einzelprüfung der 7 System-Säulen',
       ...cRows.map(
         (c) =>
-          `- **[${String(c.status || '').toUpperCase()}] ${c.category || ''} – ${c.title || ''}** (${c.latency_ms ?? '-'} ms): ${c.message || ''}`
+          `- **[${String(c.status || '').toUpperCase()}] ${c.category || ''} – ${c.title || ''}** (${c.latency_ms ?? '-'} ms): ${c.message || ''}${c.repair_hint ? `\n  - *Reparatur-Hinweis:* ${c.repair_hint}` : ''}`
       ),
       ...(hRows.length > 0
         ? [
@@ -238,7 +251,7 @@ export default function SystemCheckupModal({
   const handlePrintProtocol = (logRow) => {
     if (!logRow) return;
     const dt = new Date(logRow.created_at).toLocaleString('de-DE');
-    const cRows = Array.isArray(logRow.checks_detail) ? logRow.checks_detail : [];
+    const cRows = parseJsonArray(logRow.checks_detail);
     const win = window.open('', '_blank', 'width=920,height=780');
     if (!win) return;
 
@@ -248,7 +261,7 @@ export default function SystemCheckupModal({
           <td><strong>${escapeHtml(c.category || '-')}</strong><br/>${escapeHtml(c.title || '-')}</td>
           <td><strong>${escapeHtml(String(c.status || '').toUpperCase())}</strong></td>
           <td>${escapeHtml(c.latency_ms != null ? `${c.latency_ms} ms` : '-')}</td>
-          <td>${escapeHtml(c.message || '')}</td>
+          <td>${escapeHtml(c.message || '')}${c.repair_hint ? `<br/><em>Hinweis: ${escapeHtml(c.repair_hint)}</em>` : ''}</td>
         </tr>`
       )
       .join('');
@@ -265,7 +278,7 @@ export default function SystemCheckupModal({
         .sig { margin-top: 42px; display: flex; justify-content: space-between; gap: 40px; }
         .sig div { flex: 1; border-top: 1px solid #334155; padding-top: 6px; font-size: 11.5px; }
       </style></head><body>
-      <h1>Technisches Funktionskontroll- &amp; TOM-Wirksamkeitsprotokoll</h1>
+      <h1>Technisches Funktionskontroll- &amp; TOM-Wirksamkeitsprotokoll (7 Säulen)</h1>
       <div>Gemäß Art. 32 Abs. 1 lit. d DSGVO • ${escapeHtml(legalOperator.companyName)}</div>
       <div class="meta">
         <strong>Protokoll-Nr.:</strong> ${escapeHtml(logRow.protocol_number)} &nbsp;|&nbsp;
@@ -305,9 +318,21 @@ export default function SystemCheckupModal({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: '16px'
+        padding: '16px',
+        boxSizing: 'border-box'
       }}
     >
+      <style>{`
+        .scm-split-body { display: flex; flex-wrap: nowrap; flex: 1; min-height: 0; overflow: hidden; }
+        .scm-left-col { flex: 0 0 295px; max-width: 310px; min-width: 0; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 8px; box-sizing: border-box; }
+        .scm-right-col { flex: 1 1 0%; min-width: 0; overflow-y: auto; overflow-wrap: anywhere; padding: 16px 20px; display: flex; flex-direction: column; gap: 12px; box-sizing: border-box; }
+        @media (max-width: 720px) {
+          .scm-split-body { flex-direction: column; overflow-y: auto; }
+          .scm-left-col { flex: 0 0 auto; max-width: 100%; max-height: 195px; border-right: none !important; border-bottom: 1px solid rgba(148,163,184,0.25); }
+          .scm-right-col { flex: 1 0 auto; overflow-y: visible; }
+        }
+      `}</style>
+
       <div
         style={{
           background: theme.cardBg,
@@ -315,7 +340,7 @@ export default function SystemCheckupModal({
           border: `1.5px solid ${theme.accent}`,
           borderRadius: '14px',
           width: '100%',
-          maxWidth: '980px',
+          maxWidth: '1020px',
           maxHeight: '90vh',
           display: 'flex',
           flexDirection: 'column',
@@ -342,7 +367,7 @@ export default function SystemCheckupModal({
                 SYSTEM-CHECK-UP &amp; PRÜFPROTOKOLLE (ART. 32 DSGVO)
               </div>
               <div style={{ fontSize: '12px', color: theme.textMuted }}>
-                Live-Funktionskontrolle, Mandanten-Isolationsprüfung &amp; automatische Selbstheilung
+                7-Säulen-Live-Kontrolle, Mandanten-Isolation, Deployment-Drift &amp; Selbstheilung
               </div>
             </div>
           </div>
@@ -363,7 +388,7 @@ export default function SystemCheckupModal({
                 cursor: runningCheck ? 'wait' : 'pointer'
               }}
             >
-              {runningCheck ? 'Prüfung läuft...' : '⚡ Jetzt 6-Säulen-Check starten'}
+              {runningCheck ? 'Prüfung läuft...' : '⚡ Jetzt 7-Säulen-Check starten'}
             </button>
 
             <button
@@ -400,28 +425,10 @@ export default function SystemCheckupModal({
           </div>
         )}
 
-        {/* BODY */}
-        <div
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            flex: 1,
-            overflowY: 'auto',
-            minHeight: 0
-          }}
-        >
+        {/* BODY: STABILES 2-SPALTEN-LAYOUT OHNE UNGEWOLLTEN FLEX-UMBRUCH */}
+        <div className="scm-split-body">
           {/* LINKS: PROTOKOLL-HISTORIE */}
-          <div
-            style={{
-              flex: '1 1 260px',
-              maxWidth: '310px',
-              borderRight: `1px solid ${theme.border}`,
-              padding: '14px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '8px'
-            }}
-          >
+          <div className="scm-left-col" style={{ borderRight: `1px solid ${theme.border}` }}>
             <div style={{ fontSize: '11.5px', fontWeight: 800, color: theme.textMuted, textTransform: 'uppercase' }}>
               Gespeicherte Prüfprotokolle ({logs.length})
             </div>
@@ -448,7 +455,8 @@ export default function SystemCheckupModal({
                     color: theme.textMain,
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: '3px'
+                    gap: '3px',
+                    flexShrink: 0
                   }}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
@@ -477,10 +485,10 @@ export default function SystemCheckupModal({
           </div>
 
           {/* RECHTS: DETAILANSICHT DES GEWÄHLTEN PROTOKOLLS */}
-          <div style={{ flex: '2 1 480px', padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          <div className="scm-right-col">
             {!activeLog ? (
               <div style={{ fontSize: '13px', color: theme.textMuted }}>
-                Noch kein Prüfprotokoll ausgewählt. Starte oben rechts den 6-Säulen-Check.
+                Noch kein Prüfprotokoll ausgewählt. Starte oben rechts den 7-Säulen-Check.
               </div>
             ) : (
               <>
@@ -497,7 +505,7 @@ export default function SystemCheckupModal({
                     gap: '10px'
                   }}
                 >
-                  <div style={{ textAlign: 'left' }}>
+                  <div style={{ textAlign: 'left', flex: '1 1 280px', minWidth: 0 }}>
                     <div style={{ fontWeight: 900, fontSize: '13.5px' }}>{activeLog.summary_text}</div>
                     <div style={{ fontSize: '11.5px', color: theme.textMuted, marginTop: '3px' }}>
                       Protokoll: <strong>{activeLog.protocol_number}</strong> • Auslöser:{' '}
@@ -608,6 +616,19 @@ export default function SystemCheckupModal({
                         <div style={{ fontSize: '12.5px', color: theme.textMuted, marginTop: '4px' }}>
                           {chk.message}
                         </div>
+                        {chk.repair_hint && (
+                          <div
+                            style={{
+                              fontSize: '11.5px',
+                              color: st.fg,
+                              marginTop: '6px',
+                              paddingTop: '5px',
+                              borderTop: `1px dashed ${theme.border}`
+                            }}
+                          >
+                            <strong>Hinweis:</strong> {chk.repair_hint}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
