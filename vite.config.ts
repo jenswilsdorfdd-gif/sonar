@@ -1,14 +1,17 @@
-import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { defineConfig, type Plugin } from 'vite';
 
-function sonarBuildMetaPlugin(appName) {
-  const env = (globalThis.process && globalThis.process.env) || {};
+function sonarBuildMetaPlugin(appName: string): Plugin {
+  const proc = (
+    globalThis as { process?: { env?: Record<string, string | undefined> } }
+  ).process;
+  const env = proc?.env ?? {};
 
-  const rawSha = String(
+  const rawSha = (
     env.VERCEL_GIT_COMMIT_SHA ||
-      env.GITHUB_SHA ||
-      env.VITE_GIT_COMMIT_SHA ||
-      ''
+    env.GITHUB_SHA ||
+    env.VITE_GIT_COMMIT_SHA ||
+    ''
   ).trim();
 
   const commitSha = /^[a-f0-9]{7,40}$/i.test(rawSha)
@@ -16,11 +19,13 @@ function sonarBuildMetaPlugin(appName) {
     : 'local-dev';
   const commitShort =
     commitSha === 'local-dev' ? 'local-dev' : commitSha.slice(0, 7);
-  const branch = String(
-    env.VERCEL_GIT_COMMIT_REF || env.GITHUB_REF_NAME || 'main'
+  const branch = (
+    env.VERCEL_GIT_COMMIT_REF ||
+    env.GITHUB_REF_NAME ||
+    'main'
   ).trim();
   const target = env.SONAR_BUILD_TARGET
-    ? String(env.SONAR_BUILD_TARGET).trim()
+    ? env.SONAR_BUILD_TARGET.trim()
     : env.VERCEL
       ? `vercel_${env.VERCEL_ENV || 'production'}`
       : env.GITHUB_ACTIONS
@@ -52,7 +57,7 @@ function sonarBuildMetaPlugin(appName) {
         },
       };
     },
-    transformIndexHtml(html) {
+    transformIndexHtml(html: string) {
       if (commitShort === 'local-dev' || html.includes('name="sonar-commit"')) {
         return html;
       }
