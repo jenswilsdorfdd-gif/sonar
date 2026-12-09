@@ -57,6 +57,7 @@ function escapeHtml(text: string): string {
 
 export default function LegalAcceptanceGate({ session, children }: LegalAcceptanceGateProps) {
   const [checking, setChecking] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [pendingDocs, setPendingDocs] = useState<PendingLegalDoc[]>([])
   const [checkedBox, setCheckedBox] = useState(false)
   const [submitting, setSubmitting] = useState(false)
@@ -67,23 +68,27 @@ export default function LegalAcceptanceGate({ session, children }: LegalAcceptan
   const loadPendingDocuments = useCallback(async () => {
     if (!userId) {
       setPendingDocs([])
+      setLoadError(null)
       setChecking(false)
       return
     }
 
     setChecking(true)
+    setLoadError(null)
     setErrorMsg(null)
     try {
       const { data, error } = await supabase.rpc('get_my_pending_legal_documents')
       if (error) {
         console.warn('LegalAcceptanceGate: Konnte offene Rechtsdokumente nicht laden:', error.message)
         setPendingDocs([])
+        setLoadError(error.message || 'Vertrags- und Datenschutzstatus konnte nicht geladen werden.')
       } else {
         setPendingDocs(Array.isArray(data) ? (data as PendingLegalDoc[]) : [])
       }
     } catch (err: any) {
       console.warn('LegalAcceptanceGate: Unerwarteter Fehler:', err?.message || err)
       setPendingDocs([])
+      setLoadError(err?.message || 'Verbindungsfehler bei der Prüfung des Vertragsstatus.')
     } finally {
       setChecking(false)
     }
@@ -102,8 +107,13 @@ export default function LegalAcceptanceGate({ session, children }: LegalAcceptan
 
   const handlePrintCurrentDoc = () => {
     if (!currentDoc || typeof window === 'undefined') return
-    const printWin = window.open('', '_blank', 'noopener,noreferrer,width=860,height=920')
-    if (!printWin) return
+    // Ohne noopener im Feature-String öffnen, damit Browser kein null-Handle zurückgeben
+    const printWin = window.open('', '_blank', 'width=860,height=920')
+    if (!printWin) {
+      setErrorMsg('Druckfenster wurde vom Browser blockiert. Bitte erlauben Sie Popups für diese Seite und versuchen Sie es erneut.')
+      return
+    }
+    printWin.opener = null
 
     const html = `<!DOCTYPE html>
 <html lang="de">
@@ -178,6 +188,96 @@ export default function LegalAcceptanceGate({ session, children }: LegalAcceptan
         }}
       >
         Prüfe Vertrags- &amp; Datenschutzstatus...
+      </div>
+    )
+  }
+
+  // Fail-Closed-Sperre bei RPC- oder Verbindungsfehlern (kein stiller AGB-/AVV-Bypass)
+  if (loadError) {
+    return (
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="sonar-legal-error-title"
+        style={{
+          minHeight: '100vh',
+          backgroundColor: '#020617',
+          color: '#ffffff',
+          fontFamily: 'system-ui, -apple-system, sans-serif',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: '24px 16px',
+          boxSizing: 'border-box'
+        }}
+      >
+        <div
+          style={{
+            width: '100%',
+            maxWidth: '520px',
+            backgroundColor: '#0f172a',
+            border: '1px solid #f43f5e',
+            borderRadius: '16px',
+            boxShadow: '0 24px 50px rgba(0, 0, 0, 0.65)',
+            padding: '28px',
+            boxSizing: 'border-box'
+          }}
+        >
+          <h1 id="sonar-legal-error-title" style={{ margin: '0 0 10px 0', fontSize: '19px', fontWeight: 800, color: '#ffffff' }}>
+            Vertragsstatus konnte nicht geprüft werden
+          </h1>
+          <p style={{ margin: '0 0 14px 0', fontSize: '13.5px', lineHeight: '1.55', color: '#cbd5e1' }}>
+            Aus Sicherheits- und Datenschutzgründen bleibt der Zugang gesperrt, bis der aktuelle AGB- und AVV-Status verifiziert werden konnte.
+          </p>
+          <div
+            style={{
+              padding: '10px 12px',
+              borderRadius: '8px',
+              backgroundColor: 'rgba(244, 63, 94, 0.14)',
+              border: '1px solid rgba(244, 63, 94, 0.5)',
+              color: '#fda4af',
+              fontSize: '12.5px',
+              marginBottom: '20px',
+              wordBreak: 'break-word'
+            }}
+          >
+            Technischer Hinweis: {loadError}
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              style={{
+                background: 'transparent',
+                border: '1px solid #334155',
+                color: '#94a3b8',
+                borderRadius: '8px',
+                padding: '10px 14px',
+                fontSize: '13px',
+                fontWeight: 600,
+                cursor: 'pointer'
+              }}
+            >
+              Abmelden
+            </button>
+            <button
+              type="button"
+              onClick={loadPendingDocuments}
+              style={{
+                backgroundColor: '#00e5ff',
+                color: '#020617',
+                border: 'none',
+                borderRadius: '8px',
+                padding: '11px 18px',
+                fontSize: '13.5px',
+                fontWeight: 800,
+                cursor: 'pointer'
+              }}
+            >
+              Erneut prüfen
+            </button>
+          </div>
+        </div>
       </div>
     )
   }
