@@ -414,7 +414,9 @@ export default function App() {
   if (session && !setupToken) {
     return (
       <OrganSecurityGate session={session}>
-        <Dashboard session={session} />
+      <LegalAcceptanceGate session={session}>
+            <Dashboard session={session} />
+          </LegalAcceptanceGate>
       </OrganSecurityGate>
     )
   }
