@@ -1,8 +1,9 @@
 // src/OrganSecurityGate.tsx
-// Stufe 6.2d Paket 4: Ruhige DEFCON-Wartungsmaske, Quarantäne-Schutz, HQ-Pflicht-2FA & optionale SaaS-Mandanten-2FA (30 Tage Gerätevertrauen)
+// Stufe 6.2d Paket 4 + Stufe 6.1b-2: DEFCON-Wartungsmaske, Quarantäne-Schutz, HQ-Pflicht-2FA, optionale SaaS-2FA & 60-Min.-Support-Freigabe
 
 import { useState, useEffect, useCallback, type FormEvent, type ReactNode } from 'react'
 import { supabase } from './supabaseClient'
+import CockpitSupportGrantModal, { type SupportGrantState } from './CockpitSupportGrantModal'
 
 interface GateStateResponse {
   is_locked_down?: boolean
@@ -14,6 +15,7 @@ interface GateStateResponse {
   jwt_aal?: string
   device_trusted?: boolean
   device_trusted_until?: string | null
+  support_grant?: SupportGrantState | null
 }
 
 interface TotpFactorItem {
@@ -80,6 +82,7 @@ export default function OrganSecurityGate({ session, children }: OrganSecurityGa
   const [enrollSecret, setEnrollSecret] = useState<string | null>(null)
 
   const [showOptInModal, setShowOptInModal] = useState(false)
+  const [showSupportModal, setShowSupportModal] = useState(false)
   const [hideSaasBar, setHideSaasBar] = useState<boolean>(() => {
     try {
       return sessionStorage.getItem('sonar_hide_2fa_bar') === '1'
@@ -137,14 +140,17 @@ export default function OrganSecurityGate({ session, children }: OrganSecurityGa
     const onFocus = () => {
       if (document.visibilityState === 'visible') evaluateGate(true)
     }
+    const onOpenSupport = () => setShowSupportModal(true)
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') evaluateGate(true)
     }, 45000)
     window.addEventListener('focus', onFocus)
+    window.addEventListener('sonar-open-support-grant', onOpenSupport)
     document.addEventListener('visibilitychange', onFocus)
     return () => {
       window.clearInterval(timer)
       window.removeEventListener('focus', onFocus)
+      window.removeEventListener('sonar-open-support-grant', onOpenSupport)
       document.removeEventListener('visibilitychange', onFocus)
     }
   }, [evaluateGate])
@@ -307,8 +313,12 @@ export default function OrganSecurityGate({ session, children }: OrganSecurityGa
   const hasTotp = verifiedFactors.length > 0
   const isAal2 = currentAal === 'aal2' || gate.jwt_aal === 'aal2' || sessionUnlocked
   const trustedBypassAllowed = Boolean(gate.device_trusted && !gate.is_locked_down)
+  const supportGrantActive = Boolean(
+    gate.support_grant?.active &&
+      gate.support_grant?.expires_at &&
+      new Date(gate.support_grant.expires_at).getTime() > Date.now()
+  )
 
-  // HQ-Pflicht: Falls ein HQ-Konto noch keinen TOTP-Faktor besitzt
   if (gate.is_hq_member && !hasTotp) {
     return (
       <div style={{ minHeight: '100vh', background: '#020617', color: '#ffffff', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '24px', fontFamily: 'system-ui, sans-serif' }}>
@@ -346,7 +356,6 @@ export default function OrganSecurityGate({ session, children }: OrganSecurityGa
     )
   }
 
-  // Aktive 2FA (HQ oder zahlender SaaS-Mandant mit aktivierter 2FA) auf neuem/abgelaufenem Gerät
   if (hasTotp && !isAal2 && !trustedBypassAllowed) {
     const primaryFactor = verifiedFactors[0]
     return (
@@ -385,13 +394,31 @@ export default function OrganSecurityGate({ session, children }: OrganSecurityGa
         </div>
       )}
 
+      {supportGrantActive && (
+        <div role="status" style={{ background: '#78350f', color: '#fef3c7', padding: '7px 14px', fontSize: '12.5px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', borderBottom: '1px solid #f59e0b' }}>
+          <span>
+            🔓 <strong>60-Min.-Support-Freigabe aktiv</strong> bis{' '}
+            {gate.support_grant?.expires_at
+              ? new Date(gate.support_grant.expires_at).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })
+              : '—'}{' '}
+            Uhr (Protokollierte Zugriffe: {gate.support_grant?.access_count ?? 0})
+          </span>
+          <button type="button" onClick={() => setShowSupportModal(true)} style={{ padding: '3px 10px', borderRadius: '6px', background: '#f59e0b', color: '#020617', border: 'none', fontSize: '11.5px', fontWeight: 800, cursor: 'pointer' }}>
+            Freigabe verwalten / sperren
+          </button>
+        </div>
+      )}
+
       {isPaidSaasTenant && !gate.is_hq_member && !hideSaasBar && (
         <div style={{ background: '#0f172a', borderBottom: '1px solid #1e293b', color: '#cbd5e1', padding: '6px 14px', fontSize: '12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
           <span>
             🛡️ <strong>Kontoschutz:</strong>{' '}
             {hasTotp ? '2-Faktor-Schutz aktiv (30 Tage Gerätevertrauen).' : 'Optionaler 2-Faktor-Schutz mit 30-Tage-Gerätevertrauen verfügbar.'}
           </span>
-          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+            <button type="button" onClick={() => setShowSupportModal(true)} style={{ padding: '3px 10px', borderRadius: '6px', background: supportGrantActive ? '#f59e0b' : '#1e293b', color: supportGrantActive ? '#020617' : '#fde68a', border: '1px solid #f59e0b', fontSize: '11.5px', fontWeight: 700, cursor: 'pointer' }}>
+              {supportGrantActive ? '🔓 Support offen' : '🔑 60-Min.-Support'}
+            </button>
             <button type="button" onClick={() => { setErrorMsg(null); setShowOptInModal(true) }} style={{ padding: '3px 10px', borderRadius: '6px', background: '#0284c7', color: '#ffffff', border: 'none', fontSize: '11.5px', fontWeight: 700, cursor: 'pointer' }}>
               {hasTotp ? '2FA verwalten' : '2FA einrichten'}
             </button>
@@ -401,6 +428,14 @@ export default function OrganSecurityGate({ session, children }: OrganSecurityGa
           </div>
         </div>
       )}
+
+      <CockpitSupportGrantModal
+        open={showSupportModal}
+        onClose={() => setShowSupportModal(false)}
+        grant={gate.support_grant}
+        actorEmail={actorEmail}
+        onChanged={() => evaluateGate(true)}
+      />
 
       {showOptInModal && (
         <div role="dialog" aria-modal="true" style={{ position: 'fixed', inset: 0, zIndex: 11000, background: 'rgba(2,6,23,0.82)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}>
