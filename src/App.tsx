@@ -7,7 +7,7 @@ import LegalModal, { applyCockpitA11yPreferences } from './LegalModal'
 // @ts-ignore
 import { getActiveLegalOperator } from './config/sonarLegalConfig'
 import OrganSecurityGate from './OrganSecurityGate'
-
+import LegalAcceptanceGate from './LegalAcceptanceGate'
 export default function App() {
   const [session, setSession] = useState<any>(null)
   const [email, setEmail] = useState('')
