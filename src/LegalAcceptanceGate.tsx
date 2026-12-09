@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, ReactNode } from 'react'
+import { useState, useEffect, useCallback, type ReactNode } from 'react'
 import { supabase } from './supabaseClient'
 
 interface PendingLegalDoc {
