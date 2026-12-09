@@ -6,6 +6,7 @@ import Dashboard from './Dashboard'
 import LegalModal, { applyCockpitA11yPreferences } from './LegalModal'
 // @ts-ignore
 import { getActiveLegalOperator } from './config/sonarLegalConfig'
+import OrganSecurityGate from './OrganSecurityGate'
 
 export default function App() {
   const [session, setSession] = useState<any>(null)
@@ -31,6 +32,10 @@ export default function App() {
   // Globaler Wartungs- & Update-Hinweis (live aus public.system_settings)
   const [maintenanceActive, setMaintenanceActive] = useState(false)
   const [maintenanceMessage, setMaintenanceMessage] = useState('')
+
+  // Stufe 6.2d: Ruhiger DEFCON-Sicherheits-Wartungsstatus auf der Login-Seite
+  const [defconLocked, setDefconLocked] = useState(false)
+  const [defconNotice, setDefconNotice] = useState('')
 
   // Login-Modus ('password' | 'request'), Status-Meldungen & 4-Tab Rechts-/Barrierefreiheits-Modal
   const [loginMode, setLoginMode] = useState<'password' | 'request'>('password')
@@ -152,7 +157,7 @@ export default function App() {
     return () => subscription.unsubscribe()
   }, [])
 
-  // Lädt den globalen Wartungshinweis für die Login-Seite (inkl. Echtzeit-Aktualisierung)
+  // Lädt den globalen Wartungshinweis & DEFCON-Wartungsstatus für die Login-Seite (inkl. Echtzeit-Aktualisierung)
   useEffect(() => {
     let isMounted = true
 
@@ -176,7 +181,27 @@ export default function App() {
       }
     }
 
+    const fetchDefconStatus = async () => {
+      try {
+        const { data, error } = await supabase.rpc('get_my_security_gate_state', {
+          p_device_hash: null,
+          p_organ: 'cockpit'
+        })
+        if (!error && data && isMounted) {
+          const gateData = data as { is_locked_down?: boolean; lockdown_notice?: string | null }
+          setDefconLocked(Boolean(gateData.is_locked_down))
+          setDefconNotice(
+            gateData.lockdown_notice ||
+              'Vorübergehendes Sicherheits-Wartungsfenster aktiv. Ihre Akten und eingehenden Fristnachrichten sind vollständig geschützt.'
+          )
+        }
+      } catch (_err) {
+        // Stilles Ignorieren
+      }
+    }
+
     fetchMaintenanceStatus()
+    fetchDefconStatus()
 
     const channel = supabase
       .channel('sonar_login_maintenance_watch')
@@ -194,6 +219,13 @@ export default function App() {
           } else {
             fetchMaintenanceStatus()
           }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'sonar_security_lockdown_state' },
+        () => {
+          if (isMounted) fetchDefconStatus()
         }
       )
       .subscribe()
@@ -282,8 +314,20 @@ export default function App() {
     })
 
     if (error) {
-      if (error.message.toLowerCase().includes('invalid login credentials')) {
+      const lowerMsg = error.message.toLowerCase()
+      if (lowerMsg.includes('invalid login credentials')) {
         setAuthError('Ungültige Zugangsdaten: Bitte prüfe E-Mail-Adresse und Passwort (oder nutze deinen Aktivierungslink bzw. den Reiter „Zugang anfragen“).')
+      } else if (lowerMsg.includes('banned') || lowerMsg.includes('user_banned')) {
+        if (defconLocked) {
+          setAuthError(
+            defconNotice ||
+              'Vorübergehendes Sicherheits-Wartungsfenster aktiv. Ihre Akten und eingehenden Fristnachrichten sind vollständig geschützt.'
+          )
+        } else {
+          setAuthError(
+            'Ihr Zugang wurde zum Schutz Ihrer Mandantendaten vorübergehend sicherheitsisoliert. Bitte wenden Sie sich an den SONAR Support.'
+          )
+        }
       } else {
         setAuthError(error.message)
       }
@@ -368,7 +412,11 @@ export default function App() {
   }
 
   if (session && !setupToken) {
-    return <Dashboard session={session} />
+    return (
+      <OrganSecurityGate session={session}>
+        <Dashboard session={session} />
+      </OrganSecurityGate>
+    )
   }
 
   const legalOperator = getActiveLegalOperator()
@@ -503,6 +551,34 @@ export default function App() {
           <p style={{ margin: '0 0 18px 0', fontSize: '13px', color: '#cbd5e1' }}>
             KI-gestütztes Unternehmens-, Dokumenten- &amp; Compliance-System
           </p>
+
+          {/* STUFE 6.2d: RUHIGER DEFCON-SICHERHEITS-WARTUNGSHINWEIS (OWNER-LOGIN BLEIBT OFFEN) */}
+          {defconLocked && (
+            <div
+              role="status"
+              aria-live="polite"
+              style={{
+                marginBottom: '20px',
+                padding: '12px 14px',
+                borderRadius: '10px',
+                backgroundColor: 'rgba(56, 189, 248, 0.14)',
+                border: '1.5px solid #38bdf8',
+                color: '#e0f2fe',
+                fontSize: '12.5px',
+                fontWeight: 600,
+                textAlign: 'left',
+                lineHeight: '1.5'
+              }}
+            >
+              <div style={{ color: '#7dd3fc', fontWeight: 900, fontSize: '11.5px', textTransform: 'uppercase', letterSpacing: '0.4px', marginBottom: '4px' }}>
+                🛡️ Sicherheits-Wartungsfenster aktiv
+              </div>
+              <div>
+                {defconNotice ||
+                  'Vorübergehendes Sicherheits-Wartungsfenster aktiv. Ihre Akten und eingehenden Fristnachrichten sind vollständig geschützt.'}
+              </div>
+            </div>
+          )}
 
           {/* GLOBALER WARTUNGS- & UPDATE-HINWEIS (STEUERBAR IM ADMIN SUPPORT-CENTER) */}
           {maintenanceActive && (
