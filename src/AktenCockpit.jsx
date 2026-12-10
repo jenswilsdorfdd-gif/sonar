@@ -164,6 +164,8 @@ export default function AktenCockpit({
   const [quickLoading, setQuickLoading] = useState(false);
   const [quickStatus, setQuickStatus] = useState('');
   const [quickResult, setQuickResult] = useState(null);
+  const [analyseSelectedAkteId, setAnalyseSelectedAkteId] = useState('');
+  const quickAnalysisRef = useRef(null);
 
   const handleMarkScannerSetupDone = (doneFlag) => {
     setScannerSetupDone(doneFlag);
@@ -368,6 +370,12 @@ export default function AktenCockpit({
 
   // Stufe 6.4b: Erkennung für den neuen ruhigen Dark Mode (#121722) sowie Legacy-Fallback (#020617)
   const isDarkMode = theme.bg === '#121722' || theme.bg === '#020617';
+  const primaryBlue = isDarkMode ? '#1E4F8A' : '#0F3D6E';
+  const accentBlue = isDarkMode ? '#38BDF8' : '#0F3D6E';
+  const softBlueBg = isDarkMode ? 'rgba(56, 189, 248, 0.11)' : '#EBF4FC';
+  const orangeAccent = isDarkMode ? '#F97316' : '#C2410C';
+  const orangeSoftBg = isDarkMode ? 'rgba(249, 115, 22, 0.14)' : '#FFF7ED';
+  const orangeBorder = isDarkMode ? 'rgba(249, 115, 22, 0.55)' : '#FDBA74';
   const btnTextColor = isDarkMode ? '#0B1329' : '#FFFFFF';
 
   const handleFristChange = (val) => {
@@ -1309,22 +1317,24 @@ export default function AktenCockpit({
 
             <button
               type="button"
-              onClick={goToAnalyseTab}
+              onClick={() => {
+                quickAnalysisRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              }}
               style={{
-                background: theme.cardBg,
-                color: theme.textMain,
-                border: `1px solid ${theme.border}`,
+                background: softBlueBg,
+                color: accentBlue,
+                border: `1px solid ${accentBlue}`,
                 borderRadius: '8px',
                 padding: '9px 14px',
                 fontSize: '13px',
-                fontWeight: 700,
+                fontWeight: 800,
                 cursor: 'pointer',
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: '6px'
               }}
             >
-              <Icon name="brain" size={15} style={{ color: theme.accent }} />
+              <Icon name="brain" size={15} style={{ color: accentBlue }} />
               <span>Schnell-Analyse</span>
             </button>
 
@@ -1569,29 +1579,62 @@ export default function AktenCockpit({
             </div>
           </div>
 
-          {/* --- STUFE 6.4b: SCHNELL-ANALYSE DIREKT AUF DER STARTSEITE (SOFORT-ERGEBNIS OHNE SEITENWECHSEL) --- */}
+          {/* --- STUFE 6.4b: SCHNELL-ANALYSE DIREKT AUF DER STARTSEITE (ZENTRALES KI-HIGHLIGHT) --- */}
           <div
+            ref={quickAnalysisRef}
             style={{
-              marginTop: '4px',
-              padding: '14px 16px',
-              borderRadius: '8px',
-              background: theme.inputBg,
-              border: `1px solid ${theme.border}`,
+              marginTop: '6px',
+              padding: '16px 18px',
+              borderRadius: '10px',
+              background: softBlueBg,
+              border: `2px solid ${accentBlue}`,
               display: 'flex',
               flexDirection: 'column',
-              gap: '10px',
-              textAlign: 'left'
+              gap: '12px',
+              textAlign: 'left',
+              boxShadow: isDarkMode
+                ? '0 6px 20px rgba(0, 0, 0, 0.25)'
+                : '0 4px 14px rgba(15, 61, 110, 0.08)'
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
-                <Icon name="brain" size={16} style={{ color: theme.accent }} />
-                <strong style={{ fontSize: '13px', color: theme.textMain }}>
-                  SCHNELL-ANALYSE (SOFORT-EINSCHÄTZUNG DIREKT HIER)
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    width: '28px',
+                    height: '28px',
+                    borderRadius: '7px',
+                    background: primaryBlue,
+                    color: '#FFFFFF',
+                    flexShrink: 0
+                  }}
+                >
+                  <Icon name="brain" size={16} />
+                </span>
+                <strong style={{ fontSize: '14px', color: accentBlue, letterSpacing: '0.02em' }}>
+                  SCHNELL-ANALYSE (SOFORT-EINSCHÄTZUNG)
                 </strong>
+                <span
+                  style={{
+                    background: orangeSoftBg,
+                    color: orangeAccent,
+                    border: `1px solid ${orangeBorder}`,
+                    borderRadius: '999px',
+                    padding: '2px 9px',
+                    fontSize: '10.5px',
+                    fontWeight: 800,
+                    textTransform: 'uppercase',
+                    letterSpacing: '0.04em'
+                  }}
+                >
+                  KI-Highlight
+                </span>
               </div>
-              <span style={{ fontSize: '11.5px', color: theme.textMuted }}>
-                Datei reinziehen → direkt sehen: abheften, prüfen oder große Analyse starten
+              <span style={{ fontSize: '12px', color: theme.textMuted, fontWeight: 600 }}>
+                Datei auswählen → sofort sehen: abheften, prüfen oder große 4-Stationen-Analyse starten
               </span>
             </div>
 
@@ -1618,11 +1661,11 @@ export default function AktenCockpit({
                 disabled={!quickFile || quickLoading}
                 onClick={handleRunQuickAnalysis}
                 style={{
-                  background: quickFile ? theme.accent : theme.border,
-                  color: quickFile ? btnTextColor : theme.textMuted,
-                  border: 'none',
+                  background: quickFile ? primaryBlue : theme.border,
+                  color: quickFile ? '#FFFFFF' : theme.textMuted,
+                  border: `1px solid ${quickFile ? primaryBlue : theme.border}`,
                   borderRadius: '8px',
-                  padding: '9px 14px',
+                  padding: '9px 16px',
                   fontSize: '12.5px',
                   fontWeight: 800,
                   cursor: !quickFile || quickLoading ? 'not-allowed' : 'pointer',
@@ -1871,170 +1914,301 @@ export default function AktenCockpit({
       </div>
 
       {/* ========================================================================
-          STUFE 6.4b: EIGENER HAUPTBEREICH 'ANALYSE' (SCHNELL-ANALYSE + 4-STATIONEN-FALLANALYSE)
+          STUFE 6.4b: FOKUSSIERTER ANALYSE-ARBEITSRAUM ('analyse')
+          Kein Akten-Listen-Wirrwarr – sauberer, leerer Arbeitsraum mit fester Akten-Auswahl oben
+          und direktem Einstieg in die 4-Stationen-Fallanalyse.
          ======================================================================== */}
-      {isAnalyseView && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', minWidth: 0 }}>
-          <section
-            style={{
-              ...panelStyle,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '14px',
-              textAlign: 'left'
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Icon name="brain" size={20} style={{ color: theme.accent }} />
-                <h2 style={{ margin: 0, fontSize: '17px', fontWeight: 800, color: theme.textMain }}>
-                  KI-Analyse &amp; Schnell-Analyse
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={goToStartTab}
-                style={{
-                  background: theme.cardBg,
-                  color: theme.textMain,
-                  border: `1px solid ${theme.border}`,
-                  borderRadius: '8px',
-                  padding: '7px 12px',
-                  fontSize: '12.5px',
-                  fontWeight: 700,
-                  cursor: 'pointer'
-                }}
-              >
-                ← Zur Startseite
-              </button>
-            </div>
+      {isAnalyseView && (() => {
+        const chosenAnalyseAkte =
+          (akten || []).find((a) => String(a.id) === String(analyseSelectedAkteId)) || null;
+        const chosenAnalyseFrist =
+          (chosenAnalyseAkte?.akten_historie || []).find((h) => h.frist_extern)?.frist_extern || '';
+        const chosenAnalyseHistCount = (chosenAnalyseAkte?.akten_historie || []).length;
 
-            <p style={{ margin: 0, fontSize: '13.5px', color: theme.textMuted, lineHeight: 1.55 }}>
-              Prüfe ein neues Schreiben direkt per <strong>Schnell-Analyse</strong> oder starte die tiefgehende
-              <strong> 4-Stationen-Fallanalyse</strong> für eine deiner offenen Akten.
-            </p>
-
-            {/* Block 1: Schnell-Analyse für neues Dokument */}
-            <div
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', minWidth: 0 }}>
+            <section
               style={{
-                padding: '16px',
-                borderRadius: '10px',
-                background: theme.inputBg,
-                border: `1px solid ${theme.border}`,
+                ...panelStyle,
                 display: 'flex',
                 flexDirection: 'column',
-                gap: '10px'
+                gap: '18px',
+                textAlign: 'left'
               }}
             >
-              <strong style={{ fontSize: '13.5px', color: theme.textMain }}>
-                1. Neues Schreiben direkt einlesen (Schnell-Analyse)
-              </strong>
-              <input
-                type="file"
-                multiple
-                disabled={webScanLaedt}
-                onChange={(e) => {
-                  const chosen = Array.from(e.target.files || []);
-                  setDateien(chosen);
-                }}
-                style={{ ...inputStyle, border: `1px dashed ${theme.accent}`, cursor: 'pointer', padding: '10px', fontSize: '13px' }}
-              />
-              {dateien.length > 0 && (
+              {/* Kopfzeile Analyse-Raum */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', paddingBottom: '12px', borderBottom: `1px solid ${theme.border}` }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      width: '32px',
+                      height: '32px',
+                      borderRadius: '8px',
+                      background: primaryBlue,
+                      color: '#FFFFFF',
+                      flexShrink: 0
+                    }}
+                  >
+                    <Icon name="brain" size={18} />
+                  </span>
+                  <div>
+                    <h2 style={{ margin: 0, fontSize: '17px', fontWeight: 800, color: theme.textMain }}>
+                      4-Stationen-Fallanalyse
+                    </h2>
+                    <div style={{ fontSize: '12px', color: theme.textMuted, marginTop: '2px' }}>
+                      Wähle eine Akte oder starte eine freie Dokumenten-Prüfung im Analyse-Raum.
+                    </div>
+                  </div>
+                </div>
+
                 <button
                   type="button"
-                  disabled={webScanLaedt}
-                  onClick={async () => {
-                    setIsFormOpen(true);
-                    await handleWebScannerIngest(dateien);
-                    goToAktenTab();
-                  }}
+                  onClick={goToStartTab}
                   style={{
-                    background: theme.accent,
-                    color: btnTextColor,
-                    border: 'none',
+                    background: theme.cardBg,
+                    color: theme.textMain,
+                    border: `1px solid ${theme.border}`,
                     borderRadius: '8px',
-                    padding: '10px 16px',
-                    fontSize: '13px',
-                    fontWeight: 800,
-                    cursor: webScanLaedt ? 'wait' : 'pointer',
-                    alignSelf: 'flex-start',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '8px'
+                    padding: '7px 12px',
+                    fontSize: '12.5px',
+                    fontWeight: 700,
+                    cursor: 'pointer'
                   }}
                 >
-                  <Icon name="brain" size={16} />
-                  <span>{webScanLaedt ? webScanStatus : 'Dokument jetzt analysieren & Akte öffnen'}</span>
+                  ← Zur Startseite
                 </button>
-              )}
-            </div>
+              </div>
 
-            {/* Block 2: Bestehende Akte für die 4-Stationen-Analyse wählen */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '4px' }}>
-              <strong style={{ fontSize: '13.5px', color: theme.textMain }}>
-                2. Tiefen-Analyse für bestehende Akte starten ({offeneAktenCount} offen)
-              </strong>
+              {/* Feste Auswahlzeile: Akte wählen + immer rechts derselbe klare Start-Button */}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '10px',
+                  flexWrap: 'wrap',
+                  padding: '14px 16px',
+                  borderRadius: '10px',
+                  background: theme.inputBg,
+                  border: `1px solid ${theme.border}`
+                }}
+              >
+                <select
+                  aria-label="Akte für die 4-Stationen-Fallanalyse auswählen"
+                  value={analyseSelectedAkteId}
+                  onChange={(e) => setAnalyseSelectedAkteId(e.target.value)}
+                  style={{
+                    ...inputStyle,
+                    flex: '1 1 320px',
+                    padding: '10px 12px',
+                    fontSize: '13.5px',
+                    fontWeight: 600,
+                    backgroundColor: theme.cardBg
+                  }}
+                >
+                  <option value="">-- Akte aus Bestand wählen ({offeneAktenCount} offen) --</option>
+                  {sortedAktenForDropdown.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {getAkteDropdownText(a)}{a.status === 'Erledigt' ? ' [Erledigt]' : ''}
+                    </option>
+                  ))}
+                </select>
 
-              {offeneAktenListe.length === 0 ? (
-                <div style={{ fontSize: '13px', color: theme.textMuted, padding: '12px', borderRadius: '8px', background: theme.inputBg, border: `1px solid ${theme.border}` }}>
-                  Aktuell sind keine offenen Akten vorhanden. Lade oben einfach ein Dokument hoch, um zu starten.
-                </div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  {offeneAktenListe.slice(0, 15).map((a) => (
-                    <div
-                      key={a.id}
+                <button
+                  type="button"
+                  disabled={!chosenAnalyseAkte}
+                  onClick={() => {
+                    if (chosenAnalyseAkte) openWarRoomFromAkte(chosenAnalyseAkte);
+                  }}
+                  style={{
+                    background: chosenAnalyseAkte ? primaryBlue : theme.border,
+                    color: chosenAnalyseAkte ? '#FFFFFF' : theme.textMuted,
+                    border: `1px solid ${chosenAnalyseAkte ? primaryBlue : theme.border}`,
+                    borderRadius: '8px',
+                    padding: '10px 18px',
+                    fontSize: '13px',
+                    fontWeight: 800,
+                    cursor: chosenAnalyseAkte ? 'pointer' : 'not-allowed',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '7px',
+                    whiteSpace: 'nowrap'
+                  }}
+                >
+                  <Icon name="brain" size={15} />
+                  <span>Analyse starten</span>
+                </button>
+              </div>
+
+              {/* Arbeitsfläche: Entweder gewählte Fall-Vorschau oder ruhiger leerer Analyse-Raum */}
+              {chosenAnalyseAkte ? (
+                <div
+                  style={{
+                    padding: '18px 20px',
+                    borderRadius: '10px',
+                    background: softBlueBg,
+                    border: `1.5px solid ${accentBlue}`,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '12px'
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                    <strong style={{ fontSize: '15px', color: accentBlue }}>
+                      {chosenAnalyseAkte.unser_zeichen ? `[${chosenAnalyseAkte.unser_zeichen}] ` : ''}
+                      {chosenAnalyseAkte.gegner_name || 'Kontakt'}
+                    </strong>
+                    <span style={{ fontSize: '12px', fontWeight: 700, color: theme.textMuted }}>
+                      {chosenAnalyseHistCount} Vorgänge in der Fallakte
+                    </span>
+                  </div>
+
+                  <div style={{ fontSize: '13.5px', color: theme.textMain, fontWeight: 600 }}>
+                    {chosenAnalyseAkte.thema || 'Ohne Gegenstand'}
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', fontSize: '12.5px', color: theme.textMuted }}>
+                    {chosenAnalyseAkte.unsere_firma && (
+                      <span>Firma: <strong style={{ color: theme.textMain }}>{chosenAnalyseAkte.unsere_firma}</strong></span>
+                    )}
+                    {chosenAnalyseAkte.aktenzeichen && (
+                      <span>Aktenzeichen: <strong style={{ color: theme.textMain }}>{chosenAnalyseAkte.aktenzeichen}</strong></span>
+                    )}
+                    {chosenAnalyseFrist && (
+                      <span>Frist: <strong style={{ color: '#DC2626' }}>{formatDatum(chosenAnalyseFrist)}</strong></span>
+                    )}
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginTop: '4px' }}>
+                    <button
+                      type="button"
+                      onClick={() => openWarRoomFromAkte(chosenAnalyseAkte)}
                       style={{
-                        padding: '12px 14px',
+                        background: primaryBlue,
+                        color: '#FFFFFF',
+                        border: `1px solid ${primaryBlue}`,
                         borderRadius: '8px',
-                        background: theme.cardBg,
-                        border: `1px solid ${theme.border}`,
-                        display: 'flex',
-                        justifyContent: 'space-between',
+                        padding: '10px 18px',
+                        fontSize: '13px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                        display: 'inline-flex',
                         alignItems: 'center',
-                        flexWrap: 'wrap',
-                        gap: '10px'
+                        gap: '7px'
                       }}
                     >
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 }}>
-                        <span style={{ fontSize: '13.5px', fontWeight: 800, color: theme.textMain }}>
-                          {a.unser_zeichen ? `[${a.unser_zeichen}] ` : ''}
-                          {a.gegner_name || 'Kontakt'}
-                        </span>
-                        <span style={{ fontSize: '12.5px', color: theme.textMuted }}>
-                          {a.thema || 'Ohne Gegenstand'}
-                          {a.unsere_firma ? ` · ${a.unsere_firma}` : ''}
-                        </span>
-                      </div>
+                      <Icon name="brain" size={15} />
+                      <span>4-Stationen-Analyse jetzt öffnen</span>
+                    </button>
 
-                      <button
-                        type="button"
-                        onClick={() => openWarRoomFromAkte(a)}
-                        style={{
-                          background: theme.accent,
-                          color: btnTextColor,
-                          border: 'none',
-                          borderRadius: '8px',
-                          padding: '7px 14px',
-                          fontSize: '12.5px',
-                          fontWeight: 800,
-                          cursor: 'pointer',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '6px'
-                        }}
-                      >
-                        <Icon name="brain" size={14} />
-                        <span>Analyse öffnen</span>
-                      </button>
-                    </div>
-                  ))}
+                    <button
+                      type="button"
+                      onClick={() => setFallakteModalAkteId(chosenAnalyseAkte.id)}
+                      style={{
+                        background: theme.cardBg,
+                        color: theme.textMain,
+                        border: `1px solid ${theme.border}`,
+                        borderRadius: '8px',
+                        padding: '10px 14px',
+                        fontSize: '12.5px',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px'
+                      }}
+                    >
+                      <Icon name="file" size={14} style={{ color: accentBlue }} />
+                      <span>Fallakte ansehen</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div
+                  style={{
+                    padding: '32px 24px',
+                    borderRadius: '10px',
+                    background: theme.inputBg,
+                    border: `1px dashed ${theme.border}`,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    textAlign: 'center',
+                    gap: '10px',
+                    minHeight: '220px'
+                  }}
+                >
+                  <div
+                    style={{
+                      width: '44px',
+                      height: '44px',
+                      borderRadius: '10px',
+                      background: softBlueBg,
+                      color: accentBlue,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center'
+                    }}
+                  >
+                    <Icon name="brain" size={22} />
+                  </div>
+                  <strong style={{ fontSize: '15px', color: theme.textMain }}>
+                    Analyse-Raum bereit
+                  </strong>
+                  <p style={{ margin: 0, maxWidth: '480px', fontSize: '13px', color: theme.textMuted, lineHeight: 1.55 }}>
+                    Wähle oben eine bestehende Akte aus dem Dropdown, um die 4-Stationen-Fallanalyse (Prüfung, Risiken, Strategie &amp; Entwurf) zu starten – oder öffne direkt einen freien Analysevorgang.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveWarRoomDossier({
+                        akte_id: null,
+                        is_demo_showcase: false,
+                        unser_zeichen: '',
+                        unsere_firma: '',
+                        unser_ansprechpartner: '',
+                        unser_fax: '',
+                        aktenzeichen: '',
+                        kontakt: '',
+                        ansprechpartner: '',
+                        gegner_fax: '',
+                        gegner_email: '',
+                        thema: 'Freie Fallanalyse',
+                        frist_extern: '',
+                        brief_entwurf: '',
+                        raw_text: '',
+                        mandanten_snapshot: Array.isArray(mandanten) ? mandanten : [],
+                        gegner_snapshot: Array.isArray(gegnerListe) ? gegnerListe : []
+                      });
+                      setIsWarRoomOpen(true);
+                    }}
+                    style={{
+                      marginTop: '6px',
+                      background: theme.cardBg,
+                      color: accentBlue,
+                      border: `1px solid ${accentBlue}`,
+                      borderRadius: '8px',
+                      padding: '8px 16px',
+                      fontSize: '12.5px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px'
+                    }}
+                  >
+                    <Icon name="brain" size={14} />
+                    <span>Freien Analyse-Raum öffnen</span>
+                  </button>
                 </div>
               )}
-            </div>
-          </section>
-        </div>
-      )}
+            </section>
+          </div>
+        );
+      })()}
 
       {/* ========================================================================
           STUFE 6.4a: ENTSCHLACKTE REINE AKTENVERWALTUNG ('akten')
