@@ -40,8 +40,8 @@ export default function Dashboard({ session }) {
   const [maintenanceActive, setMaintenanceActive] = useState(false);
   const [maintenanceMessage, setMaintenanceMessage] = useState('');
 
-  // --- GLOBALES ROUTING & THEME ---
-  const [activeTab, setActiveTab] = useState('akten');
+  // --- GLOBALES ROUTING & THEME (STUFE 6.4a: TAGES-STARTSEITE 'start' VORGESCHALTET VOR 'akten') ---
+  const [activeTab, setActiveTab] = useState('start');
   const [isDarkMode, setIsDarkMode] = useState(true);
   const [resetLoading, setResetLoading] = useState(false);
 
@@ -1262,12 +1262,20 @@ export default function Dashboard({ session }) {
           showToast={showToast}
         />
 
-        {/* --- TAB NAVIGATION (AKTEN – WIR – GEGNER – COMPLIANCE – WISSEN) --- */}
+        {/* --- TAB NAVIGATION (START – AKTEN – WIR – GEGNER – COMPLIANCE – WISSEN) --- */}
         <nav
           aria-label="Hauptbereiche im Cockpit"
           data-help="nav_tabs"
           style={{ display: 'flex', flexWrap: 'wrap', gap: isMobile ? '10px' : '15px', marginBottom: '20px', width: '100%' }}
         >
+          <button
+            type="button"
+            aria-current={activeTab === 'start' ? 'page' : undefined}
+            onClick={() => setActiveTab('start')}
+            style={{ flex: isMobile ? '1 1 calc(50% - 10px)' : '1 1 110px', padding: isMobile ? '12px 10px' : '15px', fontSize: isMobile ? '13px' : '15px', fontWeight: 'bold', borderRadius: '12px', border: activeTab === 'start' ? `2px solid ${theme.accent}` : `1px solid ${theme.border}`, cursor: 'pointer', background: theme.cardBg, color: activeTab === 'start' ? theme.accent : theme.textMuted, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px' }}>
+            <Icon name="signal" size={22} /> START
+          </button>
+
           <button
             type="button"
             aria-current={activeTab === 'akten' ? 'page' : undefined}
@@ -1304,7 +1312,7 @@ export default function Dashboard({ session }) {
             type="button"
             aria-current={activeTab === 'wissen' ? 'page' : undefined}
             onClick={() => setActiveTab('wissen')}
-            style={{ flex: isMobile ? '1 1 100%' : '1 1 110px', padding: isMobile ? '12px 10px' : '15px', fontSize: isMobile ? '13px' : '15px', fontWeight: 'bold', borderRadius: '12px', border: activeTab === 'wissen' ? `2px solid ${theme.wissenAccent}` : `1px solid ${theme.border}`, cursor: 'pointer', background: theme.cardBg, color: activeTab === 'wissen' ? theme.wissenAccent : theme.textMuted, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px' }}>
+            style={{ flex: isMobile ? '1 1 calc(50% - 10px)' : '1 1 110px', padding: isMobile ? '12px 10px' : '15px', fontSize: isMobile ? '13px' : '15px', fontWeight: 'bold', borderRadius: '12px', border: activeTab === 'wissen' ? `2px solid ${theme.wissenAccent}` : `1px solid ${theme.border}`, cursor: 'pointer', background: theme.cardBg, color: activeTab === 'wissen' ? theme.wissenAccent : theme.textMuted, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px' }}>
             <Icon name="brain" size={22} /> WISSEN
           </button>
         </nav>
@@ -1344,9 +1352,9 @@ export default function Dashboard({ session }) {
           )}
         </div>
 
-        {/* --- VIEWS ROUTING --- */}
+        {/* --- VIEWS ROUTING (START & AKTEN TEILEN DEN GEMOUNTETEN AKTEN-CONTROLLER FÜR NAHTLOSE ÜBERGABE) --- */}
         <main id="cockpit-hauptinhalt" tabIndex={-1} style={{ flex: '1 0 auto', minWidth: 0, outline: 'none' }}>
-          {activeTab === 'akten' && (
+          {(activeTab === 'start' || activeTab === 'akten') && (
             <AktenCockpit
               session={session}
               theme={theme}
@@ -1358,6 +1366,8 @@ export default function Dashboard({ session }) {
               suchbegriff={suchbegriff}
               globalUrlText={globalUrlText}
               setGlobalUrlText={setGlobalUrlText}
+              viewMode={activeTab === 'start' ? 'start' : 'akten'}
+              setActiveTab={setActiveTab}
             />
           )}
 
