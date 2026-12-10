@@ -164,8 +164,10 @@ export default function AktenCockpit({
   const [quickLoading, setQuickLoading] = useState(false);
   const [quickStatus, setQuickStatus] = useState('');
   const [quickResult, setQuickResult] = useState(null);
-  const [analyseSelectedAkteId, setAnalyseSelectedAkteId] = useState('');
-  const quickAnalysisRef = useRef(null);
+  const [quickCreatingAkte, setQuickCreatingAkte] = useState(false);
+  const [analyseDirectFile, setAnalyseDirectFile] = useState(null);
+  const [analyseDirectLoading, setAnalyseDirectLoading] = useState(false);
+  const [analyseDirectStatus, setAnalyseDirectStatus] = useState('');
 
   const handleMarkScannerSetupDone = (doneFlag) => {
     setScannerSetupDone(doneFlag);
@@ -266,21 +268,21 @@ export default function AktenCockpit({
       const recommendation = isUrgent
         ? {
             level: 'urgent',
-            badge: 'Prüfen / Aktiv werden',
+            headline: 'ERGEBNIS: Sofort handeln – Akte anlegen & Tiefenprüfung starten',
             text: hasFrist
-              ? `Frist erkannt (${formatDatum(parsed.frist_extern)}). Empfehlung: In Akte übernehmen oder direkt durch die große 4-Stationen-Analyse prüfen lassen.`
-              : 'Kritisches / förmliches Schreiben erkannt. Empfehlung: Genau prüfen und bei Bedarf direkt in die 4-Stationen-Analyse geben.'
+              ? `Frist erkannt (${formatDatum(parsed.frist_extern)}). Empfehlung: Akte automatisch anlegen und den Vorgang direkt durch die große 4-Stationen-Analyse prüfen lassen.`
+              : 'Förmliches bzw. risikorelevantes Schreiben erkannt. Empfehlung: Akte anlegen und direkt eine Tiefenprüfung starten.'
           }
         : isRoutine
           ? {
               level: 'routine',
-              badge: 'Eher Routine / Prüfen & abheften',
-              text: 'Sieht nach einem regulären Vorgang ohne akute Eskalations-Signale aus. Kurz sachlich prüfen und bei Bedarf einfach abheften.'
+              headline: 'ERGEBNIS: Routine-Vorgang – Akte anlegen & ablegen',
+              text: 'Regulärer Vorgang ohne akute Eskalations-Signale. Empfehlung: Einfach als Akte anlegen und sauber ablegen (optional mit Wiedervorlage).'
             }
           : {
               level: 'check',
-              badge: 'Kurz prüfen',
-              text: 'Schreiben enthält prüfenswerte Punkte. Entscheide per Klick, ob es in eine Akte soll oder direkt in die tiefe Analyse geht.'
+              headline: 'ERGEBNIS: Fall genauer prüfen – Akte anlegen (mit Wiedervorlage)',
+              text: 'Das Dokument enthält prüfenswerte Punkte. Empfehlung: Akte anlegen, Wiedervorlage setzen oder bei Bedarf direkt die Tiefenprüfung starten.'
             };
 
       setQuickResult({
@@ -297,6 +299,209 @@ export default function AktenCockpit({
       setQuickStatus('');
     } finally {
       setQuickLoading(false);
+    }
+  };
+
+  // Legt vor einer Tiefenprüfung automatisch die Akte (inkl. Dokument-Upload & erstem Historie-Eintrag) an
+  // und öffnet danach direkt die große 4-Stationen-Analyse mit sauberer akte_id
+  const createAkteAndOpenDeepAnalysis = async ({ parsed, rawTextVal, fileObj, fileNameVal }) => {
+    if (!session?.user?.id) {
+      showToast('Bitte zuerst anmelden.', 'error');
+      return;
+    }
+
+    const uid = session.user.id;
+    const defaultMandant =
+      (Array.isArray(mandanten) && mandanten.length > 0
+        ? mandanten.find((m) => String(m?.compliance_profile?.rechtsform || '').toLowerCase() !== 'privat') || mandanten[0]
+        : null);
+
+    const firmaName = String(parsed?.unsere_firma || defaultMandant?.firmenname || 'Meine Firma').trim();
+    const kontaktName = String(parsed?.kontakt || parsed?.gegner_name || 'Unbekannter Absender').trim();
+    const themaVal = String(parsed?.thema || fileNameVal || 'Dokumentenprüfung').trim();
+    const azVal = String(parsed?.aktenzeichen || '').trim();
+    const fristVal = normalizeDateForInput(parsed?.frist_extern || '');
+
+    // Neues Aktenzeichen generieren, falls nicht vorhanden
+    let zeichenVal = String(parsed?.unser_zeichen || '').trim();
+    if (!zeichenVal) {
+      const isBamFirma =
+        /\bbam\b/i.test(firmaName) || (/market/i.test(firmaName) && /(brand|brenn)/i.test(firmaName));
+      const mPrefix = (isBamFirma ? 'BAM' : generateMandantPrefix(firmaName, isPrimaryOwner)).toUpperCase();
+      const gPrefix = kontaktName.split(' ')[0].replace(/[^a-zA-ZäöüÄÖÜß0-9]/g, '') || 'Kontakt';
+      let maxNum = 0;
+      (akten || []).forEach((a) => {
+        if (a.is_demo_showcase) return;
+        const n = parseAktenNummer(a.unser_zeichen);
+        if (n !== null && n > maxNum) maxNum = n;
+      });
+      zeichenVal = `${String(maxNum + 1).padStart(4, '0')}-${mPrefix}-${gPrefix}`;
+    }
+
+    // Datei (falls vorhanden) direkt in Storage hochladen
+    let uploadedDocUrl = null;
+    if (fileObj) {
+      try {
+        const safeName = String(fileObj.name || 'dokument.pdf').replace(/[^a-zA-Z0-9._-]/g, '_');
+        const storagePath = `quick_${Date.now()}_${safeName}`;
+        const { error: upErr } = await supabase.storage.from('dokumente').upload(storagePath, fileObj, { upsert: true });
+        if (!upErr) {
+          const { data: pub } = supabase.storage.from('dokumente').getPublicUrl(storagePath);
+          if (pub?.publicUrl) uploadedDocUrl = pub.publicUrl;
+        }
+      } catch (_upEx) {}
+    }
+
+    const { data: insertedAkte, error: akteErr } = await supabase
+      .from('akten')
+      .insert([
+        {
+          user_id: uid,
+          unser_zeichen: zeichenVal,
+          unsere_firma: firmaName,
+          unser_ansprechpartner: defaultMandant?.ansprechpartner || null,
+          gegner_name: kontaktName,
+          gegner_ansprechpartner: parsed?.ansprechpartner || null,
+          gegner_email: parsed?.gegner_email || null,
+          aktenzeichen: azVal || null,
+          thema: themaVal,
+          status: 'Offen'
+        }
+      ])
+      .select()
+      .single();
+
+    if (akteErr || !insertedAkte) {
+      throw new Error(akteErr?.message || 'Akte konnte vor der Analyse nicht angelegt werden.');
+    }
+
+    const histPayload = {
+      user_id: uid,
+      akte_id: insertedAkte.id,
+      datum: normalizeDateForInput(parsed?.datum || '') || new Date().toISOString().split('T')[0],
+      typ: 'Eingang',
+      kanal: 'Upload / Schnell-Analyse',
+      aktion: parsed?.aktion || 'Tiefenprüfung gestartet',
+      frist_extern: fristVal || null,
+      wiedervorlage: fristVal ? null : new Date(Date.now() + 7 * 86400000).toISOString().split('T')[0],
+      brief_entwurf: parsed?.brief_entwurf || String(rawTextVal || '').slice(0, 6000),
+      dokument_url: uploadedDocUrl
+    };
+
+    const { error: histErr } = await supabase.from('akten_historie').insert([histPayload]);
+    if (histErr) {
+      console.warn('Hinweis bei automatischem Historie-Eintrag:', histErr);
+    }
+
+    if (typeof ladeDaten === 'function') {
+      await ladeDaten();
+    }
+
+    showToast(`Akte [${zeichenVal}] automatisch angelegt – öffne 4-Stationen-Analyse...`, 'success');
+
+    setActiveWarRoomDossier({
+      akte_id: insertedAkte.id,
+      is_demo_showcase: false,
+      unser_zeichen: zeichenVal,
+      unsere_firma: firmaName,
+      unser_ansprechpartner: defaultMandant?.ansprechpartner || '',
+      unser_fax: defaultMandant?.fax || '',
+      aktenzeichen: azVal,
+      kontakt: kontaktName,
+      ansprechpartner: parsed?.ansprechpartner || '',
+      gegner_fax: parsed?.gegner_fax || '',
+      gegner_email: parsed?.gegner_email || '',
+      thema: themaVal,
+      frist_extern: fristVal,
+      brief_entwurf: parsed?.brief_entwurf || String(rawTextVal || '').slice(0, 6000),
+      raw_text: String(rawTextVal || ''),
+      mandanten_snapshot: Array.isArray(mandanten) ? mandanten : [],
+      gegner_snapshot: Array.isArray(gegnerListe) ? gegnerListe : []
+    });
+    setIsWarRoomOpen(true);
+  };
+
+  // Direkter Dokumenten-Start im Reiter ANALYSE (legt automatisch die Akte an & öffnet sofort die Tiefenprüfung)
+  const handleDirectAnalyseUploadAndStart = async () => {
+    if (!analyseDirectFile || analyseDirectLoading) return;
+    const gateCheck = checkPrivacyGateForScanner(mandanten);
+    if (!gateCheck.allowed) {
+      window.alert(gateCheck.reason);
+      showToast('Bitte hinterlege zuerst deine eigenen Stammdaten unter „MEINE FIRMA“.', 'warning');
+      return;
+    }
+
+    setAnalyseDirectLoading(true);
+    setAnalyseDirectStatus('1/3 Lese Dokument lokal aus...');
+    try {
+      const fName = String(analyseDirectFile.name || 'dokument.pdf');
+      const isPdf = fName.toLowerCase().endsWith('.pdf') || String(analyseDirectFile.type || '').includes('pdf');
+      let extractedText = '';
+      let pdfBase64 = null;
+
+      if (isPdf) {
+        try {
+          extractedText = (await extractTextFromPDF(analyseDirectFile)) || '';
+        } catch (_pdfErr) {}
+        const cleanLen = extractedText.replace(/--- Seite \d+ ---/g, '').trim().length;
+        if (cleanLen < 50) {
+          const allowVision = window.confirm(
+            'DATENSCHUTZ-HINWEIS (Bild-PDF erkannt):\n\n' +
+              `Die Datei „${fName}“ enthält keine digitale Textschicht. Soll für die Tiefenanalyse die Cloud-Texterkennung (OCR) genutzt werden?`
+          );
+          if (!allowVision) {
+            setAnalyseDirectLoading(false);
+            setAnalyseDirectStatus('');
+            return;
+          }
+          pdfBase64 = await fileToBase64(analyseDirectFile);
+        }
+      } else {
+        extractedText = await analyseDirectFile.text();
+      }
+
+      const privacySession = createPrivacySession({ mandanten, gegnerListe });
+      const maskedExcerpt = privacySession.maskText(extractedText.substring(0, 14000));
+      const textForAi = `${PRIVACY_TOKEN_AI_INSTRUCTION}\n${maskedExcerpt}`;
+
+      setAnalyseDirectStatus('2/3 Erfasse Stammdaten & lege Akte automatisch an...');
+      const { data: triageRes, error: triageErr } = await supabase.functions.invoke('sonar-ai-triage', {
+        body: {
+          mode: 'ingestion',
+          text: textForAi,
+          pdf_base64: pdfBase64 || undefined
+        }
+      });
+      if (triageErr) throw new Error(triageErr.message || 'Dokument-Auslesung fehlgeschlagen');
+
+      const rawReply = triageRes?.reply || triageRes;
+      let parsed = null;
+      if (typeof rawReply === 'object' && rawReply !== null) {
+        parsed = rawReply;
+      } else {
+        const match = String(rawReply || '').match(/\{[\s\S]*\}/);
+        if (match) parsed = JSON.parse(match[0]);
+      }
+      if (!parsed || typeof parsed !== 'object') {
+        parsed = { thema: fName };
+      }
+      parsed = privacySession.unmaskDeep(parsed);
+      const ocrText = parsed.extracted_ocr_text || '';
+      const fullRawText = ocrText && !extractedText.trim() ? ocrText : extractedText;
+
+      setAnalyseDirectStatus('3/3 Akte anlegen & 4-Stationen-Analyse öffnen...');
+      await createAkteAndOpenDeepAnalysis({
+        parsed,
+        rawTextVal: fullRawText,
+        fileObj: analyseDirectFile,
+        fileNameVal: fName
+      });
+      setAnalyseDirectFile(null);
+    } catch (err) {
+      showToast('Fehler beim Start der Tiefenanalyse: ' + (err?.message || err), 'error');
+    } finally {
+      setAnalyseDirectLoading(false);
+      setAnalyseDirectStatus('');
     }
   };
   const [activeInboundEmailId, setActiveInboundEmailId] = useState(null);
@@ -1315,28 +1520,7 @@ export default function AktenCockpit({
               <span>{hasActiveFormPayload ? 'Vorgang weiterbearbeiten' : '+ Neuer Vorgang'}</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                quickAnalysisRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-              }}
-              style={{
-                background: softBlueBg,
-                color: accentBlue,
-                border: `1px solid ${accentBlue}`,
-                borderRadius: '8px',
-                padding: '9px 14px',
-                fontSize: '13px',
-                fontWeight: 800,
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px'
-              }}
-            >
-              <Icon name="brain" size={15} style={{ color: accentBlue }} />
-              <span>Schnell-Analyse</span>
-            </button>
+
 
             <button
               type="button"
@@ -1579,26 +1763,25 @@ export default function AktenCockpit({
             </div>
           </div>
 
-          {/* --- STUFE 6.4b: SCHNELL-ANALYSE DIREKT AUF DER STARTSEITE (ZENTRALES KI-HIGHLIGHT) --- */}
+          {/* --- STUFE 6.4b: SCHNELL-ANALYSE DIREKT AUF DER STARTSEITE (ORANGES KI-HIGHLIGHT) --- */}
           <div
-            ref={quickAnalysisRef}
             style={{
               marginTop: '6px',
               padding: '16px 18px',
               borderRadius: '10px',
-              background: softBlueBg,
-              border: `2px solid ${accentBlue}`,
+              background: orangeSoftBg,
+              border: `2px solid ${orangeAccent}`,
               display: 'flex',
               flexDirection: 'column',
               gap: '12px',
               textAlign: 'left',
               boxShadow: isDarkMode
                 ? '0 6px 20px rgba(0, 0, 0, 0.25)'
-                : '0 4px 14px rgba(15, 61, 110, 0.08)'
+                : '0 4px 14px rgba(194, 65, 12, 0.08)'
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '9px', flexWrap: 'wrap' }}>
                 <span
                   style={{
                     display: 'inline-flex',
@@ -1607,34 +1790,19 @@ export default function AktenCockpit({
                     width: '28px',
                     height: '28px',
                     borderRadius: '7px',
-                    background: primaryBlue,
+                    background: orangeAccent,
                     color: '#FFFFFF',
                     flexShrink: 0
                   }}
                 >
                   <Icon name="brain" size={16} />
                 </span>
-                <strong style={{ fontSize: '14px', color: accentBlue, letterSpacing: '0.02em' }}>
-                  SCHNELL-ANALYSE (SOFORT-EINSCHÄTZUNG)
+                <strong style={{ fontSize: '14px', color: orangeAccent, letterSpacing: '0.02em' }}>
+                  SCHNELL-ANALYSE – SOFORT-EINSCHÄTZUNG
                 </strong>
-                <span
-                  style={{
-                    background: orangeSoftBg,
-                    color: orangeAccent,
-                    border: `1px solid ${orangeBorder}`,
-                    borderRadius: '999px',
-                    padding: '2px 9px',
-                    fontSize: '10.5px',
-                    fontWeight: 800,
-                    textTransform: 'uppercase',
-                    letterSpacing: '0.04em'
-                  }}
-                >
-                  KI-Highlight
-                </span>
               </div>
               <span style={{ fontSize: '12px', color: theme.textMuted, fontWeight: 600 }}>
-                Datei auswählen → sofort sehen: abheften, prüfen oder große 4-Stationen-Analyse starten
+                Datei auswählen → sofort sehen: ablegen, prüfen oder Akte anlegen &amp; Tiefenprüfung starten
               </span>
             </div>
 
@@ -1642,7 +1810,7 @@ export default function AktenCockpit({
               <input
                 type="file"
                 accept=".pdf,.txt,.md"
-                disabled={quickLoading}
+                disabled={quickLoading || quickCreatingAkte}
                 onChange={(e) => {
                   const f = e.target.files?.[0] || null;
                   setQuickFile(f);
@@ -1650,6 +1818,8 @@ export default function AktenCockpit({
                 }}
                 style={{
                   ...inputStyle,
+                  backgroundColor: theme.cardBg,
+                  border: `1px dashed ${orangeAccent}`,
                   flex: '1 1 260px',
                   padding: '8px 10px',
                   fontSize: '12.5px',
@@ -1658,17 +1828,17 @@ export default function AktenCockpit({
               />
               <button
                 type="button"
-                disabled={!quickFile || quickLoading}
+                disabled={!quickFile || quickLoading || quickCreatingAkte}
                 onClick={handleRunQuickAnalysis}
                 style={{
-                  background: quickFile ? primaryBlue : theme.border,
+                  background: quickFile ? orangeAccent : theme.border,
                   color: quickFile ? '#FFFFFF' : theme.textMuted,
-                  border: `1px solid ${quickFile ? primaryBlue : theme.border}`,
+                  border: `1px solid ${quickFile ? orangeAccent : theme.border}`,
                   borderRadius: '8px',
                   padding: '9px 16px',
                   fontSize: '12.5px',
                   fontWeight: 800,
-                  cursor: !quickFile || quickLoading ? 'not-allowed' : 'pointer',
+                  cursor: !quickFile || quickLoading || quickCreatingAkte ? 'not-allowed' : 'pointer',
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: '6px',
@@ -1681,7 +1851,7 @@ export default function AktenCockpit({
             </div>
 
             {quickLoading && quickStatus && (
-              <div style={{ fontSize: '12px', fontWeight: 700, color: theme.accent }}>
+              <div style={{ fontSize: '12px', fontWeight: 700, color: orangeAccent }}>
                 {quickStatus}
               </div>
             )}
@@ -1689,38 +1859,61 @@ export default function AktenCockpit({
             {quickResult && (
               <div
                 style={{
-                  padding: '14px 16px',
-                  borderRadius: '8px',
+                  borderRadius: '10px',
                   background: theme.cardBg,
-                  border: `1px solid ${quickResult.recommendation.level === 'urgent' ? '#DC2626' : theme.accent}`,
+                  border: `1.5px solid ${quickResult.recommendation.level === 'urgent' ? '#DC2626' : orangeAccent}`,
+                  overflow: 'hidden',
                   display: 'flex',
-                  flexDirection: 'column',
-                  gap: '10px'
+                  flexDirection: 'column'
                 }}
               >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                {/* PROMINENTES ERGEBNIS-BANNER (KLAR ALS ERGEBNIS ERKENNBAR, NICHT WIE EIN BUTTON) */}
+                <div
+                  style={{
+                    padding: '12px 16px',
+                    background:
+                      quickResult.recommendation.level === 'urgent'
+                        ? (isDarkMode ? 'rgba(220, 38, 38, 0.16)' : '#FEF2F2')
+                        : quickResult.recommendation.level === 'check'
+                          ? orangeSoftBg
+                          : softBlueBg,
+                    borderBottom: `1px solid ${theme.border}`,
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: '10px'
+                  }}
+                >
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                    <span
+                    <Icon
+                      name={quickResult.recommendation.level === 'urgent' ? 'alert' : 'brain'}
+                      size={17}
                       style={{
-                        background:
+                        color:
                           quickResult.recommendation.level === 'urgent'
                             ? '#DC2626'
                             : quickResult.recommendation.level === 'check'
-                              ? theme.complianceAccent
-                              : theme.accent,
-                        color: '#FFFFFF',
-                        padding: '3px 10px',
-                        borderRadius: '6px',
-                        fontSize: '11.5px',
-                        fontWeight: 800
+                              ? orangeAccent
+                              : accentBlue,
+                        flexShrink: 0
+                      }}
+                    />
+                    <strong
+                      style={{
+                        fontSize: '14px',
+                        color:
+                          quickResult.recommendation.level === 'urgent'
+                            ? '#DC2626'
+                            : quickResult.recommendation.level === 'check'
+                              ? orangeAccent
+                              : accentBlue
                       }}
                     >
-                      {quickResult.recommendation.badge}
-                    </span>
-                    <strong style={{ fontSize: '13.5px', color: theme.textMain }}>
-                      {quickResult.parsed.thema || quickResult.fileName}
+                      {quickResult.recommendation.headline}
                     </strong>
                   </div>
+
                   <button
                     type="button"
                     onClick={() => {
@@ -1740,109 +1933,149 @@ export default function AktenCockpit({
                   </button>
                 </div>
 
-                <div style={{ fontSize: '12.5px', color: theme.textMain, lineHeight: 1.5 }}>
-                  {quickResult.recommendation.text}
-                </div>
-
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
-                    gap: '8px',
-                    fontSize: '12px',
-                    padding: '10px 12px',
-                    borderRadius: '6px',
-                    background: theme.inputBg,
-                    border: `1px solid ${theme.border}`
-                  }}
-                >
-                  <div>
-                    <span style={{ color: theme.textMuted }}>Absender / Kontakt:</span>{' '}
-                    <strong style={{ color: theme.textMain }}>{quickResult.parsed.kontakt || quickResult.parsed.gegner_name || '—'}</strong>
-                  </div>
-                  <div>
-                    <span style={{ color: theme.textMuted }}>Aktenzeichen:</span>{' '}
-                    <strong style={{ color: theme.textMain }}>{quickResult.parsed.aktenzeichen || '—'}</strong>
-                  </div>
-                  <div>
-                    <span style={{ color: theme.textMuted }}>Frist:</span>{' '}
-                    <strong style={{ color: quickResult.parsed.frist_extern ? '#DC2626' : theme.textMain }}>
-                      {quickResult.parsed.frist_extern ? formatDatum(quickResult.parsed.frist_extern) : 'Keine erkannt'}
+                <div style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  <div style={{ fontSize: '13px', color: theme.textMain, lineHeight: 1.5 }}>
+                    <strong style={{ display: 'block', marginBottom: '3px' }}>
+                      {quickResult.parsed.thema || quickResult.fileName}
                     </strong>
+                    {quickResult.recommendation.text}
                   </div>
-                  <div>
-                    <span style={{ color: theme.textMuted }}>Empfohlene Aktion:</span>{' '}
-                    <strong style={{ color: theme.textMain }}>{quickResult.parsed.aktion || 'Prüfen'}</strong>
-                  </div>
-                </div>
 
-                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsFormOpen(true);
-                      goToAktenTab();
-                      handleJsonImport({
-                        target: {
-                          value: JSON.stringify({
-                            ...quickResult.parsed,
-                            raw_text: quickResult.rawText
-                          })
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+                      gap: '8px',
+                      fontSize: '12px',
+                      padding: '10px 12px',
+                      borderRadius: '8px',
+                      background: theme.inputBg,
+                      border: `1px solid ${theme.border}`
+                    }}
+                  >
+                    <div>
+                      <span style={{ color: theme.textMuted }}>Absender / Kontakt:</span>{' '}
+                      <strong style={{ color: theme.textMain }}>{quickResult.parsed.kontakt || quickResult.parsed.gegner_name || '—'}</strong>
+                    </div>
+                    <div>
+                      <span style={{ color: theme.textMuted }}>Aktenzeichen:</span>{' '}
+                      <strong style={{ color: theme.textMain }}>{quickResult.parsed.aktenzeichen || '—'}</strong>
+                    </div>
+                    <div>
+                      <span style={{ color: theme.textMuted }}>Frist:</span>{' '}
+                      <strong style={{ color: quickResult.parsed.frist_extern ? '#DC2626' : theme.textMain }}>
+                        {quickResult.parsed.frist_extern ? formatDatum(quickResult.parsed.frist_extern) : 'Keine erkannt'}
+                      </strong>
+                    </div>
+                    <div>
+                      <span style={{ color: theme.textMuted }}>Nächster Schritt:</span>{' '}
+                      <strong style={{ color: theme.textMain }}>{quickResult.parsed.aktion || 'Prüfen'}</strong>
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      disabled={quickCreatingAkte}
+                      onClick={async () => {
+                        setQuickCreatingAkte(true);
+                        try {
+                          await createAkteAndOpenDeepAnalysis({
+                            parsed: quickResult.parsed,
+                            rawTextVal: quickResult.rawText,
+                            fileObj: quickResult.fileObj,
+                            fileNameVal: quickResult.fileName
+                          });
+                        } catch (err) {
+                          showToast('Fehler beim Anlegen der Akte: ' + (err?.message || err), 'error');
+                        } finally {
+                          setQuickCreatingAkte(false);
                         }
-                      });
-                      if (quickResult.fileObj) setDateien([quickResult.fileObj]);
-                    }}
-                    style={{
-                      background: theme.accent,
-                      color: btnTextColor,
-                      border: 'none',
-                      borderRadius: '6px',
-                      padding: '7px 12px',
-                      fontSize: '12px',
-                      fontWeight: 800,
-                      cursor: 'pointer'
-                    }}
-                  >
-                    In Akte übernehmen
-                  </button>
+                      }}
+                      style={{
+                        background: orangeAccent,
+                        color: '#FFFFFF',
+                        border: `1px solid ${orangeAccent}`,
+                        borderRadius: '8px',
+                        padding: '8px 14px',
+                        fontSize: '12.5px',
+                        fontWeight: 800,
+                        cursor: quickCreatingAkte ? 'wait' : 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px'
+                      }}
+                    >
+                      <Icon name="brain" size={14} />
+                      <span>
+                        {quickCreatingAkte
+                          ? 'Lege Akte an & starte Analyse...'
+                          : 'Akte anlegen & Tiefenprüfung starten'}
+                      </span>
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveWarRoomDossier({
-                        akte_id: null,
-                        is_demo_showcase: false,
-                        unser_zeichen: quickResult.parsed.unser_zeichen || '',
-                        unsere_firma: quickResult.parsed.unsere_firma || '',
-                        unser_ansprechpartner: '',
-                        unser_fax: '',
-                        aktenzeichen: quickResult.parsed.aktenzeichen || '',
-                        kontakt: quickResult.parsed.kontakt || quickResult.parsed.gegner_name || '',
-                        ansprechpartner: quickResult.parsed.ansprechpartner || '',
-                        gegner_fax: quickResult.parsed.gegner_fax || '',
-                        gegner_email: quickResult.parsed.gegner_email || '',
-                        thema: quickResult.parsed.thema || quickResult.fileName,
-                        frist_extern: quickResult.parsed.frist_extern || '',
-                        brief_entwurf: quickResult.parsed.brief_entwurf || quickResult.rawText.slice(0, 6000),
-                        raw_text: quickResult.rawText,
-                        mandanten_snapshot: Array.isArray(mandanten) ? mandanten : [],
-                        gegner_snapshot: Array.isArray(gegnerListe) ? gegnerListe : []
-                      });
-                      setIsWarRoomOpen(true);
-                    }}
-                    style={{
-                      background: theme.cardBg,
-                      color: theme.accent,
-                      border: `1px solid ${theme.accent}`,
-                      borderRadius: '6px',
-                      padding: '7px 12px',
-                      fontSize: '12px',
-                      fontWeight: 800,
-                      cursor: 'pointer'
-                    }}
-                  >
-                    Durch große 4-Stationen-Analyse laufen lassen
-                  </button>
+                    <button
+                      type="button"
+                      disabled={quickCreatingAkte}
+                      onClick={() => {
+                        const wvIn7Days = new Date(Date.now() + 7 * 86400000).toISOString().split('T')[0];
+                        setIsFormOpen(true);
+                        goToAktenTab();
+                        handleJsonImport({
+                          target: {
+                            value: JSON.stringify({
+                              ...quickResult.parsed,
+                              wiedervorlage: quickResult.parsed.frist_extern ? '' : wvIn7Days,
+                              raw_text: quickResult.rawText
+                            })
+                          }
+                        });
+                        if (quickResult.fileObj) setDateien([quickResult.fileObj]);
+                      }}
+                      style={{
+                        background: primaryBlue,
+                        color: '#FFFFFF',
+                        border: `1px solid ${primaryBlue}`,
+                        borderRadius: '8px',
+                        padding: '8px 14px',
+                        fontSize: '12.5px',
+                        fontWeight: 700,
+                        cursor: 'pointer'
+                      }}
+                    >
+                      Akte anlegen (mit Wiedervorlage)
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={quickCreatingAkte}
+                      onClick={() => {
+                        setIsFormOpen(true);
+                        goToAktenTab();
+                        handleJsonImport({
+                          target: {
+                            value: JSON.stringify({
+                              ...quickResult.parsed,
+                              raw_text: quickResult.rawText
+                            })
+                          }
+                        });
+                        if (quickResult.fileObj) setDateien([quickResult.fileObj]);
+                      }}
+                      style={{
+                        background: theme.cardBg,
+                        color: theme.textMain,
+                        border: `1px solid ${theme.border}`,
+                        borderRadius: '8px',
+                        padding: '8px 14px',
+                        fontSize: '12.5px',
+                        fontWeight: 700,
+                        cursor: 'pointer'
+                      }}
+                    >
+                      Nur ablegen / in Maske öffnen
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -1914,123 +2147,118 @@ export default function AktenCockpit({
       </div>
 
       {/* ========================================================================
-          STUFE 6.4b: FOKUSSIERTER ANALYSE-ARBEITSRAUM ('analyse')
-          Kein Akten-Listen-Wirrwarr – sauberer, leerer Arbeitsraum mit fester Akten-Auswahl oben
-          und direktem Einstieg in die 4-Stationen-Fallanalyse.
+          STUFE 6.4b: LOGISCHER ANALYSE-ARBEITSRAUM ('analyse')
+          Kein „Freier Analyseraum“ und keine doppelte Aktenliste:
+          Entweder neues Dokument direkt hier hochladen (legt Akte automatisch an & startet Tiefenprüfung)
+          oder gezielt einen konkreten Vorgang aus der Aktenverwaltung in die Analyse schicken.
          ======================================================================== */}
-      {isAnalyseView && (() => {
-        const chosenAnalyseAkte =
-          (akten || []).find((a) => String(a.id) === String(analyseSelectedAkteId)) || null;
-        const chosenAnalyseFrist =
-          (chosenAnalyseAkte?.akten_historie || []).find((h) => h.frist_extern)?.frist_extern || '';
-        const chosenAnalyseHistCount = (chosenAnalyseAkte?.akten_historie || []).length;
-
-        return (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', minWidth: 0 }}>
-            <section
-              style={{
-                ...panelStyle,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '18px',
-                textAlign: 'left'
-              }}
-            >
-              {/* Kopfzeile Analyse-Raum */}
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', paddingBottom: '12px', borderBottom: `1px solid ${theme.border}` }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                  <span
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      width: '32px',
-                      height: '32px',
-                      borderRadius: '8px',
-                      background: primaryBlue,
-                      color: '#FFFFFF',
-                      flexShrink: 0
-                    }}
-                  >
-                    <Icon name="brain" size={18} />
-                  </span>
-                  <div>
-                    <h2 style={{ margin: 0, fontSize: '17px', fontWeight: 800, color: theme.textMain }}>
-                      4-Stationen-Fallanalyse
-                    </h2>
-                    <div style={{ fontSize: '12px', color: theme.textMuted, marginTop: '2px' }}>
-                      Wähle eine Akte oder starte eine freie Dokumenten-Prüfung im Analyse-Raum.
-                    </div>
+      {isAnalyseView && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', minWidth: 0 }}>
+          <section
+            style={{
+              ...panelStyle,
+              border: `1.5px solid ${orangeAccent}`,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '18px',
+              textAlign: 'left'
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', paddingBottom: '12px', borderBottom: `1px solid ${theme.border}` }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    width: '32px',
+                    height: '32px',
+                    borderRadius: '8px',
+                    background: orangeAccent,
+                    color: '#FFFFFF',
+                    flexShrink: 0
+                  }}
+                >
+                  <Icon name="brain" size={18} />
+                </span>
+                <div>
+                  <h2 style={{ margin: 0, fontSize: '17px', fontWeight: 800, color: orangeAccent }}>
+                    4-Stationen-Fallanalyse
+                  </h2>
+                  <div style={{ fontSize: '12.5px', color: theme.textMuted, marginTop: '2px' }}>
+                    Tiefenprüfung, Risiko-Bewertung, Handlungsoptionen &amp; geprüfter Schriftsatz-Entwurf
                   </div>
                 </div>
-
-                <button
-                  type="button"
-                  onClick={goToStartTab}
-                  style={{
-                    background: theme.cardBg,
-                    color: theme.textMain,
-                    border: `1px solid ${theme.border}`,
-                    borderRadius: '8px',
-                    padding: '7px 12px',
-                    fontSize: '12.5px',
-                    fontWeight: 700,
-                    cursor: 'pointer'
-                  }}
-                >
-                  ← Zur Startseite
-                </button>
               </div>
 
-              {/* Feste Auswahlzeile: Akte wählen + immer rechts derselbe klare Start-Button */}
-              <div
+              <button
+                type="button"
+                onClick={goToStartTab}
                 style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '10px',
-                  flexWrap: 'wrap',
-                  padding: '14px 16px',
-                  borderRadius: '10px',
-                  background: theme.inputBg,
-                  border: `1px solid ${theme.border}`
+                  background: theme.cardBg,
+                  color: theme.textMain,
+                  border: `1px solid ${theme.border}`,
+                  borderRadius: '8px',
+                  padding: '7px 12px',
+                  fontSize: '12.5px',
+                  fontWeight: 700,
+                  cursor: 'pointer'
                 }}
               >
-                <select
-                  aria-label="Akte für die 4-Stationen-Fallanalyse auswählen"
-                  value={analyseSelectedAkteId}
-                  onChange={(e) => setAnalyseSelectedAkteId(e.target.value)}
+                ← Zur Startseite
+              </button>
+            </div>
+
+            {/* WEG 1: NEUES DOKUMENT SOFORT IN DIE TIEFENPRÜFUNG SCHICKEN (LEGT AKTE AUTOMATISCH AN) */}
+            <div
+              style={{
+                padding: '18px 20px',
+                borderRadius: '10px',
+                background: orangeSoftBg,
+                border: `1px solid ${orangeBorder}`,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '12px'
+              }}
+            >
+              <div>
+                <strong style={{ fontSize: '14px', color: orangeAccent }}>
+                  Neues Dokument direkt in die Tiefenprüfung geben
+                </strong>
+                <div style={{ fontSize: '12.5px', color: theme.textMuted, marginTop: '3px' }}>
+                  Lade hier ein Schreiben (PDF, TXT oder MD) hoch. SONAR legt automatisch die zugehörige Akte an und öffnet sofort die 4-Stationen-Analyse.
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                <input
+                  type="file"
+                  accept=".pdf,.txt,.md"
+                  disabled={analyseDirectLoading}
+                  onChange={(e) => setAnalyseDirectFile(e.target.files?.[0] || null)}
                   style={{
                     ...inputStyle,
-                    flex: '1 1 320px',
-                    padding: '10px 12px',
-                    fontSize: '13.5px',
-                    fontWeight: 600,
-                    backgroundColor: theme.cardBg
+                    backgroundColor: theme.cardBg,
+                    border: `1px dashed ${orangeAccent}`,
+                    flex: '1 1 280px',
+                    padding: '9px 11px',
+                    fontSize: '13px',
+                    cursor: 'pointer'
                   }}
-                >
-                  <option value="">-- Akte aus Bestand wählen ({offeneAktenCount} offen) --</option>
-                  {sortedAktenForDropdown.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {getAkteDropdownText(a)}{a.status === 'Erledigt' ? ' [Erledigt]' : ''}
-                    </option>
-                  ))}
-                </select>
-
+                />
                 <button
                   type="button"
-                  disabled={!chosenAnalyseAkte}
-                  onClick={() => {
-                    if (chosenAnalyseAkte) openWarRoomFromAkte(chosenAnalyseAkte);
-                  }}
+                  disabled={!analyseDirectFile || analyseDirectLoading}
+                  onClick={handleDirectAnalyseUploadAndStart}
                   style={{
-                    background: chosenAnalyseAkte ? primaryBlue : theme.border,
-                    color: chosenAnalyseAkte ? '#FFFFFF' : theme.textMuted,
-                    border: `1px solid ${chosenAnalyseAkte ? primaryBlue : theme.border}`,
+                    background: analyseDirectFile ? orangeAccent : theme.border,
+                    color: analyseDirectFile ? '#FFFFFF' : theme.textMuted,
+                    border: `1px solid ${analyseDirectFile ? orangeAccent : theme.border}`,
                     borderRadius: '8px',
                     padding: '10px 18px',
                     fontSize: '13px',
                     fontWeight: 800,
-                    cursor: chosenAnalyseAkte ? 'pointer' : 'not-allowed',
+                    cursor: !analyseDirectFile || analyseDirectLoading ? 'not-allowed' : 'pointer',
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: '7px',
@@ -2038,177 +2266,68 @@ export default function AktenCockpit({
                   }}
                 >
                   <Icon name="brain" size={15} />
-                  <span>Analyse starten</span>
+                  <span>
+                    {analyseDirectLoading
+                      ? 'Akte wird angelegt & geprüft...'
+                      : 'Akte anlegen & Tiefenprüfung starten'}
+                  </span>
                 </button>
               </div>
 
-              {/* Arbeitsfläche: Entweder gewählte Fall-Vorschau oder ruhiger leerer Analyse-Raum */}
-              {chosenAnalyseAkte ? (
-                <div
-                  style={{
-                    padding: '18px 20px',
-                    borderRadius: '10px',
-                    background: softBlueBg,
-                    border: `1.5px solid ${accentBlue}`,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '12px'
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                    <strong style={{ fontSize: '15px', color: accentBlue }}>
-                      {chosenAnalyseAkte.unser_zeichen ? `[${chosenAnalyseAkte.unser_zeichen}] ` : ''}
-                      {chosenAnalyseAkte.gegner_name || 'Kontakt'}
-                    </strong>
-                    <span style={{ fontSize: '12px', fontWeight: 700, color: theme.textMuted }}>
-                      {chosenAnalyseHistCount} Vorgänge in der Fallakte
-                    </span>
-                  </div>
-
-                  <div style={{ fontSize: '13.5px', color: theme.textMain, fontWeight: 600 }}>
-                    {chosenAnalyseAkte.thema || 'Ohne Gegenstand'}
-                  </div>
-
-                  <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', fontSize: '12.5px', color: theme.textMuted }}>
-                    {chosenAnalyseAkte.unsere_firma && (
-                      <span>Firma: <strong style={{ color: theme.textMain }}>{chosenAnalyseAkte.unsere_firma}</strong></span>
-                    )}
-                    {chosenAnalyseAkte.aktenzeichen && (
-                      <span>Aktenzeichen: <strong style={{ color: theme.textMain }}>{chosenAnalyseAkte.aktenzeichen}</strong></span>
-                    )}
-                    {chosenAnalyseFrist && (
-                      <span>Frist: <strong style={{ color: '#DC2626' }}>{formatDatum(chosenAnalyseFrist)}</strong></span>
-                    )}
-                  </div>
-
-                  <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginTop: '4px' }}>
-                    <button
-                      type="button"
-                      onClick={() => openWarRoomFromAkte(chosenAnalyseAkte)}
-                      style={{
-                        background: primaryBlue,
-                        color: '#FFFFFF',
-                        border: `1px solid ${primaryBlue}`,
-                        borderRadius: '8px',
-                        padding: '10px 18px',
-                        fontSize: '13px',
-                        fontWeight: 800,
-                        cursor: 'pointer',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '7px'
-                      }}
-                    >
-                      <Icon name="brain" size={15} />
-                      <span>4-Stationen-Analyse jetzt öffnen</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setFallakteModalAkteId(chosenAnalyseAkte.id)}
-                      style={{
-                        background: theme.cardBg,
-                        color: theme.textMain,
-                        border: `1px solid ${theme.border}`,
-                        borderRadius: '8px',
-                        padding: '10px 14px',
-                        fontSize: '12.5px',
-                        fontWeight: 700,
-                        cursor: 'pointer',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '6px'
-                      }}
-                    >
-                      <Icon name="file" size={14} style={{ color: accentBlue }} />
-                      <span>Fallakte ansehen</span>
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div
-                  style={{
-                    padding: '32px 24px',
-                    borderRadius: '10px',
-                    background: theme.inputBg,
-                    border: `1px dashed ${theme.border}`,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    textAlign: 'center',
-                    gap: '10px',
-                    minHeight: '220px'
-                  }}
-                >
-                  <div
-                    style={{
-                      width: '44px',
-                      height: '44px',
-                      borderRadius: '10px',
-                      background: softBlueBg,
-                      color: accentBlue,
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center'
-                    }}
-                  >
-                    <Icon name="brain" size={22} />
-                  </div>
-                  <strong style={{ fontSize: '15px', color: theme.textMain }}>
-                    Analyse-Raum bereit
-                  </strong>
-                  <p style={{ margin: 0, maxWidth: '480px', fontSize: '13px', color: theme.textMuted, lineHeight: 1.55 }}>
-                    Wähle oben eine bestehende Akte aus dem Dropdown, um die 4-Stationen-Fallanalyse (Prüfung, Risiken, Strategie &amp; Entwurf) zu starten – oder öffne direkt einen freien Analysevorgang.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveWarRoomDossier({
-                        akte_id: null,
-                        is_demo_showcase: false,
-                        unser_zeichen: '',
-                        unsere_firma: '',
-                        unser_ansprechpartner: '',
-                        unser_fax: '',
-                        aktenzeichen: '',
-                        kontakt: '',
-                        ansprechpartner: '',
-                        gegner_fax: '',
-                        gegner_email: '',
-                        thema: 'Freie Fallanalyse',
-                        frist_extern: '',
-                        brief_entwurf: '',
-                        raw_text: '',
-                        mandanten_snapshot: Array.isArray(mandanten) ? mandanten : [],
-                        gegner_snapshot: Array.isArray(gegnerListe) ? gegnerListe : []
-                      });
-                      setIsWarRoomOpen(true);
-                    }}
-                    style={{
-                      marginTop: '6px',
-                      background: theme.cardBg,
-                      color: accentBlue,
-                      border: `1px solid ${accentBlue}`,
-                      borderRadius: '8px',
-                      padding: '8px 16px',
-                      fontSize: '12.5px',
-                      fontWeight: 800,
-                      cursor: 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '6px'
-                    }}
-                  >
-                    <Icon name="brain" size={14} />
-                    <span>Freien Analyse-Raum öffnen</span>
-                  </button>
+              {analyseDirectLoading && analyseDirectStatus && (
+                <div style={{ fontSize: '12px', fontWeight: 700, color: orangeAccent }}>
+                  {analyseDirectStatus}
                 </div>
               )}
-            </section>
-          </div>
-        );
-      })()}
+            </div>
+
+            {/* WEG 2: BESTEHENDEN VORGANG AUS EINER AKTE PRÜFEN */}
+            <div
+              style={{
+                padding: '16px 18px',
+                borderRadius: '10px',
+                background: theme.inputBg,
+                border: `1px solid ${theme.border}`,
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '12px'
+              }}
+            >
+              <div style={{ flex: '1 1 320px' }}>
+                <strong style={{ fontSize: '13.5px', color: theme.textMain }}>
+                  Bestehenden Vorgang aus einer Akte analysieren
+                </strong>
+                <div style={{ fontSize: '12.5px', color: theme.textMuted, marginTop: '3px' }}>
+                  Öffne in der Aktenverwaltung den gewünschten Vorgang und starte dort direkt die 4-Stationen-Analyse mit der vollständigen Fallakte.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={goToAktenTab}
+                style={{
+                  background: primaryBlue,
+                  color: '#FFFFFF',
+                  border: `1px solid ${primaryBlue}`,
+                  borderRadius: '8px',
+                  padding: '9px 16px',
+                  fontSize: '12.5px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                <Icon name="cabinet" size={14} />
+                <span>Zur Aktenverwaltung ({offeneAktenCount} offen) →</span>
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
 
       {/* ========================================================================
           STUFE 6.4a: ENTSCHLACKTE REINE AKTENVERWALTUNG ('akten')
