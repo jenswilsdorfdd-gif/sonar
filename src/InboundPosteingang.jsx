@@ -2677,24 +2677,31 @@ export default function InboundPosteingang({
               }}
               title="Durch Quiet Hours / Zustellfenster verlustfrei im Hintergrund gepufferte E-Mails"
             >
-              🌙 {heldCount} im Ruhe-Puffer
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                <Icon name="moon" size={12} />
+                <span>{heldCount} im Ruhe-Puffer</span>
+              </span>
             </span>
           )}
 
           {effectiveGlobalJunkTotal > 0 && (
             <span
               style={{
-                background: 'rgba(251, 146, 60, 0.14)',
-                color: '#fb923c',
-                border: '1px solid rgba(251, 146, 60, 0.45)',
+                background: theme.hintBg,
+                color: theme.complianceAccent,
+                border: `1px solid ${theme.hintBorder}`,
                 borderRadius: '999px',
                 padding: '2px 9px',
                 fontSize: '11px',
-                fontWeight: 700
+                fontWeight: 700,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px'
               }}
               title="Getrennt im Junk-Ordner geparkte E-Mails"
             >
-              🚫 {effectiveGlobalJunkTotal} Junk
+              <Icon name="trash" size={12} />
+              <span>{effectiveGlobalJunkTotal} Junk</span>
             </span>
           )}
         </div>
@@ -2708,24 +2715,30 @@ export default function InboundPosteingang({
                 background: showBlocklistPanel ? theme.inputBg : 'transparent',
                 color:
                   showBlocklistPanel || blockedSummary.totalUniqueRules > 0
-                    ? '#fb923c'
+                    ? theme.complianceAccent
                     : theme.textMuted,
                 border: `1px dashed ${
                   showBlocklistPanel || blockedSummary.totalUniqueRules > 0
-                    ? 'rgba(251, 146, 60, 0.7)'
+                    ? theme.complianceAccent
                     : theme.border
                 }`,
                 borderRadius: '6px',
                 padding: '5px 10px',
                 fontSize: '11.5px',
                 fontWeight: 'bold',
-                cursor: 'pointer'
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px'
               }}
               title="Stummgeschaltete Absender & Domains verwalten (0 KI-Scans)"
             >
-              {showBlocklistPanel
-                ? '🔇 Blockliste schließen'
-                : `🔇 Blockliste (${blockedSummary.totalUniqueRules})`}
+              <Icon name="shield" size={13} />
+              <span>
+                {showBlocklistPanel
+                  ? 'Blockliste schließen'
+                  : `Blockliste (${blockedSummary.totalUniqueRules})`}
+              </span>
             </button>
           )}
 
@@ -2746,15 +2759,21 @@ export default function InboundPosteingang({
                 padding: '5px 10px',
                 fontSize: '11.5px',
                 fontWeight: 'bold',
-                cursor: 'pointer'
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px'
               }}
               title="Zustellfenster & Feierabend-/Wochenend-Ruhe pro Postfach einstellen"
             >
-              {showQuietSettingsModal
-                ? '🌙 Empfangszeiten schließen'
-                : quietModeConfigured
-                  ? '🌙 Empfangszeiten (Aktiv)'
-                  : '🌙 Empfangszeiten'}
+              <Icon name="moon" size={13} />
+              <span>
+                {showQuietSettingsModal
+                  ? 'Empfangszeiten schließen'
+                  : quietModeConfigured
+                    ? 'Empfangszeiten (Aktiv)'
+                    : 'Empfangszeiten'}
+              </span>
             </button>
           )}
 
@@ -2991,23 +3010,28 @@ export default function InboundPosteingang({
                 onClick={() => setActiveViewTab('junk')}
                 style={{
                   background:
-                    activeViewTab === 'junk' ? '#fb923c' : 'rgba(251, 146, 60, 0.08)',
-                  color: activeViewTab === 'junk' ? '#000000' : '#fb923c',
-                  border: '1px solid rgba(251, 146, 60, 0.55)',
+                    activeViewTab === 'junk' ? theme.complianceAccent : 'transparent',
+                  color: activeViewTab === 'junk' ? '#FFFFFF' : theme.complianceAccent,
+                  border: `1px solid ${theme.complianceAccent}`,
                   borderRadius: '6px',
                   padding: '5px 11px',
                   fontSize: '12px',
                   fontWeight: 800,
-                  cursor: 'pointer'
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px'
                 }}
               >
-                🚫 Junk / Spam ({effectiveGlobalJunkTotal})
+                <Icon name="trash" size={13} />
+                <span>Junk / Spam ({effectiveGlobalJunkTotal})</span>
               </button>
             </div>
 
             {processingId && (
-              <span style={{ fontSize: '12px', fontWeight: 'bold', color: '#f59e0b' }}>
-                ⏳ {processingStatus}
+              <span style={{ fontSize: '12px', fontWeight: 'bold', color: theme.complianceAccent, display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                {renderRefreshIcon(13, true)}
+                <span>{processingStatus}</span>
               </span>
             )}
           </div>
@@ -3198,16 +3222,20 @@ export default function InboundPosteingang({
                           {isJunkMail && (
                             <span
                               style={{
-                                background: 'rgba(251, 146, 60, 0.16)',
-                                color: '#fb923c',
-                                border: '1px solid rgba(251, 146, 60, 0.6)',
+                                background: theme.hintBg,
+                                color: theme.complianceAccent,
+                                border: `1px solid ${theme.hintBorder}`,
                                 borderRadius: '4px',
                                 padding: '1px 7px',
                                 fontSize: '11px',
-                                fontWeight: 800
+                                fontWeight: 800,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px'
                               }}
                             >
-                              🚫 {mail.junk_reason || 'Junk / Spam'}
+                              <Icon name="alert" size={11} />
+                              <span>{mail.junk_reason || 'Junk / Spam'}</span>
                             </span>
                           )}
 
