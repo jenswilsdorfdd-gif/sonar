@@ -313,17 +313,6 @@ export default function AktenAlarme({
 
   const totalAlarmCount = fristenWarnungen.length + ustRadar.length + complianceAlarme.length;
 
-  const verfristungsCount =
-    fristenWarnungen.filter((w) => w.tageUebrig <= 0).length +
-    ustRadar.filter((r) => r.tageUebrig <= 0).length +
-    complianceAlarme.filter((c) => c.tageUebrig <= 0).length;
-
-  const hasAcuteVerfristung = verfristungsCount > 0;
-  const hasDueToday =
-    fristenWarnungen.some((w) => w.tageUebrig === 0) ||
-    ustRadar.some((r) => r.tageUebrig === 0) ||
-    complianceAlarme.some((c) => c.tageUebrig === 0);
-
   return (
     <>
       <style>{`
@@ -437,29 +426,10 @@ export default function AktenAlarme({
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-            <Icon name="alert" size={19} style={{ color: hasAcuteVerfristung ? '#DC2626' : theme.accent }} />
+            <Icon name="alert" size={19} style={{ color: theme.accent }} />
             <span>
               Dringende Alarme, Compliance-Radar &amp; Fällige Wiedervorlagen ({totalAlarmCount})
             </span>
-            {hasAcuteVerfristung && (
-              <span
-                style={{
-                  backgroundColor: '#DC2626',
-                  color: '#FFFFFF',
-                  padding: '3px 10px',
-                  borderRadius: '6px',
-                  fontSize: '11.5px',
-                  fontWeight: 800,
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.4px',
-                  whiteSpace: 'nowrap'
-                }}
-              >
-                {hasDueToday
-                  ? `Heute fällig / Verfristung (${verfristungsCount})`
-                  : `${verfristungsCount} überfällig / fällig`}
-              </span>
-            )}
           </div>
           <div style={{ color: theme.textMuted, display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 700 }}>
             <span>{isAlarmsOpen ? 'Zuklappen' : 'Anzeigen'}</span>
