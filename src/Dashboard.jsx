@@ -501,6 +501,23 @@ export default function Dashboard({ session }) {
     transition: 'background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease'
   });
 
+  const getAnalyseNavTabStyle = (isActive) => ({
+    flex: isMobile ? '1 1 calc(50% - 8px)' : '1 1 115px',
+    padding: isMobile ? '11px 10px' : '12px 14px',
+    fontSize: isMobile ? '12.5px' : '13.5px',
+    fontWeight: 800,
+    borderRadius: '10px',
+    border: isActive ? `2px solid ${theme.complianceAccent}` : `1.5px solid ${theme.complianceAccent}`,
+    cursor: 'pointer',
+    background: isActive ? theme.complianceAccent : theme.hintBg,
+    color: isActive ? '#FFFFFF' : theme.complianceAccent,
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    gap: '6px',
+    transition: 'background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease'
+  });
+
   const footerLinkStyle = {
     background: 'transparent',
     border: 'none',
@@ -556,6 +573,11 @@ export default function Dashboard({ session }) {
         background-color: ${theme.accentSoft} !important;
         border-color: ${theme.accent} !important;
         color: ${isDarkMode ? '#E8ECF2' : theme.accent} !important;
+      }
+      .sonar-nav-tab-orange:hover {
+        background-color: ${theme.complianceAccent} !important;
+        border-color: ${theme.complianceAccent} !important;
+        color: #FFFFFF !important;
       }
 
       .sonar-skip-link {
@@ -1458,10 +1480,10 @@ export default function Dashboard({ session }) {
 
           <button
             type="button"
-            className="sonar-nav-tab"
+            className="sonar-nav-tab-orange"
             aria-current={activeTab === 'analyse' ? 'page' : undefined}
             onClick={() => setActiveTab('analyse')}
-            style={getNavTabStyle(activeTab === 'analyse')}
+            style={getAnalyseNavTabStyle(activeTab === 'analyse')}
           >
             <Icon name="brain" size={20} /> ANALYSE
           </button>
