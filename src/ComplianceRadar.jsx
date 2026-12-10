@@ -67,17 +67,24 @@ export default function ComplianceRadar({
     setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
-  const isDarkMode = theme?.bg === '#020617';
-  const pageAccent = theme?.complianceAccent || '#f59e0b';
-  const btnTextColor = isDarkMode ? '#000000' : '#ffffff';
+  // Stufe 6.4b: Striktes SONAR-3-Farben-System (Standard = Blau, Hinweis = Webseiten-Orange, Gefahr = Rot)
+  const isDarkMode = theme?.bg === '#121722' || theme?.bg === '#020617';
+  const primaryBlue = isDarkMode ? '#1E4F8A' : '#0F3D6E';
+  const accentBlue = isDarkMode ? '#38BDF8' : '#0F3D6E';
+  const softBlueBg = isDarkMode ? 'rgba(56, 189, 248, 0.12)' : '#EBF4FC';
+  const orangeAccent = isDarkMode ? '#F97316' : '#C2410C';
+  const orangeSoftBg = isDarkMode ? 'rgba(249, 115, 22, 0.14)' : '#FFF7ED';
+  const orangeBorder = isDarkMode ? 'rgba(249, 115, 22, 0.55)' : '#FDBA74';
+  const dangerRed = isDarkMode ? '#EF4444' : '#DC2626';
+  const dangerBorder = isDarkMode ? 'rgba(239, 68, 68, 0.55)' : '#FCA5A5';
 
   const inputStyle = {
     width: '100%',
     padding: '10px 12px',
     boxSizing: 'border-box',
     border: `1px solid ${theme.inputBorder}`,
-    borderRadius: '6px',
-    fontSize: '13px',
+    borderRadius: '8px',
+    fontSize: '13.5px',
     backgroundColor: theme.inputBg,
     color: theme.textMain,
     outline: 'none'
@@ -86,8 +93,8 @@ export default function ComplianceRadar({
   const labelStyle = {
     display: 'block',
     textAlign: 'left',
-    fontSize: '11px',
-    fontWeight: 'bold',
+    fontSize: '11.5px',
+    fontWeight: 700,
     color: theme.textMuted,
     marginBottom: '6px',
     textTransform: 'uppercase'
@@ -104,29 +111,46 @@ export default function ComplianceRadar({
   };
 
   const getSectionToggleBtnStyle = (isOpen) => ({
-    background: isOpen ? pageAccent : 'transparent',
-    color: isOpen ? btnTextColor : pageAccent,
-    border: `1px solid ${pageAccent}`,
-    borderRadius: '6px',
+    background: isOpen ? primaryBlue : theme.cardBg,
+    color: isOpen ? '#FFFFFF' : accentBlue,
+    border: `1px solid ${isOpen ? primaryBlue : accentBlue}`,
+    borderRadius: '8px',
     padding: '6px 12px',
     fontSize: '12px',
-    fontWeight: 'bold',
+    fontWeight: 700,
     cursor: 'pointer',
     display: 'inline-flex',
     alignItems: 'center',
     gap: '6px',
-    transition: 'all 0.2s ease'
+    transition: 'all 0.15s ease'
   });
 
-  const outlineAccentBtnStyle = {
-    background: 'transparent',
-    border: `1px solid ${pageAccent}`,
-    color: pageAccent,
+  const outlineBlueBtnStyle = {
+    background: theme.cardBg,
+    border: `1px solid ${accentBlue}`,
+    color: accentBlue,
     padding: '8px 14px',
-    borderRadius: '6px',
+    borderRadius: '8px',
     cursor: 'pointer',
     fontSize: '12px',
-    fontWeight: 'bold',
+    fontWeight: 700,
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: '6px',
+    textAlign: 'center',
+    boxSizing: 'border-box'
+  };
+
+  const outlineOrangeBtnStyle = {
+    background: orangeSoftBg,
+    border: `1px solid ${orangeBorder}`,
+    color: orangeAccent,
+    padding: '8px 14px',
+    borderRadius: '8px',
+    cursor: 'pointer',
+    fontSize: '12px',
+    fontWeight: 800,
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
@@ -136,14 +160,14 @@ export default function ComplianceRadar({
   };
 
   const outlineDangerBtnStyle = {
-    background: 'transparent',
-    border: `1px solid ${theme.warningBorder}`,
-    color: theme.warningBorder,
+    background: theme.cardBg,
+    border: `1px solid ${dangerBorder}`,
+    color: dangerRed,
     padding: '8px 14px',
-    borderRadius: '6px',
+    borderRadius: '8px',
     cursor: 'pointer',
     fontSize: '12px',
-    fontWeight: 'bold',
+    fontWeight: 800,
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
@@ -355,7 +379,6 @@ export default function ComplianceRadar({
   })
     .map((d) => resolveDynamicComplianceDeadline(d, activeProfile, new Date()))
     .filter((dl) => {
-      // Ausblenden, falls bereits als offene Wiedervorlage-Akte oder für diesen Stichtag übernommen
       if (!activeMandant) return true;
       const akteThema = `Compliance-Pflicht: ${dl.title}`;
       const alreadyHandled = (akten || []).some(
@@ -369,7 +392,6 @@ export default function ComplianceRadar({
     })
     .sort((a, b) => a.daysLeft - b.daysLeft);
 
-  // Standardmäßig nur Termine anzeigen, die in maximal 3 Monaten (90 Tagen) anstehen (wie gewünscht!)
   const applicableDeadlines = showFutureDeadlinesOver90d
     ? allResolvedDeadlines
     : allResolvedDeadlines.filter((dl) => dl.daysLeft <= Number(dl.maxLeadDays || 90));
@@ -383,14 +405,15 @@ export default function ComplianceRadar({
   const filteredModalBranches = findMatchingBranches(wzSearchTerm);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
       {/* --- MANUELL ÖFFENBARES MODAL FÜR MITARBEITER-, BRANCHEN- & 90-TAGE-PULS-ANPASSUNG --- */}
       {pulseModalMandant && (
         <div
+          data-sonar-modal-root="true"
           style={{
             position: 'fixed',
             inset: 0,
-            backgroundColor: 'rgba(0,0,0,0.82)',
+            backgroundColor: 'rgba(11, 19, 41, 0.68)',
             zIndex: 10050,
             display: 'flex',
             alignItems: 'center',
@@ -401,14 +424,14 @@ export default function ComplianceRadar({
           <div
             style={{
               background: theme.cardBg,
-              border: `1px solid ${pageAccent}`,
-              borderRadius: '12px',
+              border: `1.5px solid ${accentBlue}`,
+              borderRadius: '14px',
               maxWidth: '680px',
               width: '100%',
               maxHeight: '90vh',
               overflowY: 'auto',
-              padding: '20px',
-              boxShadow: '0 20px 50px rgba(0,0,0,0.75)',
+              padding: '22px',
+              boxShadow: isDarkMode ? '0 24px 60px rgba(0,0,0,0.55)' : '0 20px 50px rgba(11,19,41,0.22)',
               textAlign: 'left',
               boxSizing: 'border-box'
             }}
@@ -418,19 +441,20 @@ export default function ComplianceRadar({
                 <div
                   style={{
                     display: 'inline-block',
-                    padding: '4px 10px',
-                    borderRadius: '4px',
-                    border: `1px solid ${pageAccent}`,
-                    color: pageAccent,
+                    padding: '3px 10px',
+                    borderRadius: '6px',
+                    background: softBlueBg,
+                    border: `1px solid ${accentBlue}`,
+                    color: accentBlue,
                     fontSize: '11px',
-                    fontWeight: 'bold',
+                    fontWeight: 800,
                     textTransform: 'uppercase',
                     marginBottom: '8px'
                   }}
                 >
-                  90-Tage-Quartals-Compliance-Puls & Parameter
+                  90-Tage-Quartals-Compliance-Puls &amp; Parameter
                 </div>
-                <h3 style={{ margin: 0, color: theme.textMain, fontSize: '18px' }}>
+                <h3 style={{ margin: 0, color: theme.textMain, fontSize: '18px', fontWeight: 800 }}>
                   Compliance-Check für „{pulseModalMandant.firmenname}“
                 </h3>
                 <p style={{ margin: '4px 0 0 0', fontSize: '12.5px', color: theme.textMuted }}>
@@ -441,13 +465,13 @@ export default function ComplianceRadar({
                 type="button"
                 onClick={() => setPulseModalMandant(null)}
                 style={{
-                  background: 'transparent',
+                  background: theme.cardBg,
                   border: `1px solid ${theme.border}`,
-                  color: theme.textMuted,
-                  borderRadius: '6px',
+                  color: theme.textMain,
+                  borderRadius: '8px',
                   padding: '6px 10px',
                   cursor: 'pointer',
-                  fontWeight: 'bold',
+                  fontWeight: 700,
                   flexShrink: 0
                 }}
               >
@@ -470,9 +494,10 @@ export default function ComplianceRadar({
                   gap: '10px'
                 }}
               >
-                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', color: theme.textMain, fontWeight: 'bold', cursor: 'pointer' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', color: theme.textMain, fontWeight: 700, cursor: 'pointer' }}>
                   <input
                     type="checkbox"
+                    style={{ accentColor: primaryBlue }}
                     checked={pulseForm.compliance_disabled || pulseForm.rechtsform === 'Privat'}
                     onChange={(e) => {
                       const checked = e.target.checked;
@@ -482,7 +507,7 @@ export default function ComplianceRadar({
                       }));
                     }}
                   />
-                  <span>Compliance-Überwachung für diesen Mandanten deaktivieren (z.B. für Privat)</span>
+                  <span>Compliance-Überwachung für diesen Mandanten deaktivieren (z. B. für Privat)</span>
                 </label>
               </div>
 
@@ -523,7 +548,7 @@ export default function ComplianceRadar({
                         setPulseForm((p) => ({ ...p, wz_code: matches[0].code }));
                       }
                     }}
-                    placeholder="z.B. Handwerk, Elektro, IT, Bau..."
+                    placeholder="z. B. Handwerk, Elektro, IT, Bau..."
                     style={inputStyle}
                   />
                 </div>
@@ -629,12 +654,12 @@ export default function ComplianceRadar({
                       <div
                         style={{
                           padding: '10px 12px',
-                          borderRadius: '6px',
-                          fontWeight: 'bold',
+                          borderRadius: '8px',
+                          fontWeight: 800,
                           fontSize: '12.5px',
-                          backgroundColor: theme.inputBg,
-                          border: `1px solid ${pulseRichtwert > 10 ? theme.warningBorder : pageAccent}`,
-                          color: pulseRichtwert > 10 ? theme.warningBorder : pageAccent
+                          backgroundColor: pulseRichtwert > 10 ? orangeSoftBg : softBlueBg,
+                          border: `1px solid ${pulseRichtwert > 10 ? orangeBorder : accentBlue}`,
+                          color: pulseRichtwert > 10 ? orangeAccent : accentBlue
                         }}
                       >
                         {pulseRichtwert.toFixed(2)} von max. 10,00 ({pulseRichtwert > 10 ? 'Kündigungsschutzgesetz aktiv' : 'Kleinbetrieb bis 10,00'})
@@ -646,9 +671,10 @@ export default function ComplianceRadar({
                         <strong style={{ fontSize: '12.5px', color: theme.textMain }}>
                           Steuerberater-Mitwirkung (ELSTER-Abfrage für § 149 AO / § 325 HGB)
                         </strong>
-                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', fontWeight: 'bold', color: pageAccent, cursor: 'pointer' }}>
+                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', fontWeight: 700, color: accentBlue, cursor: 'pointer' }}>
                           <input
                             type="checkbox"
+                            style={{ accentColor: primaryBlue }}
                             checked={Boolean(pulseForm.has_tax_advisor)}
                             onChange={(e) => {
                               const checked = e.target.checked;
@@ -672,9 +698,10 @@ export default function ComplianceRadar({
                             placeholder="Name der Steuerkanzlei (optional)"
                             style={inputStyle}
                           />
-                          <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', fontWeight: 'bold', color: theme.textMain, cursor: 'pointer' }}>
+                          <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', fontWeight: 700, color: theme.textMain, cursor: 'pointer' }}>
                             <input
                               type="checkbox"
+                              style={{ accentColor: primaryBlue }}
                               checked={Boolean(pulseForm.tax_advisor_prepares_annual)}
                               onChange={(e) => setPulseForm((p) => ({ ...p, tax_advisor_prepares_annual: e.target.checked }))}
                             />
@@ -693,11 +720,11 @@ export default function ComplianceRadar({
                   onClick={() => setPulseModalMandant(null)}
                   style={{
                     padding: '10px 16px',
-                    borderRadius: '6px',
+                    borderRadius: '8px',
                     border: `1px solid ${theme.border}`,
-                    background: 'transparent',
-                    color: theme.textMuted,
-                    fontWeight: 'bold',
+                    background: theme.cardBg,
+                    color: theme.textMain,
+                    fontWeight: 700,
                     cursor: 'pointer'
                   }}
                 >
@@ -708,12 +735,12 @@ export default function ComplianceRadar({
                   disabled={savingPulse}
                   style={{
                     padding: '10px 18px',
-                    borderRadius: '6px',
-                    border: 'none',
-                    background: pageAccent,
-                    color: btnTextColor,
-                    fontWeight: 'bold',
-                    cursor: 'pointer',
+                    borderRadius: '8px',
+                    border: `1px solid ${primaryBlue}`,
+                    background: primaryBlue,
+                    color: '#FFFFFF',
+                    fontWeight: 800,
+                    cursor: savingPulse ? 'wait' : 'pointer',
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: '8px'
@@ -731,16 +758,16 @@ export default function ComplianceRadar({
       {/* --- KOPFBEREICH, MANDANTEN-AUSWAHL & 90-TAGE-PULS-CHECK --- */}
       <div
         data-help="compliance_header_puls"
-        style={{ ...panelStyle, border: `1px solid ${pageAccent}` }}
+        style={{ ...panelStyle, border: `1px solid ${theme.border}` }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px' }}>
           <div>
-            <h2 style={{ margin: 0, color: theme.textMain, fontSize: '20px', display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <Icon name="alert" size={24} style={{ color: pageAccent }} />
-              SONAR COMPLIANCE RADAR & BOARDROOM
+            <h2 style={{ margin: 0, color: theme.textMain, fontSize: '19px', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <Icon name="alert" size={22} style={{ color: accentBlue }} />
+              <span>SONAR COMPLIANCE RADAR &amp; BOARDROOM</span>
             </h2>
             <p style={{ margin: '4px 0 0 0', fontSize: '13px', color: theme.textMuted }}>
-              Organhaftungs-Prävention, Branchen- & Betriebssicherheitspflichten, Mitarbeiter-Schwellenwerte und Beschluss-Generator
+              Organhaftungs-Prävention, Branchen- &amp; Betriebssicherheitspflichten, Mitarbeiter-Schwellenwerte und Beschluss-Generator
             </p>
           </div>
 
@@ -748,7 +775,7 @@ export default function ComplianceRadar({
             <select
               value={activeMandant?.id || ''}
               onChange={(e) => setSelectedMandantId(e.target.value)}
-              style={{ ...inputStyle, width: 'auto', minWidth: 'min(100%, 240px)', flex: '1 1 220px', fontWeight: 'bold' }}
+              style={{ ...inputStyle, width: 'auto', minWidth: 'min(100%, 240px)', flex: '1 1 220px', fontWeight: 700 }}
             >
               {mandanten.map((m) => {
                 const cp = getSafeProfile(m);
@@ -767,7 +794,7 @@ export default function ComplianceRadar({
                   setPulseModalMandant(activeMandant);
                   setPulseForm(activeProfile);
                 }}
-                style={isPulseCheckDue ? outlineDangerBtnStyle : outlineAccentBtnStyle}
+                style={isPulseCheckDue ? outlineOrangeBtnStyle : outlineBlueBtnStyle}
               >
                 <Icon name="settings" size={14} />
                 <span>
@@ -797,7 +824,7 @@ export default function ComplianceRadar({
             }}
           >
             <div>
-              <div style={{ fontSize: '14px', fontWeight: 'bold', color: theme.textMain }}>
+              <div style={{ fontSize: '14px', fontWeight: 700, color: theme.textMain }}>
                 Compliance-Überwachung ist für „{activeMandant.firmenname}“ ({activeProfile.rechtsform}) deaktiviert.
               </div>
               <div style={{ fontSize: '12px', color: theme.textMuted, marginTop: '4px' }}>
@@ -810,7 +837,7 @@ export default function ComplianceRadar({
                 setPulseModalMandant(activeMandant);
                 setPulseForm(activeProfile);
               }}
-              style={outlineAccentBtnStyle}
+              style={outlineBlueBtnStyle}
             >
               Einstellungen ändern
             </button>
@@ -828,19 +855,19 @@ export default function ComplianceRadar({
               }}
             >
               <div style={{ padding: '12px 14px', borderRadius: '8px', background: theme.inputBg, border: `1px solid ${theme.border}` }}>
-                <div style={{ fontSize: '11px', color: theme.textMuted, textTransform: 'uppercase', fontWeight: 'bold' }}>
-                  Rechtsform & Branche (WZ 2008)
+                <div style={{ fontSize: '11px', color: theme.textMuted, textTransform: 'uppercase', fontWeight: 700 }}>
+                  Rechtsform &amp; Branche (WZ 2008)
                 </div>
-                <div style={{ fontSize: '14px', fontWeight: 'bold', color: theme.textMain, marginTop: '4px' }}>
+                <div style={{ fontSize: '14px', fontWeight: 700, color: theme.textMain, marginTop: '4px' }}>
                   {activeProfile.rechtsform} | WZ {activeProfile.wz_code}
                 </div>
               </div>
 
               <div style={{ padding: '12px 14px', borderRadius: '8px', background: theme.inputBg, border: `1px solid ${theme.border}` }}>
-                <div style={{ fontSize: '11px', color: theme.textMuted, textTransform: 'uppercase', fontWeight: 'bold' }}>
+                <div style={{ fontSize: '11px', color: theme.textMuted, textTransform: 'uppercase', fontWeight: 700 }}>
                   Beschäftigte (Kopfzahl)
                 </div>
-                <div style={{ fontSize: '14px', fontWeight: 'bold', color: theme.textMain, marginTop: '4px' }}>
+                <div style={{ fontSize: '14px', fontWeight: 700, color: theme.textMain, marginTop: '4px' }}>
                   {activeProfile.headcount_total} Mitarbeiter (inkl. Minijobs)
                 </div>
               </div>
@@ -849,18 +876,18 @@ export default function ComplianceRadar({
                 style={{
                   padding: '12px 14px',
                   borderRadius: '8px',
-                  background: theme.inputBg,
-                  border: `1px solid ${activeKSchGRichtwert > 10 ? theme.warningBorder : theme.border}`
+                  background: activeKSchGRichtwert > 10 ? orangeSoftBg : theme.inputBg,
+                  border: `1px solid ${activeKSchGRichtwert > 10 ? orangeBorder : theme.border}`
                 }}
               >
-                <div style={{ fontSize: '11px', color: theme.textMuted, textTransform: 'uppercase', fontWeight: 'bold' }}>
+                <div style={{ fontSize: '11px', color: theme.textMuted, textTransform: 'uppercase', fontWeight: 700 }}>
                   Vollzeit-Richtwert (§ 23 KSchG)
                 </div>
                 <div
                   style={{
                     fontSize: '14px',
-                    fontWeight: 'bold',
-                    color: activeKSchGRichtwert > 10 ? theme.warningBorder : pageAccent,
+                    fontWeight: 700,
+                    color: activeKSchGRichtwert > 10 ? orangeAccent : accentBlue,
                     marginTop: '4px'
                   }}
                 >
@@ -869,10 +896,10 @@ export default function ComplianceRadar({
               </div>
 
               <div style={{ padding: '12px 14px', borderRadius: '8px', background: theme.inputBg, border: `1px solid ${theme.border}` }}>
-                <div style={{ fontSize: '11px', color: theme.textMuted, textTransform: 'uppercase', fontWeight: 'bold' }}>
+                <div style={{ fontSize: '11px', color: theme.textMuted, textTransform: 'uppercase', fontWeight: 700 }}>
                   Steuerberater &amp; Jahresabschluss
                 </div>
-                <div style={{ fontSize: '13.5px', fontWeight: 'bold', color: activeProfile.has_tax_advisor && activeProfile.tax_advisor_prepares_annual ? '#10b981' : pageAccent, marginTop: '4px' }}>
+                <div style={{ fontSize: '13.5px', fontWeight: 700, color: activeProfile.has_tax_advisor ? accentBlue : orangeAccent, marginTop: '4px' }}>
                   {activeProfile.has_tax_advisor
                     ? `${activeProfile.tax_advisor_name || 'Steuerberater aktiv'}${activeProfile.tax_advisor_prepares_annual ? ' • Frist übernächstes Jahr' : ' • Ohne JA'}`
                     : 'Ohne StB (Eigenfrist)'}
@@ -880,10 +907,10 @@ export default function ComplianceRadar({
               </div>
 
               <div style={{ padding: '12px 14px', borderRadius: '8px', background: theme.inputBg, border: `1px solid ${theme.border}` }}>
-                <div style={{ fontSize: '11px', color: theme.textMuted, textTransform: 'uppercase', fontWeight: 'bold' }}>
+                <div style={{ fontSize: '11px', color: theme.textMuted, textTransform: 'uppercase', fontWeight: 700 }}>
                   Letzter 90-Tage-Puls-Check
                 </div>
-                <div style={{ fontSize: '14px', fontWeight: 'bold', color: theme.textMain, marginTop: '4px' }}>
+                <div style={{ fontSize: '14px', fontWeight: 700, color: isPulseCheckDue ? orangeAccent : theme.textMain, marginTop: '4px' }}>
                   {activeProfile.last_pulse_check_at
                     ? new Date(activeProfile.last_pulse_check_at).toLocaleDateString('de-DE')
                     : 'Noch nicht bestätigt'}
@@ -897,9 +924,9 @@ export default function ComplianceRadar({
       {/* HAUPTINHALTE NUR WENN COMPLIANCE NICHT DEAKTIVIERT IST */}
       {activeMandant && !activeProfile.compliance_disabled && activeProfile.rechtsform !== 'Privat' && (
         <>
-          {/* --- SEKTION 1: BRANCHENSPEZIFISCHE BETRIEBS- & PRÜFPFLICHTEN (EINGEKLAPPT AM START) --- */}
+          {/* --- SEKTION 1: BRANCHENSPEZIFISCHE BETRIEBS- & PRÜFPFLICHTEN --- */}
           {activeBranchObj && activeBranchObj.specificObligations && activeBranchObj.specificObligations.length > 0 && (
-            <div data-help="compliance_branchen_1" style={{ ...panelStyle, padding: openSections.sec1 ? '20px' : '14px 20px' }}>
+            <div data-help="compliance_branchen_1" style={{ ...panelStyle, border: `1px solid ${openSections.sec1 ? accentBlue : theme.border}`, padding: openSections.sec1 ? '20px' : '14px 20px' }}>
               <div
                 onClick={() => toggleSection('sec1')}
                 style={{
@@ -913,7 +940,7 @@ export default function ComplianceRadar({
                 }}
               >
                 <h3 style={{ margin: 0, color: theme.textMain, fontSize: '16px', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <Icon name="shield" size={18} style={{ color: pageAccent }} />
+                  <Icon name="shield" size={18} style={{ color: accentBlue }} />
                   <span>1. Branchen- &amp; Betriebssicherheits-Pflichten ({activeBranchObj.specificObligations.length})</span>
                 </h3>
 
@@ -926,7 +953,7 @@ export default function ComplianceRadar({
                   style={getSectionToggleBtnStyle(openSections.sec1)}
                 >
                   <span>{openSections.sec1 ? 'Zuklappen' : 'Anzeigen'}</span>
-                  <Icon name={openSections.sec1 ? 'down' : 'right'} size={16} />
+                  <Icon name={openSections.sec1 ? 'down' : 'right'} size={15} />
                 </button>
               </div>
 
@@ -948,7 +975,7 @@ export default function ComplianceRadar({
                           null
                         )
                       }
-                      style={outlineAccentBtnStyle}
+                      style={outlineBlueBtnStyle}
                     >
                       + Branchen-Prüfliste als Wiedervorlage-Akte anlegen
                     </button>
@@ -968,8 +995,8 @@ export default function ComplianceRadar({
             </div>
           )}
 
-          {/* --- SEKTION 2: MITARBEITER-SCHWELLENWERT-MATRIX (EINGEKLAPPT AM START) --- */}
-          <div data-help="compliance_schwellen_2" style={{ ...panelStyle, padding: openSections.sec2 ? '20px' : '14px 20px' }}>
+          {/* --- SEKTION 2: MITARBEITER-SCHWELLENWERT-MATRIX --- */}
+          <div data-help="compliance_schwellen_2" style={{ ...panelStyle, border: `1px solid ${openSections.sec2 ? accentBlue : theme.border}`, padding: openSections.sec2 ? '20px' : '14px 20px' }}>
             <div
               onClick={() => toggleSection('sec2')}
               style={{
@@ -983,7 +1010,7 @@ export default function ComplianceRadar({
               }}
             >
               <h3 style={{ margin: 0, color: theme.textMain, fontSize: '16px', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Icon name="alert" size={18} style={{ color: pageAccent }} />
+                <Icon name="alert" size={18} style={{ color: accentBlue }} />
                 <span>2. Gesetzliche Mitarbeiter-Schwellenwerte ({HEADCOUNT_THRESHOLDS.length})</span>
               </h3>
 
@@ -996,7 +1023,7 @@ export default function ComplianceRadar({
                 style={getSectionToggleBtnStyle(openSections.sec2)}
               >
                 <span>{openSections.sec2 ? 'Zuklappen' : 'Anzeigen'}</span>
-                <Icon name={openSections.sec2 ? 'down' : 'right'} size={16} />
+                <Icon name={openSections.sec2 ? 'down' : 'right'} size={15} />
               </button>
             </div>
 
@@ -1008,79 +1035,80 @@ export default function ComplianceRadar({
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                   {HEADCOUNT_THRESHOLDS.map((th, idx) => {
-                const currentVal = th.metric === 'fte_kschg' ? activeKSchGRichtwert : Number(activeProfile.headcount_total || 0);
-                const isTriggered = currentVal >= th.threshold;
+                    const currentVal = th.metric === 'fte_kschg' ? activeKSchGRichtwert : Number(activeProfile.headcount_total || 0);
+                    const isTriggered = currentVal >= th.threshold;
 
-                return (
-                  <div
-                    key={idx}
-                    style={{
-                      padding: '14px 16px',
-                      borderRadius: '8px',
-                      border: `1px solid ${isTriggered ? pageAccent : theme.border}`,
-                      borderLeft: `4px solid ${isTriggered ? pageAccent : theme.border}`,
-                      background: theme.inputBg,
-                      opacity: isTriggered ? 1 : 0.75
-                    }}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '8px' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                        <span
-                          style={{
-                            padding: '3px 8px',
-                            borderRadius: '4px',
-                            fontSize: '10px',
-                            fontWeight: 'bold',
-                            textTransform: 'uppercase',
-                            border: `1px solid ${isTriggered ? pageAccent : theme.border}`,
-                            color: isTriggered ? pageAccent : theme.textMuted
-                          }}
-                        >
-                          {isTriggered ? 'Schwelle erreicht / aktiv' : `Ab Schwelle ${th.threshold}`}
-                        </span>
-                        <strong style={{ fontSize: '14px', color: theme.textMain }}>{th.title}</strong>
+                    return (
+                      <div
+                        key={idx}
+                        style={{
+                          padding: '14px 16px',
+                          borderRadius: '8px',
+                          border: `1px solid ${isTriggered ? orangeBorder : theme.border}`,
+                          borderLeft: `4px solid ${isTriggered ? orangeAccent : theme.border}`,
+                          background: theme.inputBg,
+                          opacity: isTriggered ? 1 : 0.8
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '8px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                            <span
+                              style={{
+                                padding: '2px 8px',
+                                borderRadius: '5px',
+                                fontSize: '10.5px',
+                                fontWeight: 800,
+                                textTransform: 'uppercase',
+                                background: isTriggered ? orangeSoftBg : 'transparent',
+                                border: `1px solid ${isTriggered ? orangeBorder : theme.border}`,
+                                color: isTriggered ? orangeAccent : theme.textMuted
+                              }}
+                            >
+                              {isTriggered ? 'Schwelle erreicht / aktiv' : `Ab Schwelle ${th.threshold}`}
+                            </span>
+                            <strong style={{ fontSize: '14px', color: theme.textMain }}>{th.title}</strong>
+                          </div>
+
+                          {isTriggered && (
+                            <button
+                              type="button"
+                              disabled={creatingWiedervorlageId === `${activeMandant.id}_${th.title}`}
+                              onClick={() =>
+                                handleCreateComplianceWiedervorlage(
+                                  th.title,
+                                  th.legalBasis,
+                                  th.obligations.join('\n• '),
+                                  null
+                                )
+                              }
+                              style={outlineBlueBtnStyle}
+                            >
+                              + Als Wiedervorlage-Akte anlegen
+                            </button>
+                          )}
+                        </div>
+
+                        <div style={{ fontSize: '11.5px', color: theme.textMuted, marginBottom: '8px' }}>
+                          Rechtsgrundlagen: <strong>{th.legalBasis}</strong>
+                        </div>
+
+                        <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '12.5px', color: theme.textMain, lineHeight: '1.5' }}>
+                          {th.obligations.map((ob, oIdx) => (
+                            <li key={oIdx} style={{ marginBottom: '4px' }}>
+                              {ob}
+                            </li>
+                          ))}
+                        </ul>
                       </div>
-
-                      {isTriggered && (
-                        <button
-                          type="button"
-                          disabled={creatingWiedervorlageId === `${activeMandant.id}_${th.title}`}
-                          onClick={() =>
-                            handleCreateComplianceWiedervorlage(
-                              th.title,
-                              th.legalBasis,
-                              th.obligations.join('\n• '),
-                              null
-                            )
-                          }
-                          style={outlineAccentBtnStyle}
-                        >
-                          + Als Wiedervorlage-Akte anlegen
-                        </button>
-                      )}
-                    </div>
-
-                    <div style={{ fontSize: '11px', color: theme.textMuted, marginBottom: '8px' }}>
-                      Rechtsgrundlagen: <strong>{th.legalBasis}</strong>
-                    </div>
-
-                    <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '12.5px', color: theme.textMain, lineHeight: '1.5' }}>
-                      {th.obligations.map((ob, oIdx) => (
-                        <li key={oIdx} style={{ marginBottom: '4px' }}>
-                          {ob}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                );
-              })}
+                    );
+                  })}
                 </div>
               </div>
             )}
           </div>
 
-          {/* --- SEKTION 3: UNTERJÄHRIGER BEHÖRDEN-, ABGABEN- & FRISTEN-TICKER (EINGEKLAPPT AM START) --- */}
-          <div data-help="compliance_ticker_3" style={{ ...panelStyle, padding: openSections.sec3 ? '20px' : '14px 20px' }}>
+          {/* --- SEKTION 3: UNTERJÄHRIGER BEHÖRDEN-, ABGABEN- & FRISTEN-TICKER --- */}
+          <div data-help="compliance_ticker_3" style={{ ...panelStyle, border: `1px solid ${openSections.sec3 ? accentBlue : theme.border}`, padding: openSections.sec3 ? '20px' : '14px 20px' }}>
             <div
               onClick={() => toggleSection('sec3')}
               style={{
@@ -1094,7 +1122,7 @@ export default function ComplianceRadar({
               }}
             >
               <h3 style={{ margin: 0, color: theme.textMain, fontSize: '16px', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Icon name="folder" size={18} style={{ color: pageAccent }} />
+                <Icon name="folder" size={18} style={{ color: accentBlue }} />
                 <span>3. Unterjähriger Behörden-, Abgaben- &amp; Fristen-Ticker ({applicableDeadlines.length})</span>
               </h3>
 
@@ -1107,7 +1135,7 @@ export default function ComplianceRadar({
                 style={getSectionToggleBtnStyle(openSections.sec3)}
               >
                 <span>{openSections.sec3 ? 'Zuklappen' : 'Anzeigen'}</span>
-                <Icon name={openSections.sec3 ? 'down' : 'right'} size={16} />
+                <Icon name={openSections.sec3 ? 'down' : 'right'} size={15} />
               </button>
             </div>
 
@@ -1121,7 +1149,7 @@ export default function ComplianceRadar({
                     <button
                       type="button"
                       onClick={() => setShowFutureDeadlinesOver90d(!showFutureDeadlinesOver90d)}
-                      style={outlineAccentBtnStyle}
+                      style={outlineBlueBtnStyle}
                     >
                       {showFutureDeadlinesOver90d
                         ? 'Nur 3-Monats-Vorlauf (<= 90 Tage) anzeigen'
@@ -1132,83 +1160,89 @@ export default function ComplianceRadar({
 
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '12px' }}>
                   {applicableDeadlines.map((dl) => {
-                const isUrgent = dl.daysLeft <= 30;
-                const lockKey = `${activeMandant.id}_${dl.title}`;
+                    const isOverdue = dl.daysLeft <= 0;
+                    const isNotice = !isOverdue && dl.daysLeft <= 30;
+                    const lockKey = `${activeMandant.id}_${dl.title}`;
+                    const leftBarColor = isOverdue ? dangerRed : isNotice ? orangeAccent : accentBlue;
+                    const badgeColor = isOverdue ? dangerRed : isNotice ? orangeAccent : accentBlue;
+                    const badgeBorder = isOverdue ? dangerBorder : isNotice ? orangeBorder : theme.border;
+                    const badgeBg = isOverdue ? (isDarkMode ? 'rgba(239, 68, 68, 0.14)' : '#FEF2F2') : isNotice ? orangeSoftBg : softBlueBg;
 
-                return (
-                  <div
-                    key={dl.id}
-                    style={{
-                      padding: '14px 16px',
-                      borderRadius: '8px',
-                      border: `1px solid ${isUrgent ? theme.warningBorder : theme.border}`,
-                      borderLeft: `4px solid ${isUrgent ? theme.warningBorder : pageAccent}`,
-                      background: theme.inputBg,
-                      display: 'flex',
-                      flexDirection: 'column',
-                      justifyContent: 'space-between',
-                      gap: '10px'
-                    }}
-                  >
-                    <div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '6px' }}>
-                        <span
-                          style={{
-                            fontSize: '10px',
-                            fontWeight: 'bold',
-                            padding: '2px 7px',
-                            borderRadius: '4px',
-                            border: `1px solid ${isUrgent ? theme.warningBorder : pageAccent}`,
-                            color: isUrgent ? theme.warningBorder : pageAccent
-                          }}
-                        >
-                          {dl.cycle === 'MONTHLY' ? 'MONATLICH' : `JÄHRLICH (${dl.formattedDate})`} • NOCH {dl.daysLeft} TAGE
-                        </span>
-                        <span style={{ fontSize: '11px', fontWeight: 'bold', color: theme.textMuted }}>
-                          Frist: {dl.formattedDate}
-                        </span>
-                      </div>
-
-                      <div style={{ fontSize: '14px', fontWeight: 'bold', color: theme.textMain, marginBottom: '4px' }}>
-                        {dl.title}
-                      </div>
-                      <div style={{ fontSize: '11px', color: theme.textMuted, marginBottom: '6px' }}>
-                        Rechtsnorm: {dl.legalBasis} {dl.dueRule ? `| Regel: ${dl.dueRule}` : ''}
-                      </div>
-                      <div style={{ fontSize: '12px', color: theme.textMain, lineHeight: '1.45' }}>
-                        {dl.warningText}
-                      </div>
-                    </div>
-
-                    <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '6px' }}>
-                      <button
-                        type="button"
-                        disabled={creatingWiedervorlageId === lockKey}
-                        onClick={() =>
-                          handleCreateComplianceWiedervorlage(
-                            dl.title,
-                            dl.legalBasis,
-                            dl.warningText,
-                            dl.isoDate
-                          )
-                        }
-                        style={isUrgent ? outlineDangerBtnStyle : outlineAccentBtnStyle}
+                    return (
+                      <div
+                        key={dl.id}
+                        style={{
+                          padding: '14px 16px',
+                          borderRadius: '8px',
+                          border: `1px solid ${theme.border}`,
+                          borderLeft: `4px solid ${leftBarColor}`,
+                          background: theme.inputBg,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          justifyContent: 'space-between',
+                          gap: '10px'
+                        }}
                       >
-                        {creatingWiedervorlageId === lockKey
-                          ? 'Lege Akte an...'
-                          : '+ Als Wiedervorlage-Akte übernehmen'}
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
+                        <div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '6px' }}>
+                            <span
+                              style={{
+                                fontSize: '10.5px',
+                                fontWeight: 800,
+                                padding: '2px 8px',
+                                borderRadius: '5px',
+                                background: badgeBg,
+                                border: `1px solid ${badgeBorder}`,
+                                color: badgeColor
+                              }}
+                            >
+                              {dl.cycle === 'MONTHLY' ? 'MONATLICH' : `JÄHRLICH (${dl.formattedDate})`} • {isOverdue ? 'FÄLLIG / ÜBERFÄLLIG' : `NOCH ${dl.daysLeft} TAGE`}
+                            </span>
+                            <span style={{ fontSize: '11.5px', fontWeight: 700, color: theme.textMuted }}>
+                              Frist: {dl.formattedDate}
+                            </span>
+                          </div>
+
+                          <div style={{ fontSize: '14px', fontWeight: 800, color: theme.textMain, marginBottom: '4px' }}>
+                            {dl.title}
+                          </div>
+                          <div style={{ fontSize: '11.5px', color: theme.textMuted, marginBottom: '6px' }}>
+                            Rechtsnorm: {dl.legalBasis} {dl.dueRule ? `| Regel: ${dl.dueRule}` : ''}
+                          </div>
+                          <div style={{ fontSize: '12px', color: theme.textMain, lineHeight: '1.45' }}>
+                            {dl.warningText}
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '6px' }}>
+                          <button
+                            type="button"
+                            disabled={creatingWiedervorlageId === lockKey}
+                            onClick={() =>
+                              handleCreateComplianceWiedervorlage(
+                                dl.title,
+                                dl.legalBasis,
+                                dl.warningText,
+                                dl.isoDate
+                              )
+                            }
+                            style={isOverdue ? outlineDangerBtnStyle : outlineBlueBtnStyle}
+                          >
+                            {creatingWiedervorlageId === lockKey
+                              ? 'Lege Akte an...'
+                              : '+ Als Wiedervorlage-Akte übernehmen'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}
           </div>
 
-          {/* --- SEKTION 4: 1-KLICK-BOARDROOM & BESCHLUSS-GENERATOR (EINGEKLAPPT AM START) --- */}
-          <div data-help="compliance_boardroom_4" style={{ ...panelStyle, padding: openSections.sec4 ? '20px' : '14px 20px', width: '100%' }}>
+          {/* --- SEKTION 4: 1-KLICK-BOARDROOM & BESCHLUSS-GENERATOR --- */}
+          <div data-help="compliance_boardroom_4" style={{ ...panelStyle, border: `1px solid ${openSections.sec4 ? accentBlue : theme.border}`, padding: openSections.sec4 ? '20px' : '14px 20px', width: '100%' }}>
             <div
               onClick={() => toggleSection('sec4')}
               style={{
@@ -1222,7 +1256,7 @@ export default function ComplianceRadar({
               }}
             >
               <h3 style={{ margin: 0, color: theme.textMain, fontSize: '16px', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Icon name="cabinet" size={18} style={{ color: pageAccent }} />
+                <Icon name="cabinet" size={18} style={{ color: accentBlue }} />
                 <span>4. 1-Klick-Boardroom, Einladungs- &amp; Beschluss-Generator</span>
               </h3>
 
@@ -1235,7 +1269,7 @@ export default function ComplianceRadar({
                 style={getSectionToggleBtnStyle(openSections.sec4)}
               >
                 <span>{openSections.sec4 ? 'Zuklappen' : 'Anzeigen'}</span>
-                <Icon name={openSections.sec4 ? 'down' : 'right'} size={16} />
+                <Icon name={openSections.sec4 ? 'down' : 'right'} size={15} />
               </button>
             </div>
 
