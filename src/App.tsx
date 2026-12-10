@@ -3,11 +3,14 @@ import { supabase } from './supabaseClient'
 // @ts-ignore
 import Dashboard from './Dashboard'
 // @ts-ignore
+import Icon from './Icon'
+// @ts-ignore
 import LegalModal, { applyCockpitA11yPreferences } from './LegalModal'
 // @ts-ignore
 import { getActiveLegalOperator } from './config/sonarLegalConfig'
 import OrganSecurityGate from './OrganSecurityGate'
 import LegalAcceptanceGate from './LegalAcceptanceGate'
+
 export default function App() {
   const [session, setSession] = useState<any>(null)
   const [email, setEmail] = useState('')
@@ -414,29 +417,51 @@ export default function App() {
   if (session && !setupToken) {
     return (
       <OrganSecurityGate session={session}>
-      <LegalAcceptanceGate session={session}>
-            <Dashboard session={session} />
-          </LegalAcceptanceGate>
+        <LegalAcceptanceGate session={session}>
+          <Dashboard session={session} />
+        </LegalAcceptanceGate>
       </OrganSecurityGate>
     )
   }
 
+  // --- STUFE 6.4b: EINHEITLICHES SONAR PAPIER-WEISS- & 3-FARBEN-DESIGN FÜR LOGIN, DEMO-ANFRAGE & AKTIVIERUNG ---
   const legalOperator = getActiveLegalOperator()
+  const colors = {
+    pageBg: '#F4F3EE',
+    cardBg: '#FDFCF9',
+    inputBg: '#F9F8F4',
+    border: '#D5D9E0',
+    inputBorder: '#CBD5E1',
+    textMain: '#0B1329',
+    textMuted: '#475569',
+    primaryBlue: '#0F3D6E',
+    primaryBlueHover: '#0B2B4E',
+    softBlueBg: '#EBF4FC',
+    softBlueBorder: '#B8D4EE',
+    orangeAccent: '#C2410C',
+    orangeSoftBg: '#FFF7ED',
+    orangeBorder: '#FDBA74',
+    dangerRed: '#DC2626',
+    dangerSoftBg: '#FEF2F2',
+    dangerBorder: '#FCA5A5',
+    dangerText: '#991B1B'
+  }
+
   const loginModalTheme = {
-    cardBg: '#0f172a',
-    inputBg: '#020617',
-    border: '#1e293b',
-    textMain: '#ffffff',
-    textMuted: '#94a3b8'
+    cardBg: colors.cardBg,
+    inputBg: colors.inputBg,
+    border: colors.border,
+    textMain: colors.textMain,
+    textMuted: colors.textMuted
   }
 
   const inputBaseStyle = {
     padding: '12px 14px',
     width: '100%',
     borderRadius: '8px',
-    border: '1px solid #475569',
-    backgroundColor: '#020617',
-    color: '#ffffff',
+    border: `1px solid ${colors.inputBorder}`,
+    backgroundColor: colors.inputBg,
+    color: colors.textMain,
     fontSize: '14px',
     outline: 'none',
     boxSizing: 'border-box' as const
@@ -444,20 +469,21 @@ export default function App() {
 
   const labelBaseStyle = {
     display: 'block',
-    fontSize: '11px',
-    fontWeight: 'bold' as const,
-    color: '#cbd5e1',
+    fontSize: '11.5px',
+    fontWeight: 700,
+    color: colors.textMuted,
     marginBottom: '6px',
-    textTransform: 'uppercase' as const
+    textTransform: 'uppercase' as const,
+    letterSpacing: '0.02em'
   }
 
   const footerBtnStyle = {
     background: 'transparent',
     border: 'none',
-    color: '#00e5ff',
+    color: colors.primaryBlue,
     cursor: 'pointer',
     fontSize: '11.5px',
-    fontWeight: 'bold' as const,
+    fontWeight: 700,
     padding: '2px 0',
     textDecoration: 'underline'
   }
@@ -479,31 +505,46 @@ export default function App() {
       alignItems: 'center',
       minHeight: '100vh',
       padding: '24px 16px 18px',
-      backgroundColor: '#020617',
-      color: '#ffffff',
-      fontFamily: 'system-ui, -apple-system, sans-serif',
+      backgroundColor: colors.pageBg,
+      color: colors.textMain,
+      fontFamily: "'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
       boxSizing: 'border-box'
     }}>
       <style>{`
+        html, body, #root {
+          margin: 0 !important;
+          padding: 0 !important;
+          width: 100% !important;
+          min-height: 100vh !important;
+          background-color: #F4F3EE !important;
+          color: #0B1329;
+        }
         .sonar-login-skip {
           position: fixed;
           top: -120px;
           left: 16px;
           z-index: 10200;
-          background: #0f172a;
-          color: #ffffff;
-          border: 2px solid #00e5ff;
+          background: #0F3D6E;
+          color: #FFFFFF;
+          border: 2px solid #0B1329;
           padding: 10px 16px;
           border-radius: 8px;
           font-size: 13.5px;
           font-weight: 800;
           text-decoration: none;
-          box-shadow: 0 10px 25px rgba(0, 0, 0, 0.65);
+          box-shadow: 0 10px 25px rgba(15, 61, 110, 0.25);
           transition: top 0.15s ease;
         }
         .sonar-login-skip:focus,
         .sonar-login-skip:focus-visible {
           top: 12px;
+        }
+        .sonar-login-input:focus {
+          border-color: #0F3D6E !important;
+          box-shadow: 0 0 0 3px rgba(15, 61, 110, 0.12);
+        }
+        .sonar-login-submit:hover:not(:disabled) {
+          background-color: #0B2B4E !important;
         }
       `}</style>
 
@@ -519,8 +560,8 @@ export default function App() {
         legalModalTab={legalModalTab}
         setLegalModalTab={setLegalModalTab}
         theme={loginModalTheme}
-        activeColor="#00e5ff"
-        isDarkMode={true}
+        activeColor={colors.primaryBlue}
+        isDarkMode={false}
       />
 
       <div style={{ flex: '1 0 auto', display: 'flex', alignItems: 'center', justifyContent: 'center', width: '100%' }}>
@@ -529,11 +570,12 @@ export default function App() {
           tabIndex={-1}
           aria-labelledby="sonar-login-heading"
           style={{
-            background: '#0f172a',
-            border: '1px solid #1e293b',
+            background: colors.cardBg,
+            border: `1px solid ${colors.border}`,
+            borderTop: `3px solid ${colors.primaryBlue}`,
             padding: isMobile ? '24px 20px' : '34px 32px',
-            borderRadius: '16px',
-            boxShadow: '0 20px 40px rgba(0, 0, 0, 0.6)',
+            borderRadius: '14px',
+            boxShadow: '0 14px 36px rgba(15, 61, 110, 0.08)',
             width: '100%',
             maxWidth: '480px',
             textAlign: 'center',
@@ -542,15 +584,13 @@ export default function App() {
           }}
         >
           {/* Branding Header */}
-          <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '10px', marginBottom: '8px' }}>
-            <span aria-hidden="true" style={{ fontSize: '24px', fontWeight: 'bold', color: '#00e5ff', letterSpacing: '1px' }}>
-              ((o))
-            </span>
-            <h1 id="sonar-login-heading" style={{ margin: 0, fontSize: '22px', fontWeight: 'bold', color: '#ffffff', letterSpacing: '0.5px' }}>
+          <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '10px', marginBottom: '6px' }}>
+            <Icon name="signal" size={26} style={{ color: colors.primaryBlue, flexShrink: 0 }} />
+            <h1 id="sonar-login-heading" style={{ margin: 0, fontSize: '22px', fontWeight: 800, color: colors.textMain, letterSpacing: '0.02em' }}>
               SONAR COCKPIT
             </h1>
           </div>
-          <p style={{ margin: '0 0 18px 0', fontSize: '13px', color: '#cbd5e1' }}>
+          <p style={{ margin: '0 0 20px 0', fontSize: '13px', color: colors.textMuted, fontWeight: 500 }}>
             KI-gestütztes Unternehmens-, Dokumenten- &amp; Compliance-System
           </p>
 
@@ -560,20 +600,22 @@ export default function App() {
               role="status"
               aria-live="polite"
               style={{
-                marginBottom: '20px',
+                marginBottom: '18px',
                 padding: '12px 14px',
                 borderRadius: '10px',
-                backgroundColor: 'rgba(56, 189, 248, 0.14)',
-                border: '1.5px solid #38bdf8',
-                color: '#e0f2fe',
+                backgroundColor: colors.softBlueBg,
+                border: `1px solid ${colors.softBlueBorder}`,
+                borderLeft: `4px solid ${colors.primaryBlue}`,
+                color: colors.textMain,
                 fontSize: '12.5px',
-                fontWeight: 600,
+                fontWeight: 500,
                 textAlign: 'left',
-                lineHeight: '1.5'
+                lineHeight: 1.5
               }}
             >
-              <div style={{ color: '#7dd3fc', fontWeight: 900, fontSize: '11.5px', textTransform: 'uppercase', letterSpacing: '0.4px', marginBottom: '4px' }}>
-                🛡️ Sicherheits-Wartungsfenster aktiv
+              <div style={{ color: colors.primaryBlue, fontWeight: 800, fontSize: '11.5px', textTransform: 'uppercase', letterSpacing: '0.03em', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <Icon name="shield" size={14} />
+                <span>Sicherheits-Wartungsfenster aktiv</span>
               </div>
               <div>
                 {defconNotice ||
@@ -582,33 +624,35 @@ export default function App() {
             </div>
           )}
 
-          {/* GLOBALER WARTUNGS- & UPDATE-HINWEIS (STEUERBAR IM ADMIN SUPPORT-CENTER) */}
+          {/* GLOBALER WARTUNGS- & UPDATE-HINWEIS (WEBSEITEN-ORANGE) */}
           {maintenanceActive && (
             <div
               role="status"
               aria-live="polite"
               style={{
-                marginBottom: '20px',
+                marginBottom: '18px',
                 padding: '12px 14px',
                 borderRadius: '10px',
-                backgroundColor: 'rgba(245, 158, 11, 0.14)',
-                border: '1.5px solid #f59e0b',
-                color: '#fde68a',
+                backgroundColor: colors.orangeSoftBg,
+                border: `1px solid ${colors.orangeBorder}`,
+                borderLeft: `4px solid ${colors.orangeAccent}`,
+                color: colors.textMain,
                 fontSize: '12.5px',
-                fontWeight: 600,
+                fontWeight: 500,
                 textAlign: 'left',
-                lineHeight: '1.5'
+                lineHeight: 1.5
               }}
             >
-              <div style={{ color: '#fbbf24', fontWeight: 900, fontSize: '11.5px', textTransform: 'uppercase', letterSpacing: '0.4px', marginBottom: '4px' }}>
-                ⚠ Aktueller System- &amp; Update-Hinweis
+              <div style={{ color: colors.orangeAccent, fontWeight: 800, fontSize: '11.5px', textTransform: 'uppercase', letterSpacing: '0.03em', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <Icon name="alert" size={14} />
+                <span>Aktueller System- &amp; Update-Hinweis</span>
               </div>
               <div>{maintenanceMessage}</div>
             </div>
           )}
 
           {setupChecking ? (
-            <div role="status" aria-live="polite" style={{ padding: '26px 12px', color: '#00e5ff', fontSize: '14px', fontWeight: 'bold' }}>
+            <div role="status" aria-live="polite" style={{ padding: '26px 12px', color: colors.primaryBlue, fontSize: '14px', fontWeight: 700 }}>
               Prüfe persönlichen Aktivierungslink...
             </div>
           ) : setupToken && setupValid ? (
@@ -617,13 +661,13 @@ export default function App() {
               <div style={{
                 padding: '12px 14px',
                 borderRadius: '10px',
-                backgroundColor: 'rgba(0, 229, 255, 0.08)',
-                border: '1px solid rgba(0, 229, 255, 0.35)',
-                color: '#e2e8f0',
+                backgroundColor: colors.softBlueBg,
+                border: `1px solid ${colors.softBlueBorder}`,
+                color: colors.textMain,
                 fontSize: '13px',
-                lineHeight: '1.5'
+                lineHeight: 1.5
               }}>
-                <div style={{ color: '#00e5ff', fontWeight: 'bold', marginBottom: '4px' }}>
+                <div style={{ color: colors.primaryBlue, fontWeight: 800, marginBottom: '4px' }}>
                   Zugangs-Aktivierung{setupName ? ` für ${setupName}` : ''}{setupFirma ? ` (${setupFirma})` : ''}
                 </div>
                 <div>
@@ -641,7 +685,7 @@ export default function App() {
                   autoComplete="username"
                   value={setupEmail}
                   readOnly
-                  style={{ ...inputBaseStyle, opacity: 0.75, cursor: 'not-allowed' }}
+                  style={{ ...inputBaseStyle, opacity: 0.72, cursor: 'not-allowed' }}
                 />
               </div>
 
@@ -651,6 +695,7 @@ export default function App() {
                 </label>
                 <input
                   id="sonar-setup-pwd"
+                  className="sonar-login-input"
                   type="password"
                   autoComplete="new-password"
                   required
@@ -669,6 +714,7 @@ export default function App() {
                 </label>
                 <input
                   id="sonar-setup-pwd-confirm"
+                  className="sonar-login-input"
                   type="password"
                   autoComplete="new-password"
                   required
@@ -685,11 +731,12 @@ export default function App() {
                 <div role="alert" aria-live="assertive" style={{
                   padding: '10px 12px',
                   borderRadius: '8px',
-                  backgroundColor: 'rgba(244, 63, 94, 0.12)',
-                  border: '1px solid #f43f5e',
-                  color: '#fda4af',
+                  backgroundColor: colors.dangerSoftBg,
+                  border: `1px solid ${colors.dangerBorder}`,
+                  color: colors.dangerText,
                   fontSize: '13px',
-                  lineHeight: '1.45'
+                  fontWeight: 600,
+                  lineHeight: 1.45
                 }}>
                   {authError}
                 </div>
@@ -698,19 +745,20 @@ export default function App() {
               <button
                 disabled={loading}
                 type="submit"
+                className="sonar-login-submit"
                 style={{
                   marginTop: '6px',
                   padding: '13px',
                   width: '100%',
-                  backgroundColor: '#10b981',
-                  color: '#020617',
-                  border: 'none',
+                  backgroundColor: colors.primaryBlue,
+                  color: '#FFFFFF',
+                  border: `1px solid ${colors.primaryBlue}`,
                   borderRadius: '8px',
                   cursor: loading ? 'wait' : 'pointer',
-                  fontWeight: 900,
+                  fontWeight: 800,
                   fontSize: '14px',
-                  boxShadow: '0 4px 14px rgba(16, 185, 129, 0.25)',
-                  opacity: loading ? 0.7 : 1
+                  opacity: loading ? 0.7 : 1,
+                  transition: 'background-color 0.15s ease'
                 }}
               >
                 {loading ? 'Speichere Passwort & melde an...' : 'Passwort speichern & im Cockpit starten'}
@@ -729,8 +777,9 @@ export default function App() {
                 style={{
                   background: 'transparent',
                   border: 'none',
-                  color: '#cbd5e1',
+                  color: colors.textMuted,
                   fontSize: '12px',
+                  fontWeight: 600,
                   cursor: 'pointer',
                   textAlign: 'center',
                   textDecoration: 'underline',
@@ -750,10 +799,10 @@ export default function App() {
                   display: 'grid',
                   gridTemplateColumns: '1fr 1fr',
                   gap: '6px',
-                  background: '#020617',
+                  background: colors.softBlueBg,
                   padding: '5px',
                   borderRadius: '10px',
-                  border: '1px solid #1e293b',
+                  border: `1px solid ${colors.softBlueBorder}`,
                   marginBottom: '20px'
                 }}
               >
@@ -768,10 +817,10 @@ export default function App() {
                     border: 'none',
                     cursor: 'pointer',
                     fontSize: '13px',
-                    fontWeight: 'bold',
-                    backgroundColor: loginMode === 'password' ? '#00e5ff' : 'transparent',
-                    color: loginMode === 'password' ? '#020617' : '#cbd5e1',
-                    transition: 'all 0.2s ease'
+                    fontWeight: 800,
+                    backgroundColor: loginMode === 'password' ? colors.primaryBlue : 'transparent',
+                    color: loginMode === 'password' ? '#FFFFFF' : colors.primaryBlue,
+                    transition: 'all 0.15s ease'
                   }}
                 >
                   Unternehmens-Login
@@ -787,10 +836,10 @@ export default function App() {
                     border: 'none',
                     cursor: 'pointer',
                     fontSize: '13px',
-                    fontWeight: 'bold',
-                    backgroundColor: loginMode === 'request' ? '#00e5ff' : 'transparent',
-                    color: loginMode === 'request' ? '#020617' : '#cbd5e1',
-                    transition: 'all 0.2s ease'
+                    fontWeight: 800,
+                    backgroundColor: loginMode === 'request' ? colors.primaryBlue : 'transparent',
+                    color: loginMode === 'request' ? '#FFFFFF' : colors.primaryBlue,
+                    transition: 'all 0.15s ease'
                   }}
                 >
                   Zugang anfragen
@@ -805,6 +854,7 @@ export default function App() {
                   </label>
                   <input
                     id="sonar-auth-email"
+                    className="sonar-login-input"
                     type="email"
                     autoComplete="email"
                     aria-required="true"
@@ -825,11 +875,12 @@ export default function App() {
                         </label>
                         <input
                           id="sonar-req-name"
+                          className="sonar-login-input"
                           type="text"
                           autoComplete="name"
                           required
                           aria-required="true"
-                          placeholder="z.B. Max Mustermann"
+                          placeholder="z. B. Max Mustermann"
                           value={requesterName}
                           onChange={(e) => setRequesterName(e.target.value)}
                           style={inputBaseStyle}
@@ -841,11 +892,12 @@ export default function App() {
                         </label>
                         <input
                           id="sonar-req-firma"
+                          className="sonar-login-input"
                           type="text"
                           autoComplete="organization"
                           required
                           aria-required="true"
-                          placeholder="z.B. Muster GmbH"
+                          placeholder="z. B. Muster GmbH"
                           value={requesterFirma}
                           onChange={(e) => setRequesterFirma(e.target.value)}
                           style={inputBaseStyle}
@@ -860,11 +912,12 @@ export default function App() {
                         </label>
                         <input
                           id="sonar-req-phone"
+                          className="sonar-login-input"
                           type="tel"
                           autoComplete="tel"
                           required
                           aria-required="true"
-                          placeholder="z.B. +49 170 1234567"
+                          placeholder="z. B. +49 170 1234567"
                           value={requesterTelefon}
                           onChange={(e) => setRequesterTelefon(e.target.value)}
                           style={inputBaseStyle}
@@ -876,9 +929,10 @@ export default function App() {
                         </label>
                         <input
                           id="sonar-req-web"
+                          className="sonar-login-input"
                           type="text"
                           autoComplete="url"
-                          placeholder="z.B. www.unternehmen.de"
+                          placeholder="z. B. www.unternehmen.de"
                           value={requesterWebseite}
                           onChange={(e) => setRequesterWebseite(e.target.value)}
                           style={inputBaseStyle}
@@ -895,6 +949,7 @@ export default function App() {
                     </label>
                     <input
                       id="sonar-auth-password"
+                      className="sonar-login-input"
                       type="password"
                       autoComplete="current-password"
                       aria-required="true"
@@ -911,12 +966,13 @@ export default function App() {
                   <div role="alert" aria-live="assertive" style={{
                     padding: '10px 12px',
                     borderRadius: '8px',
-                    backgroundColor: 'rgba(244, 63, 94, 0.12)',
-                    border: '1px solid #f43f5e',
-                    color: '#fda4af',
+                    backgroundColor: colors.dangerSoftBg,
+                    border: `1px solid ${colors.dangerBorder}`,
+                    color: colors.dangerText,
                     fontSize: '13px',
+                    fontWeight: 600,
                     textAlign: 'left',
-                    lineHeight: '1.45'
+                    lineHeight: 1.45
                   }}>
                     {authError}
                   </div>
@@ -926,12 +982,13 @@ export default function App() {
                   <div role="status" aria-live="polite" style={{
                     padding: '12px 14px',
                     borderRadius: '8px',
-                    backgroundColor: 'rgba(16, 185, 129, 0.12)',
-                    border: '1px solid #10b981',
-                    color: '#6ee7b7',
+                    backgroundColor: colors.softBlueBg,
+                    border: `1px solid ${colors.softBlueBorder}`,
+                    color: colors.primaryBlue,
                     fontSize: '13px',
+                    fontWeight: 600,
                     textAlign: 'left',
-                    lineHeight: '1.45'
+                    lineHeight: 1.45
                   }}>
                     {authNotice}
                   </div>
@@ -940,19 +997,20 @@ export default function App() {
                 <button
                   disabled={loading}
                   type="submit"
+                  className="sonar-login-submit"
                   style={{
                     marginTop: '6px',
                     padding: '13px',
                     width: '100%',
-                    backgroundColor: '#00e5ff',
-                    color: '#020617',
-                    border: 'none',
+                    backgroundColor: colors.primaryBlue,
+                    color: '#FFFFFF',
+                    border: `1px solid ${colors.primaryBlue}`,
                     borderRadius: '8px',
                     cursor: loading ? 'wait' : 'pointer',
-                    fontWeight: 'bold',
+                    fontWeight: 800,
                     fontSize: '14px',
-                    boxShadow: '0 4px 14px rgba(0, 229, 255, 0.25)',
-                    opacity: loading ? 0.7 : 1
+                    opacity: loading ? 0.7 : 1,
+                    transition: 'background-color 0.15s ease'
                   }}
                 >
                   {loading
@@ -964,7 +1022,7 @@ export default function App() {
               </form>
 
               {loginMode === 'request' && (
-                <p style={{ marginTop: '14px', marginBottom: 0, fontSize: '12px', color: '#94a3b8', lineHeight: '1.5' }}>
+                <p style={{ marginTop: '14px', marginBottom: 0, fontSize: '12px', color: colors.textMuted, lineHeight: 1.5 }}>
                   Reines B2B-Angebot (§ 14 BGB). Nach kurzer Prüfung Ihrer Anfrage erhalten Sie einen persönlichen Aktivierungslink per E-Mail (Hinweise unter{' '}
                   <button
                     type="button"
@@ -984,19 +1042,19 @@ export default function App() {
                 style={{
                   marginTop: '20px',
                   paddingTop: '14px',
-                  borderTop: '1px solid #1e293b',
+                  borderTop: `1px solid ${colors.border}`,
                   display: 'grid',
                   gridTemplateColumns: '1fr 1fr',
                   gap: '8px',
                   textAlign: 'left',
-                  fontSize: '11px',
-                  color: '#94a3b8'
+                  fontSize: '11.5px',
+                  color: colors.textMuted
                 }}
               >
-                <div>✓ <strong style={{ color: '#e2e8f0' }}>Privacy-Shield</strong> (PII-Maskierung)</div>
-                <div>✓ <strong style={{ color: '#e2e8f0' }}>Mandantenisoliert</strong> (RLS &amp; TLS)</div>
-                <div>✓ <strong style={{ color: '#e2e8f0' }}>DSGVO &amp; KI-VO</strong> (0 Tracker)</div>
-                <div>✓ <strong style={{ color: '#e2e8f0' }}>WCAG 2.1 AA</strong> orientiert</div>
+                <div>✓ <strong style={{ color: colors.textMain }}>Privacy-Shield</strong> (PII-Maskierung)</div>
+                <div>✓ <strong style={{ color: colors.textMain }}>Mandantenisoliert</strong> (RLS &amp; TLS)</div>
+                <div>✓ <strong style={{ color: colors.textMain }}>DSGVO &amp; KI-VO</strong> (0 Tracker)</div>
+                <div>✓ <strong style={{ color: colors.textMain }}>WCAG 2.1 AA</strong> orientiert</div>
               </div>
             </>
           )}
@@ -1010,17 +1068,19 @@ export default function App() {
           maxWidth: '920px',
           marginTop: '24px',
           paddingTop: '14px',
-          borderTop: '1px solid #1e293b',
+          borderTop: `1px solid ${colors.border}`,
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
           flexWrap: 'wrap',
           gap: '10px',
           fontSize: '11.5px',
-          color: '#94a3b8'
+          color: colors.textMuted
         }}
       >
-        <span>{legalOperator?.footerCopyrightLine || '© 2026 SONAR Cockpit'}</span>
+        <span style={{ fontWeight: 600, color: colors.textMain }}>
+          {legalOperator?.footerCopyrightLine || '© 2026 SONAR Cockpit'}
+        </span>
 
         <nav aria-label="Rechtliche Hinweise und Barrierefreiheit" style={{ display: 'flex', gap: '14px', flexWrap: 'wrap', alignItems: 'center' }}>
           <button type="button" onClick={() => setLegalModalTab('impressum')} style={footerBtnStyle}>
