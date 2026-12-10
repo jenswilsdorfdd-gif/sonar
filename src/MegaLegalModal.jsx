@@ -173,19 +173,18 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
     };
   }, [isOpen]);
 
-  // Erkennt automatisch, ob das vordere Cockpit im Hell- oder Dunkel-Modus steht
+  // Erkennt automatisch, ob das vordere Cockpit im Papier-Weiß-Light-Mode oder Schiefer-Dark-Mode steht
   useEffect(() => {
-    if (theme && theme.cardBg) {
-      const bg = String(theme.cardBg).toLowerCase();
-      const isLightTheme = bg.includes("#fff") || bg.includes("#f") || bg.includes("255");
+    if (theme && theme.bg) {
+      const bg = String(theme.bg).toLowerCase();
+      const detectedDark = bg === "#121722" || bg === "#020617" || bg.includes("18, 23, 34");
+      setIsDark(detectedDark);
+    } else if (theme && theme.cardBg) {
+      const cbg = String(theme.cardBg).toLowerCase();
+      const isLightTheme = cbg.includes("#fff") || cbg.includes("#fdf") || cbg.includes("#f4") || cbg.includes("255");
       setIsDark(!isLightTheme);
-    } else if (typeof document !== "undefined" && document.body) {
-      const bodyBg = window.getComputedStyle(document.body).backgroundColor || "";
-      if (bodyBg.includes("255, 255, 255") || bodyBg.includes("248, 250, 252")) {
-        setIsDark(false);
-      } else {
-        setIsDark(true);
-      }
+    } else {
+      setIsDark(false);
     }
   }, [theme, isOpen]);
 
@@ -1437,27 +1436,67 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
 
   if (!isOpen) return null;
 
-  const bgModal = isDark ? "bg-slate-900" : "bg-white";
-  const borderModal = isDark ? "border-slate-700" : "border-slate-300";
-  const bgHeader = isDark ? "bg-slate-950" : "bg-slate-100";
-  const borderHeader = isDark ? "border-slate-800" : "border-slate-300";
-  const textTitle = isDark ? "text-white" : "text-slate-900";
-  const textSub = isDark ? "text-slate-400" : "text-slate-600";
-  const bgChatArea = isDark ? "bg-slate-900" : "bg-slate-50";
-  const bgCard = isDark
-    ? "bg-slate-950 border-slate-800 text-slate-100"
-    : "bg-white border-slate-300 text-slate-900";
-  const bgFooter = isDark ? "bg-slate-950" : "bg-slate-100";
-  const inputBg = isDark
-    ? "bg-slate-900 border-slate-700 text-white placeholder-slate-400"
-    : "bg-white border-slate-300 text-slate-900 placeholder-slate-500";
+  // Striktes SONAR-3-Farben-System (Papier-Weiß / Schiefer-Anthrazit, Dunkelblau, Hellblau, Webseiten-Orange; Rot nur Warnhinweis/Gefahr)
+  const palette = isDark
+    ? {
+        backdrop: "rgba(11, 19, 41, 0.72)",
+        modalBg: "#121722",
+        headerBg: "#1B2230",
+        surfaceBg: "#141A26",
+        cardBg: "#1B2230",
+        border: "#2D3748",
+        textMain: "#E8ECF2",
+        textMuted: "#94A3B8",
+        primaryBlue: "#1E4F8A",
+        accentBlue: "#38BDF8",
+        softBlueBg: "rgba(56, 189, 248, 0.12)",
+        softBlueBorder: "rgba(56, 189, 248, 0.45)",
+        orangeAccent: "#F97316",
+        orangeSoftBg: "rgba(249, 115, 22, 0.12)",
+        orangeBorder: "rgba(249, 115, 22, 0.45)",
+        dangerRed: "#DC2626",
+        dangerSoftBg: "rgba(220, 38, 38, 0.16)",
+        dangerText: "#FCA5A5"
+      }
+    : {
+        backdrop: "rgba(11, 19, 41, 0.58)",
+        modalBg: "#F4F3EE",
+        headerBg: "#FDFCF9",
+        surfaceBg: "#F4F3EE",
+        cardBg: "#FDFCF9",
+        border: "#D5D9E0",
+        textMain: "#0B1329",
+        textMuted: "#475569",
+        primaryBlue: "#0F3D6E",
+        accentBlue: "#0F3D6E",
+        softBlueBg: "#EBF4FC",
+        softBlueBorder: "#93C5FD",
+        orangeAccent: "#C2410C",
+        orangeSoftBg: "#FFF7ED",
+        orangeBorder: "#FDBA74",
+        dangerRed: "#DC2626",
+        dangerSoftBg: "#FEF2F2",
+        dangerText: "#991B1B"
+      };
 
-  const headerBtnBase =
-    "h-[32px] sm:h-[34px] px-2.5 sm:px-3 rounded-md text-[11px] sm:text-xs font-bold border transition flex items-center justify-center gap-1.5 whitespace-nowrap";
-  const headerBtnInactive = isDark
-    ? "bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800 hover:text-white"
-    : "bg-white border-slate-300 text-slate-700 hover:bg-slate-200";
-  const headerBtnActive = "bg-[#0ea5e9] border-[#0ea5e9] text-slate-950 font-extrabold";
+  const getHeaderBtnStyle = (active = false, disabledBtn = false) => ({
+    height: isMobileScreen ? "32px" : "34px",
+    padding: isMobileScreen ? "0 10px" : "0 12px",
+    borderRadius: "8px",
+    fontSize: isMobileScreen ? "11px" : "12px",
+    fontWeight: 700,
+    border: `1px solid ${active ? palette.primaryBlue : palette.border}`,
+    backgroundColor: active ? palette.primaryBlue : palette.cardBg,
+    color: active ? "#FFFFFF" : disabledBtn ? palette.textMuted : palette.textMain,
+    cursor: disabledBtn ? "not-allowed" : "pointer",
+    opacity: disabledBtn ? 0.55 : 1,
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: "6px",
+    whiteSpace: "nowrap",
+    transition: "all 0.15s ease"
+  });
 
   const displayMandantName =
     dossier?.unsere_firma || (isPrimaryOwner ? "Jens Wilsdorf" : sessionUserMeta?.firma || "Unternehmen");
@@ -1474,7 +1513,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
     { id: 4, title: "4. Endfreigabe", shortTitle: "4. Freigabe", desc: "Qualitätsabnahme für das Cockpit" }
   ];
 
-  const allFourGreen = !isLoading && liveStage === 5 && isJudgeApproved;
+  const allFourApproved = !isLoading && liveStage === 5 && isJudgeApproved;
   const visibleChatMessages = messages.filter(
     (m, idx) =>
       !(
@@ -1497,47 +1536,117 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
 
   return (
     <div
-      style={desktopHelpSplitActive ? { right: "33.333%" } : undefined}
-      className="fixed inset-y-0 left-0 right-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-1.5 sm:p-4"
+      data-sonar-modal-root="true"
+      style={{
+        position: "fixed",
+        top: 0,
+        bottom: 0,
+        left: 0,
+        right: desktopHelpSplitActive ? "33.333%" : 0,
+        zIndex: 50,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        backgroundColor: palette.backdrop,
+        backdropFilter: "blur(3px)",
+        padding: isMobileScreen ? "6px" : "16px",
+        boxSizing: "border-box"
+      }}
     >
       <div
-        className={`flex flex-col w-full max-w-6xl h-[96dvh] sm:h-[94vh] max-h-[96dvh] ${bgModal} border ${borderModal} rounded-xl shadow-2xl overflow-hidden`}
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          width: "100%",
+          maxWidth: "1152px",
+          height: isMobileScreen ? "96dvh" : "94vh",
+          maxHeight: "96dvh",
+          backgroundColor: palette.modalBg,
+          color: palette.textMain,
+          border: `1.5px solid ${palette.accentBlue}`,
+          borderRadius: "14px",
+          boxShadow: isDark ? "0 24px 60px rgba(0, 0, 0, 0.55)" : "0 20px 50px rgba(11, 19, 41, 0.22)",
+          overflow: "hidden"
+        }}
       >
         {/* 1. HEADER */}
         <div
-          className={`flex flex-wrap items-center justify-between gap-2 px-3.5 sm:px-6 py-2.5 sm:py-3.5 border-b ${borderHeader} ${bgHeader} flex-shrink-0`}
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "10px",
+            padding: isMobileScreen ? "10px 14px" : "14px 22px",
+            borderBottom: `1px solid ${palette.border}`,
+            backgroundColor: palette.headerBg,
+            flexShrink: 0
+          }}
         >
-          <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-            <div className="flex items-center gap-2 flex-wrap">
+          <div style={{ display: "flex", flexDirection: "column", gap: "2px", minWidth: 0, flex: 1, textAlign: "left" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
               <span
-                className="inline-block w-2.5 h-2.5 rounded-full flex-shrink-0"
                 style={{
-                  backgroundColor: isLoading ? "#f59e0b" : allFourGreen ? "#10b981" : "#0ea5e9"
+                  display: "inline-block",
+                  width: "9px",
+                  height: "9px",
+                  borderRadius: "999px",
+                  flexShrink: 0,
+                  backgroundColor: isLoading ? palette.orangeAccent : palette.accentBlue
                 }}
               />
-              <h2 className={`text-sm sm:text-lg font-extrabold ${textTitle} tracking-wide uppercase truncate`}>
-                {isMobileScreen ? "STRATEGIE- & PRÜF-CENTER" : "SMARTSONAR – STRATEGIE- & PRÜF-CENTER"}
+              <h2
+                style={{
+                  margin: 0,
+                  fontSize: isMobileScreen ? "14px" : "16.5px",
+                  fontWeight: 800,
+                  color: palette.textMain,
+                  letterSpacing: "0.02em",
+                  textTransform: "uppercase"
+                }}
+              >
+                {isMobileScreen ? "ANALYSE- & PRÜF-CENTER" : "SONAR – ANALYSE- & PRÜF-CENTER"}
               </h2>
               {isDemoMode && !isMobileScreen && (
-                <span className="px-2.5 py-1 rounded text-[11px] font-extrabold bg-slate-800 text-amber-400 border border-amber-500/50 whitespace-nowrap">
-                  DEMO-MODUS (Max. 10 Test-Akten • Kopier- & Muster-Branding aktiv)
+                <span
+                  style={{
+                    padding: "2px 9px",
+                    borderRadius: "6px",
+                    fontSize: "11px",
+                    fontWeight: 700,
+                    backgroundColor: palette.orangeSoftBg,
+                    color: palette.orangeAccent,
+                    border: `1px solid ${palette.orangeBorder}`,
+                    whiteSpace: "nowrap"
+                  }}
+                >
+                  DEMO-MODUS (Kopier- &amp; Muster-Schutz aktiv)
                 </span>
               )}
             </div>
             {(!isMobileScreen || mobileHeaderExpanded) && (
-              <p className={`text-[11px] sm:text-xs ${textSub} truncate`}>
-                Akte aktiv | AZ/Ref: {dossier?.aktenzeichen || "Neu"} | Gegenpartei: {dossier?.kontakt || "Kontakt"} | Absender: {displayMandantName} | Quellen: {loadedDocsCount}
+              <p
+                style={{
+                  margin: 0,
+                  fontSize: isMobileScreen ? "11px" : "12px",
+                  color: palette.textMuted,
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis"
+                }}
+              >
+                Akte aktiv | AZ/Ref: {dossier?.aktenzeichen || "Neu"} | Kontakt: {dossier?.kontakt || "Kontakt"} | Absender: {displayMandantName} | Quellen: {loadedDocsCount}
               </p>
             )}
           </div>
 
           {/* Steuer-Buttons rechts */}
-          <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap justify-end">
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", justifyContent: "flex-end" }}>
             {isMobileScreen && (
               <button
                 type="button"
                 onClick={() => setMobileHeaderExpanded(!mobileHeaderExpanded)}
-                className={`${headerBtnBase} ${headerBtnInactive} cursor-pointer`}
+                style={getHeaderBtnStyle(false, false)}
                 title="Kopf- & Stationsdetails ein-/ausklappen"
               >
                 <span>{mobileHeaderExpanded ? "Kompakt ▲" : "Stationen ▼"}</span>
@@ -1549,7 +1658,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                 <button
                   type="button"
                   onClick={() => setSelectedEngine("gemini")}
-                  className={`${headerBtnBase} ${selectedEngine === "gemini" ? headerBtnActive : headerBtnInactive} cursor-pointer`}
+                  style={getHeaderBtnStyle(selectedEngine === "gemini", false)}
                 >
                   <span>Gemini Pro</span>
                 </button>
@@ -1561,13 +1670,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                     setSelectedEngine("claude");
                   }}
                   disabled={!isUnlockedAccount}
-                  className={`${headerBtnBase} ${
-                    !isUnlockedAccount
-                      ? "bg-slate-900 border-slate-800 text-slate-500 cursor-not-allowed opacity-70"
-                      : selectedEngine === "claude"
-                      ? headerBtnActive
-                      : headerBtnInactive
-                  }`}
+                  style={getHeaderBtnStyle(isUnlockedAccount && selectedEngine === "claude", !isUnlockedAccount)}
                   title={
                     !isUnlockedAccount
                       ? "Claude Sonnet ist exklusiv in aktiven SaaS-Tarifen & Vollzugängen freigeschaltet"
@@ -1581,7 +1684,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                   type="button"
                   onClick={handleResetChatMemory}
                   disabled={isLoading}
-                  className={`${headerBtnBase} ${headerBtnInactive} cursor-pointer disabled:opacity-50`}
+                  style={getHeaderBtnStyle(false, isLoading)}
                 >
                   <span>Neu starten</span>
                 </button>
@@ -1591,7 +1694,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
             <button
               type="button"
               onClick={onClose}
-              className={`${headerBtnBase} ${headerBtnInactive} cursor-pointer px-2.5 sm:px-3`}
+              style={getHeaderBtnStyle(false, false)}
               title="Schließen"
             >
               <span>✕</span>
@@ -1599,10 +1702,19 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
           </div>
         </div>
 
-        {/* 2. KNALLROTER RDG- & StBG-WARNHINWEIS */}
+        {/* 2. KNALLROTER RDG- & StBG-WARNHINWEIS (BLEIBT DEFINITIV ROT) */}
         <div
-          style={{ backgroundColor: "#dc2626", color: "#ffffff" }}
-          className="px-3.5 sm:px-6 py-1.5 sm:py-2.5 border-b border-red-800 text-[11px] sm:text-[13px] font-bold leading-snug text-left shadow-sm flex-shrink-0"
+          style={{
+            backgroundColor: "#DC2626",
+            color: "#FFFFFF",
+            padding: isMobileScreen ? "7px 14px" : "9px 22px",
+            borderBottom: "1px solid #991B1B",
+            fontSize: isMobileScreen ? "11px" : "12.5px",
+            fontWeight: 700,
+            lineHeight: 1.4,
+            textAlign: "left",
+            flexShrink: 0
+          }}
         >
           {isMobileScreen && !mobileHeaderExpanded
             ? "HINWEIS GEMÄSS RDG & StBG: Technisches KI-Assistenzwerkzeug – KEINE Rechts- oder Steuerberatung (Eigenprüfung Pflicht)."
@@ -1612,124 +1724,177 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
         {/* TOAST-WARNUNG BEI KOPIERVERSUCH IM DEMO-MODUS */}
         {copyWarningToast && (
           <div
-            style={{ backgroundColor: "#b91c1c", color: "#ffffff" }}
-            className="px-4 py-1.5 text-xs font-extrabold text-center flex-shrink-0"
+            style={{
+              backgroundColor: "#991B1B",
+              color: "#FFFFFF",
+              padding: "6px 16px",
+              fontSize: "12px",
+              fontWeight: 800,
+              textAlign: "center",
+              flexShrink: 0
+            }}
           >
             Kopieren, Markieren und Ausschneiden ist in der kostenfreien Demo-Version gesperrt. In den aktiven Tarifen sind alle Texte frei nutzbar.
           </div>
         )}
 
-        {/* 3. DIE 4 PFLICHT-STATIONEN */}
+        {/* 3. DIE 4 PFLICHT-STATIONEN (DEZENT IN SONAR-BLAU & ORANGE) */}
         <div
           data-help="warroom_stations"
-          className={`px-3.5 sm:px-6 py-2 sm:py-3 border-b ${borderHeader} ${bgHeader} flex-shrink-0`}
+          style={{
+            padding: isMobileScreen ? "8px 14px" : "12px 22px",
+            borderBottom: `1px solid ${palette.border}`,
+            backgroundColor: palette.headerBg,
+            flexShrink: 0
+          }}
         >
-          <div className="mb-1.5 text-left">
+          <div style={{ marginBottom: "8px", textAlign: "left" }}>
             {isLoading ? (
               <span
-                style={{ color: "#f59e0b" }}
-                className="text-[11px] sm:text-xs font-extrabold uppercase tracking-wider"
+                style={{
+                  color: palette.orangeAccent,
+                  fontSize: isMobileScreen ? "11px" : "12px",
+                  fontWeight: 800,
+                  textTransform: "uppercase",
+                  letterSpacing: "0.04em"
+                }}
               >
                 {isMobileScreen
                   ? `PRÜFKETTE LÄUFT (STATION ${liveStage}/4)...`
-                  : "ENTWURF, GEGENPRÜFUNG & QUALITÄTSABGLEICH LAUFEN – ÜBERGABE WIRD NACH FREIGABE (4X GRÜN) AKTIVIERT..."}
+                  : "ENTWURF, GEGENPRÜFUNG & QUALITÄTSABGLEICH LAUFEN – ÜBERGABE WIRD NACH FREIGABE AKTIVIERT..."}
               </span>
-            ) : allFourGreen ? (
+            ) : allFourApproved ? (
               <span
-                style={{ color: "#10b981" }}
-                className="text-[11px] sm:text-xs font-extrabold uppercase tracking-wider"
+                style={{
+                  color: palette.accentBlue,
+                  fontSize: isMobileScreen ? "11px" : "12px",
+                  fontWeight: 800,
+                  textTransform: "uppercase",
+                  letterSpacing: "0.04em"
+                }}
               >
                 {isMobileScreen
-                  ? "4/4 GRÜN – FREIGABE ERTEILT!"
-                  : "ALLE 4 STATIONEN GRÜN & QUALITÄTSGEPRÜFT – ÜBERGABE ANS COCKPIT IST FREIGESCHALTET!"}
+                  ? "4/4 GEPRÜFT – FREIGABE ERTEILT"
+                  : "ALLE 4 STATIONEN GEPRÜFT & FREIGEGEBEN – ÜBERGABE ANS COCKPIT IST BEREIT"}
               </span>
             ) : (
-              <span className={`text-[11px] sm:text-xs font-extrabold uppercase tracking-wider ${textTitle}`}>
+              <span
+                style={{
+                  color: palette.textMain,
+                  fontSize: isMobileScreen ? "11px" : "12px",
+                  fontWeight: 800,
+                  textTransform: "uppercase",
+                  letterSpacing: "0.04em"
+                }}
+              >
                 {isMobileScreen
-                  ? "SCHRITT 1: UNTEN GEWÜNSCHTE OPTION WÄHLEN:"
-                  : "SCHRITT 1: BITTE WÄHLEN SIE UNTEN IN DER AUSWERTUNG DIE GEWÜNSCHTE HANDLUNGSOPTION AUS!"}
+                  ? "SCHRITT 1: UNTEN GEWÜNSCHTE OPTION WÄHLEN"
+                  : "SCHRITT 1: WÄHLEN SIE UNTEN IN DER AUSWERTUNG DIE GEWÜNSCHTE HANDLUNGSOPTION AUS"}
               </span>
             )}
           </div>
 
           {isMobileScreen && !mobileHeaderExpanded ? (
-            <div className="grid grid-cols-4 gap-1.5">
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: "6px" }}>
               {kanzleiStations.map((st) => {
                 const isActive = isLoading && liveStage === st.id;
-                const isDone = allFourGreen || (isLoading && liveStage > st.id);
+                const isDone = allFourApproved || (isLoading && liveStage > st.id);
                 return (
                   <div
                     key={st.id}
                     style={{
-                      borderColor: isActive ? "#f59e0b" : isDone ? "#10b981" : isDark ? "#334155" : "#cbd5e1",
+                      padding: "4px 6px",
+                      borderRadius: "6px",
+                      border: `1px solid ${
+                        isActive ? palette.orangeAccent : isDone ? palette.accentBlue : palette.border
+                      }`,
                       backgroundColor: isActive
-                        ? "rgba(245, 158, 11, 0.16)"
+                        ? palette.orangeSoftBg
                         : isDone
-                        ? "rgba(16, 185, 129, 0.16)"
-                        : isDark
-                        ? "#0f172a"
-                        : "#ffffff",
-                      opacity: isActive || isDone ? 1 : 0.7
+                        ? palette.softBlueBg
+                        : palette.cardBg,
+                      color: isActive ? palette.orangeAccent : isDone ? palette.accentBlue : palette.textMuted,
+                      fontSize: "10.5px",
+                      fontWeight: 800,
+                      textAlign: "center",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap"
                     }}
-                    className="px-2 py-1 rounded border text-[10px] font-extrabold text-center truncate"
                   >
-                    <span className={textTitle}>{st.shortTitle}</span>
+                    {st.shortTitle}
                   </div>
                 );
               })}
             </div>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-2.5">
+            <div style={{ display: "grid", gridTemplateColumns: isMobileScreen ? "repeat(2, minmax(0, 1fr))" : "repeat(4, minmax(0, 1fr))", gap: "10px" }}>
               {kanzleiStations.map((st) => {
                 const isActive = isLoading && liveStage === st.id;
-                const isDone = allFourGreen || (isLoading && liveStage > st.id);
-
-                let boxStyle = {
-                  borderColor: isDark ? "#334155" : "#cbd5e1",
-                  backgroundColor: isDark ? "#0f172a" : "#ffffff",
-                  opacity: 0.65
-                };
-
-                if (isActive) {
-                  boxStyle = {
-                    borderColor: "#f59e0b",
-                    backgroundColor: isDark ? "rgba(245, 158, 11, 0.12)" : "rgba(245, 158, 11, 0.1)",
-                    opacity: 1
-                  };
-                } else if (isDone) {
-                  boxStyle = {
-                    borderColor: "#10b981",
-                    backgroundColor: isDark ? "rgba(16, 185, 129, 0.14)" : "rgba(16, 185, 129, 0.12)",
-                    opacity: 1
-                  };
-                }
+                const isDone = allFourApproved || (isLoading && liveStage > st.id);
 
                 return (
                   <div
                     key={st.id}
-                    style={boxStyle}
-                    className="p-2 sm:p-2.5 rounded-lg border transition-all flex flex-col justify-between gap-1 text-left"
+                    style={{
+                      padding: "9px 11px",
+                      borderRadius: "8px",
+                      border: `1px solid ${
+                        isActive ? palette.orangeAccent : isDone ? palette.accentBlue : palette.border
+                      }`,
+                      backgroundColor: isActive
+                        ? palette.orangeSoftBg
+                        : isDone
+                        ? palette.softBlueBg
+                        : palette.surfaceBg,
+                      display: "flex",
+                      flexDirection: "column",
+                      justifyContent: "space-between",
+                      gap: "3px",
+                      textAlign: "left",
+                      opacity: isActive || isDone ? 1 : 0.78
+                    }}
                   >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <div className={`text-[11px] sm:text-xs font-extrabold truncate ${textTitle}`}>{st.title}</div>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
+                      <div style={{ fontSize: "12px", fontWeight: 800, color: palette.textMain, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {st.title}
+                      </div>
                       {isActive && (
                         <span
-                          style={{ backgroundColor: "#f59e0b", color: "#000000" }}
-                          className="px-1.5 py-0.5 rounded text-[9px] sm:text-[10px] font-extrabold uppercase flex-shrink-0"
+                          style={{
+                            backgroundColor: palette.orangeAccent,
+                            color: "#FFFFFF",
+                            padding: "1px 6px",
+                            borderRadius: "4px",
+                            fontSize: "9.5px",
+                            fontWeight: 800,
+                            textTransform: "uppercase",
+                            flexShrink: 0
+                          }}
                         >
                           PRÜFT...
                         </span>
                       )}
                       {isDone && !isActive && (
                         <span
-                          style={{ backgroundColor: "#10b981", color: "#000000" }}
-                          className="px-1.5 py-0.5 rounded text-[9px] sm:text-[10px] font-extrabold uppercase flex-shrink-0"
+                          style={{
+                            backgroundColor: palette.primaryBlue,
+                            color: "#FFFFFF",
+                            padding: "1px 6px",
+                            borderRadius: "4px",
+                            fontSize: "9.5px",
+                            fontWeight: 800,
+                            textTransform: "uppercase",
+                            flexShrink: 0
+                          }}
                         >
-                          GRÜN
+                          OK
                         </span>
                       )}
                     </div>
-                    <div className={`text-[10px] sm:text-[11px] truncate ${textSub}`}>{st.desc}</div>
+                    <div style={{ fontSize: "11px", color: palette.textMuted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {st.desc}
+                    </div>
                   </div>
                 );
               })}
@@ -1744,93 +1909,146 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
           onCut={handleProtectedCopyAttempt}
           onContextMenu={handleProtectedCopyAttempt}
           onDragStart={handleProtectedCopyAttempt}
-          style={{ WebkitOverflowScrolling: "touch" }}
-          className={`flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-6 space-y-5 text-sm font-sans ${bgChatArea} ${
-            isDemoMode ? "select-none" : ""
-          }`}
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflowY: "auto",
+            WebkitOverflowScrolling: "touch",
+            padding: isMobileScreen ? "14px" : "22px",
+            display: "flex",
+            flexDirection: "column",
+            gap: "18px",
+            backgroundColor: palette.surfaceBg,
+            userSelect: isDemoMode ? "none" : "auto"
+          }}
         >
-          {/* INTERAKTIVE KANZLEI-LAGEBESPRECHUNG */}
+          {/* INTERAKTIVE SACHSTANDS-AUSWERTUNG & STRATEGIE-WAHL */}
           {strategyBriefing && (
             <div
               data-help="warroom_briefing_options"
-              className={`rounded-xl border p-3.5 sm:p-5 text-left space-y-4 ${bgCard}`}
+              style={{
+                borderRadius: "12px",
+                border: `1px solid ${palette.border}`,
+                backgroundColor: palette.cardBg,
+                padding: isMobileScreen ? "14px" : "20px",
+                textAlign: "left",
+                display: "flex",
+                flexDirection: "column",
+                gap: "16px"
+              }}
             >
-              <div className={`flex items-center justify-between flex-wrap gap-2 border-b pb-3 ${borderHeader}`}>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  flexWrap: "wrap",
+                  gap: "8px",
+                  borderBottom: `1px solid ${palette.border}`,
+                  paddingBottom: "12px"
+                }}
+              >
                 <div>
-                  <h3 className={`text-sm sm:text-base font-extrabold uppercase tracking-wide ${textTitle}`}>
-                    SACHSTANDS-AUSWERTUNG & STRATEGIE-WAHL
+                  <h3 style={{ margin: 0, fontSize: isMobileScreen ? "14px" : "15.5px", fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.02em", color: palette.accentBlue }}>
+                    SACHSTANDS-AUSWERTUNG &amp; STRATEGIE-WAHL
                   </h3>
-                  <p className={`text-xs ${textSub}`}>
+                  <p style={{ margin: "2px 0 0 0", fontSize: "12px", color: palette.textMuted }}>
                     Strukturierte Vorprüfung der gesamten Akte (bitte genau 1 Option auswählen)
                   </p>
                 </div>
-                <span className={`px-2.5 py-1 rounded text-xs font-bold border ${borderModal} ${textSub}`}>
+                <span
+                  style={{
+                    padding: "4px 10px",
+                    borderRadius: "999px",
+                    fontSize: "11.5px",
+                    fontWeight: 700,
+                    backgroundColor: palette.softBlueBg,
+                    color: palette.accentBlue,
+                    border: `1px solid ${palette.softBlueBorder}`
+                  }}
+                >
                   {selectedOptionIds.length > 0 ? "1 Option gewählt" : "Bitte Option wählen"}
                 </span>
               </div>
 
-              {/* GESETZLICHE VERTRETUNGSZWANG- & BERUFSTRÄGER-WARNBOX */}
+              {/* GESETZLICHE VERTRETUNGSZWANG- & BERUFSTRÄGER-WARNBOX (ROT = AKUTE RECHTSGEFAHR) */}
               {Boolean(strategyBriefing.mandatory_counsel_required) && (
                 <div
                   style={{
-                    borderColor: "#dc2626",
-                    backgroundColor: isDark ? "rgba(220, 38, 38, 0.16)" : "rgba(220, 38, 38, 0.1)"
+                    borderColor: palette.dangerRed,
+                    backgroundColor: palette.dangerSoftBg,
+                    padding: "14px 16px",
+                    borderRadius: "10px",
+                    border: `1.5px solid ${palette.dangerRed}`,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "8px",
+                    textAlign: "left"
                   }}
-                  className="p-3.5 sm:p-4 rounded-lg border-2 space-y-2 text-left"
                 >
-                  <div className="flex items-center justify-between flex-wrap gap-2">
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
                     <span
-                      style={{ backgroundColor: "#dc2626", color: "#ffffff" }}
-                      className="px-2.5 py-1 rounded text-[11px] font-extrabold uppercase tracking-wide"
+                      style={{
+                        backgroundColor: palette.dangerRed,
+                        color: "#FFFFFF",
+                        padding: "3px 10px",
+                        borderRadius: "5px",
+                        fontSize: "11px",
+                        fontWeight: 800,
+                        textTransform: "uppercase",
+                        letterSpacing: "0.03em"
+                      }}
                     >
-                      ACHTUNG: {counselBadgeLabel} ERKANNT!
+                      ACHTUNG: {counselBadgeLabel} ERKANNT
                     </span>
-                    <span className="text-[11px] font-bold text-red-400 uppercase">
+                    <span style={{ fontSize: "11px", fontWeight: 700, color: palette.dangerText, textTransform: "uppercase" }}>
                       Gesetzliche Vertretungspflicht / Vorbehaltsaufgabe beachten
                     </span>
                   </div>
-                  <p
-                    className={`text-xs sm:text-[13px] font-bold leading-relaxed ${
-                      isDark ? "text-red-200" : "text-red-900"
-                    }`}
-                  >
+                  <p style={{ margin: 0, fontSize: "13px", fontWeight: 600, lineHeight: 1.55, color: palette.dangerText }}>
                     {strategyBriefing.counsel_reason ||
                       "In diesem Verfahren bzw. für das weiterführende Rechtsmittel besteht gesetzlicher Vertretungszwang oder akuter Beratungsbedarf durch einen zugelassenen Rechtsanwalt bzw. Steuerberater. Nutzen Sie den untenstehenden Entwurf als strukturierte Sachverhalts- und Argumentationsvorbereitung für Ihren Berufsträger."}
                   </p>
                 </div>
               )}
 
-              <div className="flex flex-col gap-3.5">
+              <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
                 <div
-                  className={`w-full p-3.5 sm:p-4 rounded-lg border ${borderModal} ${
-                    isDark ? "bg-slate-900" : "bg-slate-50"
-                  } space-y-2`}
+                  style={{
+                    width: "100%",
+                    padding: "14px 16px",
+                    borderRadius: "8px",
+                    border: `1px solid ${palette.border}`,
+                    backgroundColor: palette.surfaceBg,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "6px"
+                  }}
                 >
-                  <div className={`text-xs font-extrabold uppercase tracking-wide ${textTitle}`}>
-                    1. Sachverhalt & Aktenlage auf den Punkt:
+                  <div style={{ fontSize: "12px", fontWeight: 800, textTransform: "uppercase", color: palette.accentBlue }}>
+                    1. Sachverhalt &amp; Aktenlage auf den Punkt:
                   </div>
-                  <p
-                    className={`text-xs sm:text-[13px] leading-relaxed whitespace-pre-wrap break-words ${
-                      isDark ? "text-slate-200" : "text-slate-800"
-                    }`}
-                  >
+                  <p style={{ margin: 0, fontSize: "13px", lineHeight: 1.55, whiteSpace: "pre-wrap", wordBreak: "break-word", color: palette.textMain }}>
                     {cleanCaseSummaryText(strategyBriefing.case_summary)}
                   </p>
                 </div>
 
                 <div
-                  className={`w-full p-3.5 sm:p-4 rounded-lg border ${borderModal} ${
-                    isDark ? "bg-slate-900" : "bg-slate-50"
-                  } space-y-2`}
+                  style={{
+                    width: "100%",
+                    padding: "14px 16px",
+                    borderRadius: "8px",
+                    border: `1px solid ${palette.border}`,
+                    backgroundColor: palette.surfaceBg,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "6px"
+                  }}
                 >
-                  <div className={`text-xs font-extrabold uppercase tracking-wide ${textTitle}`}>
-                    2. Wichtige Ansatzpunkte & Wirtschaftlichkeits-Check:
+                  <div style={{ fontSize: "12px", fontWeight: 800, textTransform: "uppercase", color: palette.accentBlue }}>
+                    2. Wichtige Ansatzpunkte &amp; Wirtschaftlichkeits-Check:
                   </div>
-                  <ul
-                    className={`text-xs sm:text-[13px] leading-relaxed space-y-1.5 list-disc pl-5 break-words ${
-                      isDark ? "text-slate-200" : "text-slate-800"
-                    }`}
-                  >
+                  <ul style={{ margin: 0, paddingLeft: "20px", fontSize: "13px", lineHeight: 1.55, color: palette.textMain, display: "flex", flexDirection: "column", gap: "5px" }}>
                     {(strategyBriefing.weaknesses_found || []).map((w, idx) => (
                       <li key={idx}>{w}</li>
                     ))}
@@ -1841,26 +2059,29 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
               {strategyBriefing.recommended_combination_hint && (
                 <div
                   style={{
-                    borderColor: "#10b981",
-                    backgroundColor: isDark ? "rgba(16, 185, 129, 0.1)" : "rgba(16, 185, 129, 0.08)"
+                    padding: "12px 15px",
+                    borderRadius: "8px",
+                    border: `1px solid ${palette.orangeBorder}`,
+                    borderLeft: `4px solid ${palette.orangeAccent}`,
+                    backgroundColor: palette.orangeSoftBg,
+                    fontSize: "13px",
+                    lineHeight: 1.55,
+                    color: palette.textMain
                   }}
-                  className="p-3.5 rounded-lg border text-xs sm:text-[13px] leading-relaxed"
                 >
-                  <strong style={{ color: "#10b981" }} className="uppercase">
+                  <strong style={{ color: palette.orangeAccent, textTransform: "uppercase" }}>
                     Strategie-Empfehlung:{" "}
                   </strong>
-                  <span className={isDark ? "text-slate-200" : "text-slate-800"}>
-                    {strategyBriefing.recommended_combination_hint}
-                  </span>
+                  <span>{strategyBriefing.recommended_combination_hint}</span>
                 </div>
               )}
 
               <div>
-                <div className={`text-xs font-bold uppercase tracking-wider mb-2.5 ${textSub}`}>
-                  Wählen Sie die gewünschte Handlungsoption durch Antippen / Anklicken aus:
+                <div style={{ fontSize: "12px", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.04em", marginBottom: "10px", color: palette.textMuted }}>
+                  Wählen Sie die gewünschte Handlungsoption durch Anklicken aus:
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                <div style={{ display: "grid", gridTemplateColumns: isMobileScreen ? "1fr" : "repeat(2, minmax(0, 1fr))", gap: "12px" }}>
                   {(strategyBriefing.options || []).map((opt) => {
                     const isSelected = selectedOptionIds.includes(opt.id);
                     return (
@@ -1868,70 +2089,93 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                         key={opt.id}
                         onClick={() => toggleOptionSelection(opt.id)}
                         style={{
-                          borderColor: isSelected ? "#fbbf24" : isDark ? "#334155" : "#cbd5e1",
-                          backgroundColor: isSelected
-                            ? isDark
-                              ? "rgba(251, 191, 36, 0.12)"
-                              : "rgba(251, 191, 36, 0.08)"
-                            : isDark
-                            ? "#0f172a"
-                            : "#ffffff"
+                          padding: "14px 16px",
+                          borderRadius: "10px",
+                          border: isSelected ? `2px solid ${palette.accentBlue}` : `1px solid ${palette.border}`,
+                          backgroundColor: isSelected ? palette.softBlueBg : palette.surfaceBg,
+                          cursor: "pointer",
+                          transition: "all 0.15s ease",
+                          userSelect: "none",
+                          display: "flex",
+                          flexDirection: "column",
+                          justifyContent: "space-between",
+                          gap: "12px"
                         }}
-                        className="p-3.5 sm:p-4 rounded-lg border-2 cursor-pointer transition-all select-none flex flex-col justify-between gap-3"
                       >
-                        <div className="space-y-1.5">
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="flex items-center gap-2 min-w-0">
+                        <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                          <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "8px" }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
                               <input
                                 type="radio"
                                 name="sonar_strategy_single_option"
                                 checked={isSelected}
                                 onChange={() => toggleOptionSelection(opt.id)}
-                                className="w-4 h-4 accent-[#fbbf24] cursor-pointer flex-shrink-0"
+                                style={{ width: "16px", height: "16px", accentColor: palette.primaryBlue, cursor: "pointer", flexShrink: 0 }}
                               />
-                              <span className={`font-extrabold text-sm break-words ${textTitle}`}>{opt.title}</span>
+                              <span style={{ fontWeight: 800, fontSize: "14px", color: palette.textMain, wordBreak: "break-word" }}>
+                                {opt.title}
+                              </span>
                             </div>
                             {opt.is_recommended && (
                               <span
-                                style={{ backgroundColor: "#10b981", color: "#000000" }}
-                                className="px-2 py-0.5 rounded text-[10px] font-extrabold uppercase whitespace-nowrap flex-shrink-0"
+                                style={{
+                                  backgroundColor: palette.orangeAccent,
+                                  color: "#FFFFFF",
+                                  padding: "2px 8px",
+                                  borderRadius: "5px",
+                                  fontSize: "10px",
+                                  fontWeight: 800,
+                                  textTransform: "uppercase",
+                                  whiteSpace: "nowrap",
+                                  flexShrink: 0
+                                }}
                               >
                                 Empfehlung
                               </span>
                             )}
                           </div>
                           {opt.subtitle && (
-                            <div className={`text-xs font-bold sm:pl-6 break-words ${textSub}`}>{opt.subtitle}</div>
+                            <div style={{ fontSize: "12px", fontWeight: 700, paddingLeft: isMobileScreen ? 0 : "24px", color: palette.accentBlue }}>
+                              {opt.subtitle}
+                            </div>
                           )}
-                          <p
-                            className={`text-xs leading-relaxed sm:pl-6 break-words ${
-                              isDark ? "text-slate-200" : "text-slate-700"
-                            }`}
-                          >
+                          <p style={{ margin: 0, fontSize: "12.5px", lineHeight: 1.5, paddingLeft: isMobileScreen ? 0 : "24px", color: palette.textMain }}>
                             {opt.impact}
                           </p>
                         </div>
 
                         <div
-                          className={`grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2.5 border-t ${borderHeader} text-[11px] sm:pl-6`}
+                          style={{
+                            display: "grid",
+                            gridTemplateColumns: isMobileScreen ? "1fr" : "repeat(3, minmax(0, 1fr))",
+                            gap: "8px",
+                            paddingTop: "10px",
+                            borderTop: `1px solid ${palette.border}`,
+                            fontSize: "11px",
+                            paddingLeft: isMobileScreen ? 0 : "24px"
+                          }}
                         >
-                          <div className={`p-2 rounded border ${borderModal} ${isDark ? "bg-slate-950" : "bg-slate-50"}`}>
-                            <span className={`block text-[10px] uppercase font-bold mb-0.5 ${textSub}`}>
+                          <div style={{ padding: "7px 9px", borderRadius: "6px", border: `1px solid ${palette.border}`, backgroundColor: palette.cardBg }}>
+                            <span style={{ display: "block", fontSize: "10px", textTransform: "uppercase", fontWeight: 700, marginBottom: "2px", color: palette.textMuted }}>
                               Kostenrisiko
                             </span>
-                            <span className={`font-bold leading-snug break-words block ${textTitle}`}>
+                            <span style={{ fontWeight: 700, color: palette.textMain, display: "block", wordBreak: "break-word" }}>
                               {opt.costs || "-"}
                             </span>
                           </div>
-                          <div className={`p-2 rounded border ${borderModal} ${isDark ? "bg-slate-950" : "bg-slate-50"}`}>
-                            <span className={`block text-[10px] uppercase font-bold mb-0.5 ${textSub}`}>Dauer</span>
-                            <span className={`font-bold leading-snug break-words block ${textTitle}`}>
+                          <div style={{ padding: "7px 9px", borderRadius: "6px", border: `1px solid ${palette.border}`, backgroundColor: palette.cardBg }}>
+                            <span style={{ display: "block", fontSize: "10px", textTransform: "uppercase", fontWeight: 700, marginBottom: "2px", color: palette.textMuted }}>
+                              Dauer
+                            </span>
+                            <span style={{ fontWeight: 700, color: palette.textMain, display: "block", wordBreak: "break-word" }}>
                               {opt.duration || "-"}
                             </span>
                           </div>
-                          <div className={`p-2 rounded border ${borderModal} ${isDark ? "bg-slate-950" : "bg-slate-50"}`}>
-                            <span className={`block text-[10px] uppercase font-bold mb-0.5 ${textSub}`}>Bewertung</span>
-                            <span className={`font-bold leading-snug break-words block ${textTitle}`}>
+                          <div style={{ padding: "7px 9px", borderRadius: "6px", border: `1px solid ${palette.border}`, backgroundColor: palette.cardBg }}>
+                            <span style={{ display: "block", fontSize: "10px", textTransform: "uppercase", fontWeight: 700, marginBottom: "2px", color: palette.textMuted }}>
+                              Bewertung
+                            </span>
+                            <span style={{ fontWeight: 700, color: palette.textMain, display: "block", wordBreak: "break-word" }}>
                               {opt.success_chance || "-"}
                             </span>
                           </div>
@@ -1942,14 +2186,24 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                 </div>
               </div>
 
-              <div className="pt-2 space-y-2.5">
+              <div style={{ paddingTop: "4px", display: "flex", flexDirection: "column", gap: "10px" }}>
                 <input
                   type="text"
                   value={briefingCustomNote}
                   onChange={(e) => setBriefingCustomNote(e.target.value)}
                   disabled={isLoading}
                   placeholder="Optionaler Zusatz für die Ausarbeitung (z. B. besondere Details, Tonfall oder konkrete Vorgaben)..."
-                  className={`w-full rounded-lg px-3.5 py-2.5 text-xs border focus:outline-none focus:border-[#fbbf24] ${inputBg}`}
+                  style={{
+                    width: "100%",
+                    borderRadius: "8px",
+                    padding: "10px 13px",
+                    fontSize: "13px",
+                    border: `1px solid ${palette.border}`,
+                    backgroundColor: palette.surfaceBg,
+                    color: palette.textMain,
+                    outline: "none",
+                    boxSizing: "border-box"
+                  }}
                 />
 
                 <button
@@ -1957,14 +2211,21 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                   disabled={isLoading || selectedOptionIds.length === 0}
                   onClick={handleExecuteBriefingSelection}
                   style={{
-                    backgroundColor: "#fbbf24",
-                    color: "#000000",
-                    border: "2px solid #f59e0b",
-                    boxShadow: "0 4px 14px rgba(245, 158, 11, 0.35)"
+                    width: "100%",
+                    padding: "12px 18px",
+                    borderRadius: "8px",
+                    backgroundColor: selectedOptionIds.length > 0 ? palette.primaryBlue : palette.border,
+                    color: selectedOptionIds.length > 0 ? "#FFFFFF" : palette.textMuted,
+                    border: `1px solid ${selectedOptionIds.length > 0 ? palette.primaryBlue : palette.border}`,
+                    fontWeight: 800,
+                    fontSize: "13.5px",
+                    cursor: isLoading || selectedOptionIds.length === 0 ? "not-allowed" : "pointer",
+                    opacity: isLoading ? 0.65 : 1,
+                    textTransform: "uppercase",
+                    letterSpacing: "0.03em"
                   }}
-                  className="w-full py-3.5 px-4 sm:px-5 rounded-lg font-extrabold text-xs sm:text-sm hover:opacity-95 transition disabled:opacity-50 cursor-pointer flex items-center justify-center uppercase tracking-wide text-center"
                 >
-                  Ausgewählte Option jetzt ausarbeiten & prüfen lassen
+                  Ausgewählte Option jetzt ausarbeiten &amp; prüfen lassen
                 </button>
               </div>
             </div>
@@ -1974,8 +2235,8 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
           {visibleChatMessages.map((m, idx) => {
             const isUser = m.role === "user";
             return (
-              <div key={idx} className="flex flex-col w-full items-start relative">
-                <div className={`text-xs font-bold ${textSub} mb-1.5 px-1 uppercase tracking-wider text-left`}>
+              <div key={idx} style={{ display: "flex", flexDirection: "column", width: "100%", alignItems: "flex-start", position: "relative" }}>
+                <div style={{ fontSize: "11.5px", fontWeight: 700, color: palette.textMuted, marginBottom: "6px", paddingLeft: "2px", textTransform: "uppercase", letterSpacing: "0.04em", textAlign: "left" }}>
                   {isUser
                     ? "Vorgabe / Gewählte Strategie"
                     : `Ausgearbeiteter & geprüfter Entwurf (${
@@ -1983,16 +2244,54 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                       })`}
                 </div>
                 <div
-                  className={`w-full text-left rounded-lg px-4 sm:px-6 py-4 sm:py-5 whitespace-pre-wrap break-words leading-relaxed border relative overflow-hidden ${bgCard}`}
+                  style={{
+                    width: "100%",
+                    textAlign: "left",
+                    borderRadius: "10px",
+                    padding: isMobileScreen ? "14px 16px" : "18px 22px",
+                    whiteSpace: "pre-wrap",
+                    wordBreak: "break-word",
+                    lineHeight: 1.6,
+                    fontSize: "13.5px",
+                    backgroundColor: palette.cardBg,
+                    color: palette.textMain,
+                    border: `1px solid ${palette.border}`,
+                    position: "relative",
+                    overflow: "hidden",
+                    boxSizing: "border-box"
+                  }}
                 >
                   {isDemoMode && !isUser && (
-                    <div className="pointer-events-none select-none absolute inset-0 flex items-center justify-center opacity-15">
-                      <div className="transform -rotate-12 border-4 border-red-600 text-red-600 font-black text-xl sm:text-4xl px-4 sm:px-6 py-3 uppercase tracking-widest text-center">
+                    <div
+                      style={{
+                        pointerEvents: "none",
+                        userSelect: "none",
+                        position: "absolute",
+                        inset: 0,
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        opacity: 0.14
+                      }}
+                    >
+                      <div
+                        style={{
+                          transform: "rotate(-12deg)",
+                          border: "4px solid #DC2626",
+                          color: "#DC2626",
+                          fontWeight: 900,
+                          fontSize: isMobileScreen ? "18px" : "30px",
+                          padding: "10px 20px",
+                          textTransform: "uppercase",
+                          letterSpacing: "0.1em",
+                          textAlign: "center"
+                        }}
+                      >
                         MUSTER • DEMO-ANSICHT • KEINE RECHTSBERATUNG
                       </div>
                     </div>
                   )}
-                  <div className="relative z-10">{m.content}</div>
+                  <div style={{ position: "relative", zIndex: 1 }}>{m.content}</div>
                 </div>
               </div>
             );
@@ -2001,47 +2300,87 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
           {isLoading && (
             <div
               style={{
-                borderColor: "#f59e0b",
-                backgroundColor: isDark ? "rgba(245, 158, 11, 0.1)" : "rgba(245, 158, 11, 0.08)",
-                color: isDark ? "#fcd34d" : "#b45309"
+                border: `1px solid ${palette.orangeBorder}`,
+                borderLeft: `4px solid ${palette.orangeAccent}`,
+                backgroundColor: palette.orangeSoftBg,
+                color: palette.orangeAccent,
+                padding: "12px 16px",
+                borderRadius: "8px",
+                display: "flex",
+                alignItems: "center",
+                gap: "10px",
+                fontSize: "12.5px",
+                fontWeight: 800,
+                textTransform: "uppercase",
+                letterSpacing: "0.03em",
+                textAlign: "left"
               }}
-              className="p-3.5 sm:p-4 rounded-lg border flex items-center space-x-3 text-xs sm:text-sm font-extrabold uppercase tracking-wider text-left"
             >
-              <span className="inline-block w-2.5 h-2.5 rounded-full bg-[#f59e0b] animate-ping flex-shrink-0" />
+              <span
+                className="animate-ping"
+                style={{
+                  display: "inline-block",
+                  width: "9px",
+                  height: "9px",
+                  borderRadius: "999px",
+                  backgroundColor: palette.orangeAccent,
+                  flexShrink: 0
+                }}
+              />
               <span>{loadingPhaseText}</span>
             </div>
           )}
 
-          {allFourGreen && (
+          {allFourApproved && (
             <div
               style={{
-                borderColor: "#10b981",
-                backgroundColor: isDark ? "rgba(16, 185, 129, 0.1)" : "rgba(16, 185, 129, 0.08)"
+                border: `1.5px solid ${palette.accentBlue}`,
+                backgroundColor: palette.softBlueBg,
+                padding: "16px 20px",
+                borderRadius: "10px",
+                textAlign: "left",
+                display: "flex",
+                flexDirection: "column",
+                gap: "10px"
               }}
-              className="p-4 sm:p-5 rounded-xl border-2 text-left space-y-3"
             >
-              <div className="flex items-center justify-between flex-wrap gap-2">
-                <h3 style={{ color: "#10b981" }} className="text-sm sm:text-base font-extrabold uppercase tracking-wide">
-                  ALLE 4 STATIONEN GRÜN – ENTWURF GEPRÜFT & FREIGEGEBEN
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
+                <h3 style={{ margin: 0, color: palette.accentBlue, fontSize: "14.5px", fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.02em" }}>
+                  ALLE 4 STATIONEN GEPRÜFT – ENTWURF FREIGEGEBEN
                 </h3>
                 <span
-                  style={{ backgroundColor: "#10b981", color: "#000000" }}
-                  className="px-3 py-1 rounded text-xs font-extrabold uppercase"
+                  style={{
+                    backgroundColor: palette.primaryBlue,
+                    color: "#FFFFFF",
+                    padding: "3px 10px",
+                    borderRadius: "5px",
+                    fontSize: "11px",
+                    fontWeight: 800,
+                    textTransform: "uppercase"
+                  }}
                 >
                   FREIGABE ERTEILT
                 </span>
               </div>
 
-              <p className={`text-xs leading-relaxed ${isDark ? "text-slate-200" : "text-slate-800"}`}>
+              <p style={{ margin: 0, fontSize: "12.5px", lineHeight: 1.55, color: palette.textMain }}>
                 Ihr Antwortschreiben wurde auf Basis der gesamten Akte ausgearbeitet, gegen Fakten und Fristen geprüft und freigegeben. Klicken Sie jetzt auf „Ins Cockpit übergeben“, um den Entwurf direkt in die Aktenansicht zu übernehmen.
               </p>
 
-              <div className="flex flex-wrap gap-2.5 pt-1">
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "10px", paddingTop: "2px" }}>
                 <button
                   type="button"
                   onClick={handleExtractAndApplyJSON}
-                  style={{ backgroundColor: "#10b981", color: "#000000" }}
-                  className="px-5 py-3 rounded-lg font-extrabold text-sm hover:opacity-90 transition cursor-pointer"
+                  style={{
+                    backgroundColor: palette.primaryBlue,
+                    color: "#FFFFFF",
+                    border: `1px solid ${palette.primaryBlue}`,
+                    padding: "10px 18px",
+                    borderRadius: "8px",
+                    fontWeight: 800,
+                    fontSize: "13px",
+                    cursor: "pointer"
+                  }}
                 >
                   Ins Cockpit übergeben
                 </button>
@@ -2052,7 +2391,16 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                     if (isMobileScreen) setMobileCorrectionOpen(true);
                     setTimeout(() => inputFieldRef.current?.focus(), 60);
                   }}
-                  className={`px-4 py-3 rounded-lg border font-bold text-xs sm:text-sm transition cursor-pointer ${headerBtnInactive}`}
+                  style={{
+                    backgroundColor: palette.cardBg,
+                    color: palette.textMain,
+                    border: `1px solid ${palette.border}`,
+                    padding: "10px 14px",
+                    borderRadius: "8px",
+                    fontWeight: 700,
+                    fontSize: "12.5px",
+                    cursor: "pointer"
+                  }}
                 >
                   Noch eine Änderung anweisen (startet Nachprüfung)
                 </button>
@@ -2061,7 +2409,18 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
           )}
 
           {errorMsg && (
-            <div className="p-4 bg-red-100 border border-red-400 text-red-900 rounded-lg text-sm w-full font-bold text-left">
+            <div
+              style={{
+                padding: "12px 16px",
+                backgroundColor: palette.dangerSoftBg,
+                border: `1px solid ${palette.dangerRed}`,
+                color: palette.dangerText,
+                borderRadius: "8px",
+                fontSize: "13px",
+                fontWeight: 700,
+                textAlign: "left"
+              }}
+            >
               {errorMsg}
             </div>
           )}
@@ -2071,17 +2430,37 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
         {/* 5. FOOTER */}
         <div
           data-help="warroom_footer_transfer"
-          className={`p-3 sm:p-4 border-t ${borderHeader} ${bgFooter} space-y-2.5 flex-shrink-0`}
+          style={{
+            padding: isMobileScreen ? "10px 14px" : "14px 20px",
+            borderTop: `1px solid ${palette.border}`,
+            backgroundColor: palette.headerBg,
+            display: "flex",
+            flexDirection: "column",
+            gap: "10px",
+            flexShrink: 0
+          }}
         >
           {(!isMobileScreen || mobileCorrectionOpen || hasDraftMessages) && (
-            <form onSubmit={handleSendMessage} className="flex flex-wrap sm:flex-nowrap gap-2 items-center">
+            <form onSubmit={handleSendMessage} style={{ display: "flex", flexWrap: isMobileScreen ? "wrap" : "nowrap", gap: "8px", alignItems: "center" }}>
               <label
-                className={`flex items-center justify-center h-[38px] sm:h-[42px] w-[38px] sm:w-[42px] rounded-lg cursor-pointer border transition flex-shrink-0 ${headerBtnInactive}`}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  height: isMobileScreen ? "38px" : "40px",
+                  width: isMobileScreen ? "38px" : "40px",
+                  borderRadius: "8px",
+                  cursor: isLoading ? "not-allowed" : "pointer",
+                  border: `1px solid ${palette.border}`,
+                  backgroundColor: palette.cardBg,
+                  color: palette.accentBlue,
+                  flexShrink: 0
+                }}
                 title="Fehlendes Dokument (PDF/MD) nachladen (löst automatisch erneute Prüfung aus)"
               >
                 <svg
-                  width="18"
-                  height="18"
+                  width="17"
+                  height="17"
                   viewBox="0 0 24 24"
                   fill="none"
                   stroke="currentColor"
@@ -2094,7 +2473,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                 <input
                   type="file"
                   accept=".pdf,.md,.txt"
-                  className="hidden"
+                  style={{ display: "none" }}
                   onChange={handleFileUpload}
                   disabled={isLoading}
                 />
@@ -2111,25 +2490,56 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                     : "Optionale Korrektur-Anweisung zum Entwurf (startet automatisch eine erneute Qualitätsprüfung)..."
                 }
                 disabled={isLoading}
-                className={`flex-1 min-w-[160px] rounded-lg px-3.5 h-[38px] sm:h-[42px] text-xs sm:text-sm border focus:outline-none focus:border-[#fbbf24] transition disabled:opacity-50 ${inputBg}`}
+                style={{
+                  flex: 1,
+                  minWidth: "160px",
+                  borderRadius: "8px",
+                  padding: "0 13px",
+                  height: isMobileScreen ? "38px" : "40px",
+                  fontSize: "13px",
+                  border: `1px solid ${palette.border}`,
+                  backgroundColor: palette.surfaceBg,
+                  color: palette.textMain,
+                  outline: "none",
+                  opacity: isLoading ? 0.6 : 1
+                }}
               />
               <button
                 type="submit"
                 disabled={isLoading || !inputPrompt.trim()}
-                style={{ backgroundColor: "#fbbf24", color: "#000000" }}
-                className="font-extrabold px-3.5 sm:px-5 h-[38px] sm:h-[42px] rounded-lg text-xs sm:text-sm hover:opacity-90 transition disabled:opacity-50 flex-shrink-0 cursor-pointer"
+                style={{
+                  backgroundColor: inputPrompt.trim() ? palette.primaryBlue : palette.border,
+                  color: inputPrompt.trim() ? "#FFFFFF" : palette.textMuted,
+                  border: `1px solid ${inputPrompt.trim() ? palette.primaryBlue : palette.border}`,
+                  fontWeight: 800,
+                  padding: isMobileScreen ? "0 14px" : "0 18px",
+                  height: isMobileScreen ? "38px" : "40px",
+                  borderRadius: "8px",
+                  fontSize: "12.5px",
+                  cursor: isLoading || !inputPrompt.trim() ? "not-allowed" : "pointer",
+                  flexShrink: 0
+                }}
               >
                 {isMobileScreen ? "Senden" : "Anweisung senden & neu prüfen"}
               </button>
             </form>
           )}
 
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <div className="flex items-center gap-2">
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
               <button
                 type="button"
                 onClick={onClose}
-                className={`text-xs px-3 sm:px-4 py-2 sm:py-2.5 rounded-lg border font-bold cursor-pointer ${headerBtnInactive}`}
+                style={{
+                  fontSize: "12px",
+                  padding: "8px 14px",
+                  borderRadius: "8px",
+                  border: `1px solid ${palette.border}`,
+                  backgroundColor: palette.cardBg,
+                  color: palette.textMain,
+                  fontWeight: 700,
+                  cursor: "pointer"
+                }}
               >
                 {isMobileScreen ? "Schließen" : "Schließen (Verlauf bleibt gespeichert)"}
               </button>
@@ -2138,7 +2548,16 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                 <button
                   type="button"
                   onClick={() => setMobileCorrectionOpen(!mobileCorrectionOpen)}
-                  className={`text-xs px-3 py-2 rounded-lg border font-bold cursor-pointer ${headerBtnInactive}`}
+                  style={{
+                    fontSize: "12px",
+                    padding: "8px 12px",
+                    borderRadius: "8px",
+                    border: `1px solid ${palette.border}`,
+                    backgroundColor: palette.cardBg,
+                    color: palette.textMain,
+                    fontWeight: 700,
+                    cursor: "pointer"
+                  }}
                 >
                   {mobileCorrectionOpen ? "Eingabe ausblenden" : "+ Anlage / Korrektur"}
                 </button>
@@ -2148,24 +2567,29 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
             <button
               type="button"
               onClick={handleExtractAndApplyJSON}
-              disabled={!allFourGreen}
-              style={allFourGreen ? { backgroundColor: "#10b981", color: "#000000" } : undefined}
-              className={`font-extrabold px-4 sm:px-6 py-2 sm:py-2.5 rounded-lg text-xs sm:text-sm transition flex items-center justify-center ${
-                allFourGreen
-                  ? "cursor-pointer hover:opacity-90 shadow"
-                  : "bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed opacity-60"
-              }`}
+              disabled={!allFourApproved}
+              style={{
+                backgroundColor: allFourApproved ? palette.primaryBlue : palette.surfaceBg,
+                color: allFourApproved ? "#FFFFFF" : palette.textMuted,
+                border: `1px solid ${allFourApproved ? palette.primaryBlue : palette.border}`,
+                fontWeight: 800,
+                padding: "9px 18px",
+                borderRadius: "8px",
+                fontSize: "13px",
+                cursor: allFourApproved ? "pointer" : "not-allowed",
+                opacity: allFourApproved ? 1 : 0.65
+              }}
               title={
-                allFourGreen
+                allFourApproved
                   ? "Entwurf ist geprüft und freigegeben – jetzt ins Cockpit übergeben"
-                  : "Wird freigeschaltet, sobald Ausarbeitung und Qualitätsprüfung abgeschlossen sind (4x Grün)"
+                  : "Wird freigeschaltet, sobald Ausarbeitung und Qualitätsprüfung abgeschlossen sind"
               }
             >
-              {allFourGreen
+              {allFourApproved
                 ? "Ins Cockpit übergeben"
                 : isMobileScreen
-                ? "Erst 4x Grün abwarten"
-                : "Ins Cockpit übergeben (Erst Option wählen & 4x Grün)"}
+                ? "Erst Prüfung abwarten"
+                : "Ins Cockpit übergeben (Erst Option wählen & Prüfung abwarten)"}
             </button>
           </div>
         </div>
