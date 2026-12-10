@@ -35,6 +35,14 @@ function buildCompanyInitials(companyName) {
   return clean.slice(0, 2).toUpperCase();
 }
 
+function resolveMandantLogoUrl(mandantRow) {
+  if (!mandantRow || typeof mandantRow !== 'object') return '';
+  const directUrl = String(mandantRow.logo_url || '').trim();
+  if (directUrl) return directUrl;
+  const cpUrl = String(mandantRow?.compliance_profile?.logo_url || '').trim();
+  return cpUrl;
+}
+
 export default function Dashboard({ session }) {
   // Vollzugangs-Erkennung (Jens + Partner-Vollzugang Nico) sowie Mandanten-Tariferkennung (Bronze/Silber/Gold/BYOK)
   const hasFullAccess = isFullAccessSession(session);
@@ -379,7 +387,7 @@ export default function Dashboard({ session }) {
     }
   };
 
-  // --- STUFE 6.4b THEME-ENGINE: RUHIGE SONAR-2-FARBEN-ARCHITEKTUR (NAVY/BLAU + ORANGE WARNUNG, ROT NUR GEFAHR) ---
+  // --- STUFE 6.4b THEME-ENGINE: RUHIGE SONAR-3-FARBEN-ARCHITEKTUR (NAVY/BLAU + ORANGE WARNUNG, ROT NUR GEFAHR) ---
   // Light Mode: Augenschonendes warmes Papier-Weiß (#F4F3EE / #FDFCF9 statt grellem #FFFFFF) angelehnt an sonar-hub.de
   // Dark Mode: Ruhiges Schiefer-Anthrazit (#121722 / #1B2230) ohne Neon-Glühen
   const theme = isDarkMode ? {
@@ -440,16 +448,18 @@ export default function Dashboard({ session }) {
   const activeColor = theme.accent;
 
   // Primäre Firma für dezentes Kunden-Branding im Header:
-  // Bevorzugt explizit per Logo markierte Firma; ohne Logo nur bei genau 1 echter Nicht-Privat-Firma anzeigen
+  // Bevorzugt explizit per Logo markierte Firma (Top-Level logo_url ODER compliance_profile.logo_url);
+  // ohne Logo nur bei genau 1 echter Nicht-Privat-Firma anzeigen
   const nonPrivateMandanten = (Array.isArray(mandanten) ? mandanten : []).filter((m) => {
     const rf = String(m?.compliance_profile?.rechtsform || '').trim().toLowerCase();
     return rf !== 'privat';
   });
   const primaryMandant =
-    (Array.isArray(mandanten) ? mandanten : []).find((m) => Boolean(String(m?.logo_url || '').trim())) ||
+    nonPrivateMandanten.find((m) => Boolean(resolveMandantLogoUrl(m))) ||
+    (Array.isArray(mandanten) ? mandanten : []).find((m) => Boolean(resolveMandantLogoUrl(m))) ||
     (nonPrivateMandanten.length === 1 ? nonPrivateMandanten[0] : null);
   const headerCompanyName = String(primaryMandant?.firmenname || '').trim();
-  const headerCompanyLogoUrl = String(primaryMandant?.logo_url || '').trim();
+  const headerCompanyLogoUrl = resolveMandantLogoUrl(primaryMandant);
   const headerCompanyInitials = buildCompanyInitials(headerCompanyName);
 
   const getHeaderActionPillStyle = (isActive) => ({
@@ -618,7 +628,7 @@ export default function Dashboard({ session }) {
     `;
 
     return () => { if (styleTag) document.head.removeChild(styleTag); };
-  }, [isDarkMode, theme.bg, theme.textMain, theme.accent, theme.accentHover, theme.accentSoft, theme.gegnerAccent]);
+  }, [isDarkMode, theme.bg, theme.textMain, theme.accent, theme.accentHover, theme.accentSoft, theme.gegnerAccent, theme.complianceAccent]);
 
   const ladeDaten = async () => {
     if (!session?.user?.id) return;
@@ -708,6 +718,17 @@ export default function Dashboard({ session }) {
       setWissenEintraege(filterSafeWissen(Array.from(mergedMap.values())));
     }
   };
+
+  // Event-Fallback für externe Mandanten-/Logo-Updates
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleMandantenUpdated = () => {
+      ladeDaten();
+    };
+    window.addEventListener('sonar:mandanten-updated', handleMandantenUpdated);
+    return () => window.removeEventListener('sonar:mandanten-updated', handleMandantenUpdated);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.user?.id, isPaidTenant]);
 
   // Zentraler Kontingent-Interceptor für alle supabase.functions.invoke('sonar-ai-triage')-Aufrufe
   useEffect(() => {
@@ -1067,14 +1088,16 @@ export default function Dashboard({ session }) {
 
             {headerCompanyName && !isMobile && (
               <div
-                title={`Aktives Unternehmen: ${headerCompanyName}`}
+                title={`Aktives Unternehmen: ${headerCompanyName} (Klicken zum Bearbeiten unter MEINE FIRMA)`}
+                onClick={() => setActiveTab('tresor')}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: '8px',
                   paddingLeft: '12px',
                   borderLeft: `1px solid ${theme.border}`,
-                  maxWidth: '280px'
+                  maxWidth: '280px',
+                  cursor: 'pointer'
                 }}
               >
                 {headerCompanyLogoUrl ? (
@@ -1189,7 +1212,7 @@ export default function Dashboard({ session }) {
                           ? '#DC2626'
                           : latestCheckStatus === 'warnung'
                           ? '#C2410C'
-                          : '#16A34A',
+                          : theme.accent,
                       flexShrink: 0
                     }}
                   />
@@ -1341,8 +1364,9 @@ export default function Dashboard({ session }) {
               textAlign: 'left'
             }}
           >
-            <span>
-              🚨 DEFCON LOCKDOWN AKTIV („Haus ist dicht“): Alle externen Zugänge sind gesperrt – du arbeitest im geschützten Owner-Analyse-Modus.
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+              <Icon name="alert" size={18} />
+              <span>DEFCON LOCKDOWN AKTIV („Haus ist dicht“): Alle externen Zugänge sind gesperrt – du arbeitest im geschützten Owner-Analyse-Modus.</span>
             </span>
             <a
               href="https://management.sonar-hub.de"
@@ -1358,7 +1382,7 @@ export default function Dashboard({ session }) {
                 fontWeight: 800
               }}
             >
-              In Flügel B entriegeln ↗
+              In Flügel B entriegeln
             </a>
           </div>
         )}
@@ -1416,6 +1440,7 @@ export default function Dashboard({ session }) {
           isDarkMode={isDarkMode}
           akten={akten}
           mandanten={mandanten}
+          ladeDaten={ladeDaten}
           showToast={showToast}
         />
 
@@ -1662,13 +1687,13 @@ export default function Dashboard({ session }) {
               color: theme.textMuted
             }}
           >
-            <span>✓ Lokaler Privacy-Shield (PII-Maskierung)</span>
+            <span>Lokaler Privacy-Shield (PII-Maskierung)</span>
             <span aria-hidden="true">•</span>
-            <span>✓ Mandantenisolierte RLS-Datenbank &amp; TLS</span>
+            <span>Mandantenisolierte RLS-Datenbank &amp; TLS</span>
             <span aria-hidden="true">•</span>
-            <span>✓ DSGVO &amp; Art. 50 EU-KI-VO konform</span>
+            <span>DSGVO &amp; Art. 50 EU-KI-VO konform</span>
             <span aria-hidden="true">•</span>
-            <span>✓ Barrierearm orientiert an WCAG 2.1 AA</span>
+            <span>Barrierearm orientiert an WCAG 2.1 AA</span>
           </div>
 
           <div
