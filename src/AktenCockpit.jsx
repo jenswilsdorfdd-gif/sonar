@@ -1831,17 +1831,20 @@ export default function AktenCockpit({
                 disabled={!quickFile || quickLoading || quickCreatingAkte}
                 onClick={handleRunQuickAnalysis}
                 style={{
-                  background: quickFile ? orangeAccent : theme.border,
-                  color: quickFile ? '#FFFFFF' : theme.textMuted,
-                  border: `1px solid ${quickFile ? orangeAccent : theme.border}`,
+                  background: orangeAccent,
+                  color: '#FFFFFF',
+                  border: `1px solid ${orangeAccent}`,
                   borderRadius: '8px',
-                  padding: '9px 16px',
+                  padding: '10px 16px',
+                  minWidth: '240px',
                   fontSize: '12.5px',
                   fontWeight: 800,
                   cursor: !quickFile || quickLoading || quickCreatingAkte ? 'not-allowed' : 'pointer',
+                  opacity: !quickFile || quickLoading || quickCreatingAkte ? 0.72 : 1,
                   display: 'inline-flex',
                   alignItems: 'center',
-                  gap: '6px',
+                  justifyContent: 'center',
+                  gap: '7px',
                   whiteSpace: 'nowrap'
                 }}
               >
@@ -1861,91 +1864,24 @@ export default function AktenCockpit({
                 style={{
                   borderRadius: '10px',
                   background: theme.cardBg,
-                  border: `1.5px solid ${quickResult.recommendation.level === 'urgent' ? '#DC2626' : orangeAccent}`,
-                  overflow: 'hidden',
+                  border: `1px solid ${theme.border}`,
+                  padding: '16px',
                   display: 'flex',
-                  flexDirection: 'column'
+                  flexDirection: 'column',
+                  gap: '12px'
                 }}
               >
-                {/* PROMINENTES ERGEBNIS-BANNER (KLAR ALS ERGEBNIS ERKENNBAR, NICHT WIE EIN BUTTON) */}
-                <div
-                  style={{
-                    padding: '12px 16px',
-                    background:
-                      quickResult.recommendation.level === 'urgent'
-                        ? (isDarkMode ? 'rgba(220, 38, 38, 0.16)' : '#FEF2F2')
-                        : quickResult.recommendation.level === 'check'
-                          ? orangeSoftBg
-                          : softBlueBg,
-                    borderBottom: `1px solid ${theme.border}`,
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    flexWrap: 'wrap',
-                    gap: '10px'
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                    <Icon
-                      name={quickResult.recommendation.level === 'urgent' ? 'alert' : 'brain'}
-                      size={17}
-                      style={{
-                        color:
-                          quickResult.recommendation.level === 'urgent'
-                            ? '#DC2626'
-                            : quickResult.recommendation.level === 'check'
-                              ? orangeAccent
-                              : accentBlue,
-                        flexShrink: 0
-                      }}
-                    />
-                    <strong
-                      style={{
-                        fontSize: '14px',
-                        color:
-                          quickResult.recommendation.level === 'urgent'
-                            ? '#DC2626'
-                            : quickResult.recommendation.level === 'check'
-                              ? orangeAccent
-                              : accentBlue
-                      }}
-                    >
-                      {quickResult.recommendation.headline}
-                    </strong>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setQuickResult(null);
-                      setQuickFile(null);
-                    }}
-                    style={{
-                      background: 'transparent',
-                      border: 'none',
-                      color: theme.textMuted,
-                      cursor: 'pointer',
-                      fontSize: '12px',
-                      fontWeight: 700
-                    }}
-                  >
-                    ✕ Schließen
-                  </button>
-                </div>
-
-                <div style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                  <div style={{ fontSize: '13px', color: theme.textMain, lineHeight: 1.5 }}>
-                    <strong style={{ display: 'block', marginBottom: '3px' }}>
-                      {quickResult.parsed.thema || quickResult.fileName}
-                    </strong>
-                    {quickResult.recommendation.text}
-                  </div>
+                {/* 1. ERKANNTE DOKUMENT- & AKTENDATEN OBEN */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <strong style={{ fontSize: '14px', color: theme.textMain }}>
+                    {quickResult.parsed.thema || quickResult.fileName}
+                  </strong>
 
                   <div
                     style={{
                       display: 'grid',
                       gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
-                      gap: '8px',
+                      gap: '10px',
                       fontSize: '12px',
                       padding: '10px 12px',
                       borderRadius: '8px',
@@ -1959,11 +1895,11 @@ export default function AktenCockpit({
                     </div>
                     <div>
                       <span style={{ color: theme.textMuted }}>Aktenzeichen:</span>{' '}
-                      <strong style={{ color: theme.textMain }}>{quickResult.parsed.aktenzeichen || '—'}</strong>
+                      <strong style={{ color: theme.textMain, wordBreak: 'break-word' }}>{quickResult.parsed.aktenzeichen || '—'}</strong>
                     </div>
                     <div>
                       <span style={{ color: theme.textMuted }}>Frist:</span>{' '}
-                      <strong style={{ color: quickResult.parsed.frist_extern ? '#DC2626' : theme.textMain }}>
+                      <strong style={{ color: quickResult.parsed.frist_extern ? orangeAccent : theme.textMain }}>
                         {quickResult.parsed.frist_extern ? formatDatum(quickResult.parsed.frist_extern) : 'Keine erkannt'}
                       </strong>
                     </div>
@@ -1972,110 +1908,185 @@ export default function AktenCockpit({
                       <strong style={{ color: theme.textMain }}>{quickResult.parsed.aktion || 'Prüfen'}</strong>
                     </div>
                   </div>
+                </div>
 
-                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                    <button
-                      type="button"
-                      disabled={quickCreatingAkte}
-                      onClick={async () => {
-                        setQuickCreatingAkte(true);
-                        try {
-                          await createAkteAndOpenDeepAnalysis({
-                            parsed: quickResult.parsed,
-                            rawTextVal: quickResult.rawText,
-                            fileObj: quickResult.fileObj,
-                            fileNameVal: quickResult.fileName
-                          });
-                        } catch (err) {
-                          showToast('Fehler beim Anlegen der Akte: ' + (err?.message || err), 'error');
-                        } finally {
-                          setQuickCreatingAkte(false);
-                        }
-                      }}
-                      style={{
-                        background: orangeAccent,
-                        color: '#FFFFFF',
-                        border: `1px solid ${orangeAccent}`,
-                        borderRadius: '8px',
-                        padding: '8px 14px',
-                        fontSize: '12.5px',
-                        fontWeight: 800,
-                        cursor: quickCreatingAkte ? 'wait' : 'pointer',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '6px'
-                      }}
-                    >
-                      <Icon name="brain" size={14} />
-                      <span>
-                        {quickCreatingAkte
-                          ? 'Lege Akte an & starte Analyse...'
-                          : 'Akte anlegen & Tiefenprüfung starten'}
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={quickCreatingAkte}
-                      onClick={() => {
-                        const wvIn7Days = new Date(Date.now() + 7 * 86400000).toISOString().split('T')[0];
-                        setIsFormOpen(true);
-                        goToAktenTab();
-                        handleJsonImport({
-                          target: {
-                            value: JSON.stringify({
-                              ...quickResult.parsed,
-                              wiedervorlage: quickResult.parsed.frist_extern ? '' : wvIn7Days,
-                              raw_text: quickResult.rawText
-                            })
-                          }
-                        });
-                        if (quickResult.fileObj) setDateien([quickResult.fileObj]);
-                      }}
-                      style={{
-                        background: primaryBlue,
-                        color: '#FFFFFF',
-                        border: `1px solid ${primaryBlue}`,
-                        borderRadius: '8px',
-                        padding: '8px 14px',
-                        fontSize: '12.5px',
-                        fontWeight: 700,
-                        cursor: 'pointer'
-                      }}
-                    >
-                      Akte anlegen (mit Wiedervorlage)
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={quickCreatingAkte}
-                      onClick={() => {
-                        setIsFormOpen(true);
-                        goToAktenTab();
-                        handleJsonImport({
-                          target: {
-                            value: JSON.stringify({
-                              ...quickResult.parsed,
-                              raw_text: quickResult.rawText
-                            })
-                          }
-                        });
-                        if (quickResult.fileObj) setDateien([quickResult.fileObj]);
-                      }}
-                      style={{
-                        background: theme.cardBg,
-                        color: theme.textMain,
-                        border: `1px solid ${theme.border}`,
-                        borderRadius: '8px',
-                        padding: '8px 14px',
-                        fontSize: '12.5px',
-                        fontWeight: 700,
-                        cursor: 'pointer'
-                      }}
-                    >
-                      Nur ablegen / in Maske öffnen
-                    </button>
+                {/* 2. ERGEBNIS & EMPFEHLUNG DIREKT ÜBER DEN BUTTONS (OHNE ROT!) */}
+                <div
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: '8px',
+                    background: softBlueBg,
+                    border: `1px solid ${accentBlue}`,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '4px'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <Icon name="brain" size={16} style={{ color: accentBlue, flexShrink: 0 }} />
+                    <strong style={{ fontSize: '13.5px', color: accentBlue }}>
+                      {quickResult.recommendation.headline}
+                    </strong>
                   </div>
+                  <div style={{ fontSize: '12.5px', color: theme.textMain, lineHeight: 1.5 }}>
+                    {quickResult.recommendation.text}
+                  </div>
+                </div>
+
+                {/* 3. VIER EINHEITLICH GROSSE AKTIONS-BUTTONS IN EINER LINIE */}
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+                    gap: '10px'
+                  }}
+                >
+                  <button
+                    type="button"
+                    disabled={quickCreatingAkte}
+                    onClick={async () => {
+                      setQuickCreatingAkte(true);
+                      try {
+                        await createAkteAndOpenDeepAnalysis({
+                          parsed: quickResult.parsed,
+                          rawTextVal: quickResult.rawText,
+                          fileObj: quickResult.fileObj,
+                          fileNameVal: quickResult.fileName
+                        });
+                      } catch (err) {
+                        showToast('Fehler beim Anlegen der Akte: ' + (err?.message || err), 'error');
+                      } finally {
+                        setQuickCreatingAkte(false);
+                      }
+                    }}
+                    style={{
+                      width: '100%',
+                      minHeight: '42px',
+                      background: orangeAccent,
+                      color: '#FFFFFF',
+                      border: `1px solid ${orangeAccent}`,
+                      borderRadius: '8px',
+                      padding: '9px 12px',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      cursor: quickCreatingAkte ? 'wait' : 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '6px',
+                      textAlign: 'center'
+                    }}
+                  >
+                    <Icon name="brain" size={14} style={{ flexShrink: 0 }} />
+                    <span>
+                      {quickCreatingAkte
+                        ? 'Lege Akte an...'
+                        : 'Akte anlegen & Tiefenprüfung'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={quickCreatingAkte}
+                    onClick={() => {
+                      const wvIn7Days = new Date(Date.now() + 7 * 86400000).toISOString().split('T')[0];
+                      setIsFormOpen(true);
+                      goToAktenTab();
+                      handleJsonImport({
+                        target: {
+                          value: JSON.stringify({
+                            ...quickResult.parsed,
+                            wiedervorlage: quickResult.parsed.frist_extern ? '' : wvIn7Days,
+                            raw_text: quickResult.rawText
+                          })
+                        }
+                      });
+                      if (quickResult.fileObj) setDateien([quickResult.fileObj]);
+                    }}
+                    style={{
+                      width: '100%',
+                      minHeight: '42px',
+                      background: primaryBlue,
+                      color: '#FFFFFF',
+                      border: `1px solid ${primaryBlue}`,
+                      borderRadius: '8px',
+                      padding: '9px 12px',
+                      fontSize: '12px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      textAlign: 'center'
+                    }}
+                  >
+                    Akte anlegen (Wiedervorlage)
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={quickCreatingAkte}
+                    onClick={() => {
+                      setIsFormOpen(true);
+                      goToAktenTab();
+                      handleJsonImport({
+                        target: {
+                          value: JSON.stringify({
+                            ...quickResult.parsed,
+                            raw_text: quickResult.rawText
+                          })
+                        }
+                      });
+                      if (quickResult.fileObj) setDateien([quickResult.fileObj]);
+                    }}
+                    style={{
+                      width: '100%',
+                      minHeight: '42px',
+                      background: theme.cardBg,
+                      color: accentBlue,
+                      border: `1px solid ${accentBlue}`,
+                      borderRadius: '8px',
+                      padding: '9px 12px',
+                      fontSize: '12px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      textAlign: 'center'
+                    }}
+                  >
+                    Nur ablegen / in Maske öffnen
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={quickCreatingAkte}
+                    onClick={() => {
+                      setQuickResult(null);
+                      setQuickFile(null);
+                    }}
+                    style={{
+                      width: '100%',
+                      minHeight: '42px',
+                      background: theme.cardBg,
+                      color: theme.textMain,
+                      border: `1px solid ${theme.border}`,
+                      borderRadius: '8px',
+                      padding: '9px 12px',
+                      fontSize: '12px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '5px',
+                      textAlign: 'center'
+                    }}
+                  >
+                    <Icon name="x" size={13} style={{ flexShrink: 0 }} />
+                    <span>Schließen</span>
+                  </button>
                 </div>
               </div>
             )}
@@ -2251,18 +2262,23 @@ export default function AktenCockpit({
                   disabled={!analyseDirectFile || analyseDirectLoading}
                   onClick={handleDirectAnalyseUploadAndStart}
                   style={{
-                    background: analyseDirectFile ? orangeAccent : theme.border,
-                    color: analyseDirectFile ? '#FFFFFF' : theme.textMuted,
-                    border: `1px solid ${analyseDirectFile ? orangeAccent : theme.border}`,
+                    background: orangeAccent,
+                    color: '#FFFFFF',
+                    border: `1px solid ${orangeAccent}`,
                     borderRadius: '8px',
                     padding: '10px 18px',
+                    width: '290px',
+                    minWidth: '290px',
                     fontSize: '13px',
                     fontWeight: 800,
                     cursor: !analyseDirectFile || analyseDirectLoading ? 'not-allowed' : 'pointer',
+                    opacity: !analyseDirectFile || analyseDirectLoading ? 0.72 : 1,
                     display: 'inline-flex',
                     alignItems: 'center',
+                    justifyContent: 'center',
                     gap: '7px',
-                    whiteSpace: 'nowrap'
+                    whiteSpace: 'nowrap',
+                    boxSizing: 'border-box'
                   }}
                 >
                   <Icon name="brain" size={15} />
@@ -2311,14 +2327,18 @@ export default function AktenCockpit({
                   color: '#FFFFFF',
                   border: `1px solid ${primaryBlue}`,
                   borderRadius: '8px',
-                  padding: '9px 16px',
-                  fontSize: '12.5px',
+                  padding: '10px 18px',
+                  width: '290px',
+                  minWidth: '290px',
+                  fontSize: '13px',
                   fontWeight: 800,
                   cursor: 'pointer',
                   display: 'inline-flex',
                   alignItems: 'center',
-                  gap: '6px',
-                  whiteSpace: 'nowrap'
+                  justifyContent: 'center',
+                  gap: '7px',
+                  whiteSpace: 'nowrap',
+                  boxSizing: 'border-box'
                 }}
               >
                 <Icon name="cabinet" size={14} />
