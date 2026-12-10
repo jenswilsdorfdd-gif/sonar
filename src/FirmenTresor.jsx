@@ -14,12 +14,14 @@ import MandantSignaturePad from './MandantSignaturePad';
 
 const OWNER_USER_ID = 'ea175141-2c03-4f93-ba1b-392570229cb2';
 const OWNER_DEFAULT_FAX = '035185074535';
+const MAX_LOGO_SIZE_BYTES = 2 * 1024 * 1024; // 2 MB
 
 const DEFAULT_COMPLIANCE_PROFILE = {
   rechtsform: 'GmbH',
   compliance_disabled: false,
   wz_code: '70.22.0',
   wz_label: '70.22.0 – Unternehmensberatung, Management, Agentur & Verwaltung',
+  logo_url: '',
   wirtschafts_id: '',
   transparenzregister_nr: '',
   ihk_hwk_nr: '',
@@ -51,6 +53,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
   const [slotRequestSending, setSlotRequestSending] = useState(false);
 
   const [laedt, setLaedt] = useState(false);
+  const [logoUploading, setLogoUploading] = useState(false);
   const [uploadingMandantId, setUploadingMandantId] = useState(null);
   const [editMandantId, setEditMandantId] = useState(null);
   const [expandedId, setExpandedId] = useState(null);
@@ -155,7 +158,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
   const [selectedMissingDocId, setSelectedMissingDocId] = useState(null);
   const [expandedRowMissingDoc, setExpandedRowMissingDoc] = useState({});
 
-  // 1. Allgemeine Kontaktdaten
+  // 1. Allgemeine Kontaktdaten & Firmen-Logo
   const [m_firmenname, setM_firmenname] = useState('');
   const [m_ansprechpartner, setM_ansprechpartner] = useState('');
   const [m_adresse, setM_adresse] = useState('');
@@ -163,6 +166,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
   const [m_fax, setM_fax] = useState(isOwnerUser ? OWNER_DEFAULT_FAX : '');
   const [m_email, setM_email] = useState('');
   const [m_signatur_url, setM_signatur_url] = useState('');
+  const [m_logo_url, setM_logo_url] = useState('');
 
   // 2. Gewerbe-, Register- & Steuernummern
   const [m_steuernummer, setM_steuernummer] = useState('');
@@ -335,6 +339,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
       compliance_disabled: rf === 'Privat' ? Boolean(raw.compliance_disabled ?? true) : Boolean(raw.compliance_disabled),
       wz_code: raw.wz_code || (rf === 'Privat' ? '00.00.0' : '70.22.0'),
       wz_label: raw.wz_label || '',
+      logo_url: cleanVal(m?.logo_url) || cleanVal(raw.logo_url) || '',
       wirtschafts_id: cleanVal(raw.wirtschafts_id) || '',
       transparenzregister_nr: cleanVal(raw.transparenzregister_nr) || '',
       ihk_hwk_nr: cleanVal(raw.ihk_hwk_nr) || '',
@@ -357,6 +362,91 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
       additional_banks: Array.isArray(raw.additional_banks) ? raw.additional_banks : [],
       last_pulse_check_at: raw.last_pulse_check_at || null
     };
+  };
+
+  // Organischer Firmen-Logo-Upload unter MEINE FIRMA (PNG, JPG, WebP, SVG bis max. 2 MB)
+  // Speichert im bestehenden Bucket 'dokumente' und bei bearbeitetem Bestands-Mandanten sofort live in compliance_profile.logo_url
+  const handleMandantLogoUpload = async (e) => {
+    const file = e.target.files?.[0];
+    const uid = session?.user?.id;
+    if (!file || !uid) return;
+
+    const isAllowedImage =
+      /^image\/(png|jpeg|jpg|webp|svg\+xml)$/i.test(file.type) ||
+      /\.(png|jpe?g|webp|svg)$/i.test(file.name);
+
+    if (!isAllowedImage) {
+      showToast('Bitte wähle für das Firmen-Logo eine Bilddatei im Format PNG, JPG, WebP oder SVG.', 'warning');
+      e.target.value = '';
+      return;
+    }
+
+    if (file.size > MAX_LOGO_SIZE_BYTES) {
+      showToast('Das Firmen-Logo darf maximal 2 MB groß sein.', 'warning');
+      e.target.value = '';
+      return;
+    }
+
+    setLogoUploading(true);
+    try {
+      const safeName = file.name.replace(/[^a-zA-Z0-9.-]/g, '_');
+      const storagePath = `logos/logo_${uid.slice(0, 8)}_${Date.now()}_${safeName}`;
+      const { error: upErr } = await supabase.storage
+        .from('dokumente')
+        .upload(storagePath, file, { upsert: true, contentType: file.type || undefined });
+
+      if (upErr) throw new Error(upErr.message);
+
+      const { data: pubData } = supabase.storage.from('dokumente').getPublicUrl(storagePath);
+      const publicLogoUrl = String(pubData?.publicUrl || '').trim();
+      if (!publicLogoUrl) throw new Error('Öffentliche Logo-URL konnte nicht erzeugt werden.');
+
+      setM_logo_url(publicLogoUrl);
+
+      // Falls ein bestehendes Unternehmen bearbeitet wird: sofort in compliance_profile.logo_url sichern -> Header-Badge aktualisiert sich sofort!
+      if (editMandantId) {
+        const currentRow = mandanten.find((x) => x.id === editMandantId);
+        const currentCp = getSafeComplianceProfile(currentRow);
+        const nextCp = { ...currentCp, logo_url: publicLogoUrl };
+        const { error: dbErr } = await supabase
+          .from('mandanten')
+          .update({ compliance_profile: nextCp })
+          .eq('id', editMandantId)
+          .eq('user_id', uid);
+
+        if (!dbErr) {
+          ladeDaten();
+        }
+      }
+
+      showToast('Firmen-Logo hochgeladen und für die Cockpit-Kopfzeile hinterlegt.', 'success');
+    } catch (err) {
+      showToast('Logo-Upload fehlgeschlagen: ' + (err.message || err), 'error');
+    } finally {
+      setLogoUploading(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleRemoveMandantLogo = async () => {
+    const uid = session?.user?.id;
+    setM_logo_url('');
+    if (editMandantId && uid) {
+      try {
+        const currentRow = mandanten.find((x) => x.id === editMandantId);
+        const currentCp = getSafeComplianceProfile(currentRow);
+        const nextCp = { ...currentCp, logo_url: null };
+        const { error: dbErr } = await supabase
+          .from('mandanten')
+          .update({ compliance_profile: nextCp })
+          .eq('id', editMandantId)
+          .eq('user_id', uid);
+        if (!dbErr) {
+          ladeDaten();
+        }
+      } catch (_e) {}
+    }
+    showToast('Firmen-Logo entfernt (Cockpit-Kopfzeile zeigt bei 1 Firma wieder die Initialen).', 'success');
   };
 
   const getCleanDefaultLabel = (filenameOrUrl) => {
@@ -509,6 +599,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
     setM_dauerfrist(m.dauerfrist || false);
 
     const cp = getSafeComplianceProfile(m);
+    setM_logo_url(cp.logo_url || '');
     setM_rechtsform(cp.rechtsform);
     setM_compliance_disabled(cp.compliance_disabled);
     setM_wz_code(cp.wz_code);
@@ -564,6 +655,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
     setM_fax(isOwnerUser ? OWNER_DEFAULT_FAX : '');
     setM_email('');
     setM_signatur_url('');
+    setM_logo_url('');
     setM_steuernummer('');
     setM_ust_id('');
     setM_wirtschafts_id('');
@@ -750,6 +842,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
       compliance_disabled: m_rechtsform === 'Privat' ? true : Boolean(m_compliance_disabled),
       wz_code: m_wz_code || '70.22.0',
       wz_label: matchedBranchObj ? matchedBranchObj.label : m_wz_code,
+      logo_url: m_logo_url && m_logo_url.trim() ? m_logo_url.trim() : null,
       wirtschafts_id: m_wirtschafts_id.trim(),
       transparenzregister_nr: m_transparenzregister_nr.trim(),
       ihk_hwk_nr: m_ihk_hwk_nr.trim(),
@@ -810,7 +903,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
         setLaedt(false);
         return;
       }
-      showToast('Neuer Mandant im Firmen-Tresor angelegt.', 'success');
+      showToast('Neues Unternehmen unter MEINE FIRMA angelegt.', 'success');
     }
 
     // Optional: Steuerberater-Kanzlei direkt gleichzeitig im Kontakte-CRM hinterlegen (Duplikat-sicher)
@@ -1175,13 +1268,13 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
             </div>
           )}
 
-          {/* 1. ALLGEMEINE KONTAKTDATEN & RECHTSFORM */}
+          {/* 1. ALLGEMEINE KONTAKTDATEN, RECHTSFORM & FIRMEN-LOGO */}
           <div
             data-help="tresor_stammdaten_1"
             style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: '20px' }}
           >
             <div style={{ gridColumn: '1 / -1' }}>
-              <h4 style={h4StyleTresor}>1. Allgemeine Kontaktdaten &amp; Rechtsform</h4>
+              <h4 style={h4StyleTresor}>1. Allgemeine Kontaktdaten, Rechtsform &amp; Firmen-Logo</h4>
             </div>
 
             <div>
@@ -1243,6 +1336,119 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
               <label style={labelStyle}>E-Mail</label>
               <input value={m_email} onChange={(e) => setM_email(e.target.value)} style={inputStyle} />
             </div>
+
+            {/* ORGANISCHER FIRMEN-LOGO-UPLOAD FÜR HEADER-BADGE & UNTERNEHMENSPROFIL */}
+            {m_rechtsform !== 'Privat' && (
+              <div
+                style={{
+                  gridColumn: '1 / -1',
+                  padding: '14px 16px',
+                  borderRadius: '10px',
+                  background: theme.inputBg,
+                  border: `1px dashed ${m_logo_url ? accentBlue : theme.border}`,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '14px'
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flex: '1 1 260px', minWidth: 0 }}>
+                  {m_logo_url ? (
+                    <div
+                      style={{
+                        width: '60px',
+                        height: '42px',
+                        borderRadius: '8px',
+                        border: `1px solid ${theme.border}`,
+                        background: isDarkMode ? '#141A26' : '#FFFFFF',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        padding: '4px',
+                        flexShrink: 0
+                      }}
+                    >
+                      <img
+                        src={m_logo_url}
+                        alt="Firmen-Logo Vorschau"
+                        style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
+                      />
+                    </div>
+                  ) : (
+                    <div
+                      style={{
+                        width: '42px',
+                        height: '42px',
+                        borderRadius: '8px',
+                        background: softBlueBg,
+                        border: `1px solid ${accentBlue}`,
+                        color: accentBlue,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0
+                      }}
+                    >
+                      <Icon name="building" size={19} />
+                    </div>
+                  )}
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: '13px', fontWeight: 800, color: theme.textMain }}>
+                      Eigenes Firmen-Logo für Ihre Cockpit-Kopfzeile (optional)
+                    </div>
+                    <div style={{ fontSize: '12px', color: theme.textMuted, lineHeight: 1.45, marginTop: '2px' }}>
+                      Wird oben links neben „SONAR COCKPIT“ eingeblendet (PNG, JPG, WebP oder SVG bis max. 2 MB; ohne Logo werden bei 1 Firma Ihre Initialen gezeigt).
+                    </div>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <label
+                    style={{
+                      background: m_logo_url ? theme.cardBg : primaryBlue,
+                      color: m_logo_url ? accentBlue : '#FFFFFF',
+                      border: `1px solid ${m_logo_url ? accentBlue : primaryBlue}`,
+                      borderRadius: '8px',
+                      padding: '9px 14px',
+                      fontSize: '12.5px',
+                      fontWeight: 800,
+                      cursor: logoUploading ? 'wait' : 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px'
+                    }}
+                  >
+                    <Icon name="upload" size={14} />
+                    <span>
+                      {logoUploading
+                        ? 'Lädt hoch...'
+                        : m_logo_url
+                          ? 'Logo ändern'
+                          : 'Firmen-Logo hochladen'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/svg+xml,.png,.jpg,.jpeg,.webp,.svg"
+                      disabled={logoUploading}
+                      onChange={handleMandantLogoUpload}
+                      style={{ display: 'none' }}
+                    />
+                  </label>
+
+                  {m_logo_url && (
+                    <button
+                      type="button"
+                      onClick={handleRemoveMandantLogo}
+                      style={outlineDangerBtnStyle}
+                    >
+                      <Icon name="trash" size={14} />
+                      <span>Logo entfernen</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
             <MandantSignaturePad
               session={session}
@@ -2171,7 +2377,20 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                   {/* SPALTE 1 DESKTOP */}
                   <div className="tresor-desktop-only" style={{ overflow: 'hidden' }}>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
+                        {cp.logo_url && (
+                          <img
+                            src={cp.logo_url}
+                            alt=""
+                            style={{
+                              height: '20px',
+                              maxWidth: '52px',
+                              objectFit: 'contain',
+                              borderRadius: '3px',
+                              flexShrink: 0
+                            }}
+                          />
+                        )}
                         <strong style={{ color: accentBlue, fontSize: '14px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                           {m.firmenname}
                         </strong>
@@ -2189,6 +2408,21 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                           {cp.rechtsform}
                           {!cp.compliance_disabled && cp.rechtsform !== 'Privat' ? ` • ${cp.headcount_total} MA` : ''}
                         </span>
+                        {cp.logo_url && (
+                          <span
+                            style={{
+                              fontSize: '10.5px',
+                              padding: '2px 6px',
+                              borderRadius: '5px',
+                              background: softBlueBg,
+                              border: `1px solid ${accentBlue}`,
+                              color: accentBlue,
+                              fontWeight: 700
+                            }}
+                          >
+                            Logo aktiv
+                          </span>
+                        )}
                         {(cleanVal(m.signatur_url) || isOwnerUser) && (
                           <span
                             style={{
@@ -2218,9 +2452,18 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                   {/* SPALTE 1 MOBIL */}
                   <div className="tresor-mobile-only tresor-mobile-top">
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                      <strong style={{ color: accentBlue, fontSize: '14px' }}>
-                        {formatMobileMandantTitle(m.firmenname, cp.rechtsform)}
-                      </strong>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
+                        {cp.logo_url && (
+                          <img
+                            src={cp.logo_url}
+                            alt=""
+                            style={{ height: '18px', maxWidth: '48px', objectFit: 'contain', borderRadius: '3px' }}
+                          />
+                        )}
+                        <strong style={{ color: accentBlue, fontSize: '14px' }}>
+                          {formatMobileMandantTitle(m.firmenname, cp.rechtsform)}
+                        </strong>
+                      </div>
                       <span style={{ fontSize: '11.5px', color: theme.textMuted, display: 'flex', alignItems: 'center', gap: '6px' }}>
                         <Icon name="user" size={11} /> {cleanVal(m.ansprechpartner) || '-'}
                       </span>
