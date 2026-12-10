@@ -3,7 +3,7 @@
 // - Spur A: Mandantenisolierte 1-Knopf-Ordner-Watcher-Brücke (File System Access API, ohne Installation)
 //   + kompakter In-App-Scanner-Leitfaden (ScanSnap Home & Standard-Scanner) inkl. Scan-to-Mail-Fallback.
 // - Spur B: Mandantenisolierter Scanner-Token (SHA-256) + 1-Klick-Download der scan_config.json
-//   für die lokale SONAR Python-ScanSuite / AutoConvert.py (ohne SERVICE_ROLE_KEY).
+//   für die lokale SONAR Python-ScanSuite / AutoConvert.py (ohne SERVICE_ROLE_KEY) – nur für hasFullAccess.
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import Icon from './Icon';
@@ -49,6 +49,7 @@ export default function LocalScannerBridge({
   btnTextColor,
   isBusy = false,
   hasActiveFormPayload = false,
+  hasFullAccess = false,
   onDetectedFile,
   showToast
 }) {
@@ -101,7 +102,7 @@ export default function LocalScannerBridge({
     canMoveRef.current = canMoveFiles;
   }, [canMoveFiles]);
 
-  // Lädt den aktuellen Scanner-Token-Status (Spur B), sobald das Panel aufgeklappt wird
+  // Lädt den aktuellen Scanner-Token-Status (Spur B), sobald das Panel aufgeklappt wird (nur hasFullAccess)
   const loadScannerTokenStatus = useCallback(async () => {
     setTokenLoading(true);
     try {
@@ -117,10 +118,10 @@ export default function LocalScannerBridge({
   }, []);
 
   useEffect(() => {
-    if (showSuiteConfig) {
+    if (hasFullAccess && showSuiteConfig) {
       loadScannerTokenStatus();
     }
-  }, [showSuiteConfig, loadScannerTokenStatus]);
+  }, [hasFullAccess, showSuiteConfig, loadScannerTokenStatus]);
 
   const buildScanConfigObject = useCallback(
     (plainTokenValue) => {
@@ -662,23 +663,25 @@ export default function LocalScannerBridge({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            onClick={() => setShowSuiteConfig((prev) => !prev)}
-            style={{
-              background: showSuiteConfig ? theme.cardBg : 'transparent',
-              color: showSuiteConfig ? theme.accent : theme.textMuted,
-              border: `1px dashed ${showSuiteConfig ? theme.accent : theme.border}`,
-              borderRadius: '6px',
-              padding: '5px 10px',
-              fontSize: '11.5px',
-              fontWeight: 700,
-              cursor: 'pointer'
-            }}
-            title="Mandantenisolierten Token & scan_config.json für lokale ScanSuite / Hintergrund-Watcher erzeugen"
-          >
-            {showSuiteConfig ? 'ScanSuite-Token schließen' : 'ScanSuite / scan_config.json'}
-          </button>
+          {hasFullAccess && (
+            <button
+              type="button"
+              onClick={() => setShowSuiteConfig((prev) => !prev)}
+              style={{
+                background: showSuiteConfig ? theme.cardBg : 'transparent',
+                color: showSuiteConfig ? theme.accent : theme.textMuted,
+                border: `1px dashed ${showSuiteConfig ? theme.accent : theme.border}`,
+                borderRadius: '6px',
+                padding: '5px 10px',
+                fontSize: '11.5px',
+                fontWeight: 700,
+                cursor: 'pointer'
+              }}
+              title="Mandantenisolierten Token & scan_config.json für lokale ScanSuite / Hintergrund-Watcher erzeugen"
+            >
+              {showSuiteConfig ? 'ScanSuite-Token schließen' : 'ScanSuite / scan_config.json'}
+            </button>
+          )}
 
           <button
             type="button"
@@ -814,8 +817,8 @@ export default function LocalScannerBridge({
         </div>
       )}
 
-      {/* SPUR B: Mandantenisolierter Scanner-Token & scan_config.json (für lokale Python-ScanSuite) */}
-      {showSuiteConfig && (
+      {/* SPUR B: Mandantenisolierter Scanner-Token & scan_config.json (für lokale Python-ScanSuite, nur hasFullAccess) */}
+      {hasFullAccess && showSuiteConfig && (
         <div
           style={{
             padding: '12px 14px',
