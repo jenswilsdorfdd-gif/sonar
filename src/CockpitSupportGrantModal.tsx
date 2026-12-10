@@ -1,8 +1,11 @@
 // src/CockpitSupportGrantModal.tsx
-// Stufe 6.1b-2: 60-Minuten-Support-Freigabe (Zero-Standing-Access / Break-Glass) fuer SONAR_COCKPIT
+// Stufe 6.1b-2 + Stufe 6.4b: 60-Minuten-Support-Freigabe (Zero-Standing-Access / Break-Glass)
+// im ruhigen Papier-Weiß- & 3-Farben-System (0 Emojis)
 
 import { useState, useEffect } from 'react'
 import { supabase } from './supabaseClient'
+// @ts-ignore
+import Icon from './Icon'
 
 export interface SupportGrantState {
   active?: boolean
@@ -22,6 +25,13 @@ interface CockpitSupportGrantModalProps {
   grant: SupportGrantState | null | undefined
   actorEmail: string
   onChanged: () => Promise<void> | void
+}
+
+const C = {
+  cardBg: '#FDFCF9', inputBg: '#F9F8F4', border: '#D5D9E0', inputBorder: '#CBD5E1',
+  textMain: '#0B1329', textMuted: '#475569', blue: '#0F3D6E', softBlue: '#EBF4FC', softBlueBorder: '#B8D4EE',
+  orange: '#C2410C', softOrange: '#FFF7ED', orangeBorder: '#FDBA74',
+  red: '#DC2626', softRed: '#FEF2F2', redBorder: '#FCA5A5', redText: '#991B1B',
 }
 
 function formatRemaining(expiresAt?: string | null): string {
@@ -50,7 +60,6 @@ export default function CockpitSupportGrantModal({
     grant?.active && grant?.expires_at && new Date(grant.expires_at).getTime() > Date.now()
   )
 
-  // Live-Countdown aktualisieren, solange das Modal offen und die Freigabe aktiv ist
   useEffect(() => {
     if (!open || !isActive) {
       setRemainingText('')
@@ -97,60 +106,63 @@ export default function CockpitSupportGrantModal({
         position: 'fixed',
         inset: 0,
         zIndex: 11100,
-        background: 'rgba(2, 6, 23, 0.84)',
+        background: 'rgba(11, 19, 41, 0.72)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
         padding: '16px',
-        fontFamily: 'system-ui, sans-serif',
+        fontFamily: "'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
       }}
     >
       <div
         style={{
           maxWidth: '560px',
           width: '100%',
-          background: '#0f172a',
-          border: isActive ? '1px solid #f59e0b' : '1px solid #334155',
-          borderTop: isActive ? '4px solid #f59e0b' : '4px solid #10b981',
-          borderRadius: '16px',
+          background: C.cardBg,
+          border: `1px solid ${isActive ? C.orangeBorder : C.border}`,
+          borderTop: `4px solid ${isActive ? C.orange : C.blue}`,
+          borderRadius: '14px',
           padding: '24px',
-          color: '#ffffff',
+          color: C.textMain,
+          boxShadow: '0 20px 50px rgba(11, 19, 41, 0.25)',
+          textAlign: 'left',
         }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', gap: '12px' }}>
-          <h2 style={{ margin: 0, fontSize: '18px', color: '#ffffff' }}>
-            🔑 60-Minuten-Support-Freigabe (Zero-Standing-Access)
+          <h2 style={{ margin: 0, fontSize: '17.5px', fontWeight: 800, color: isActive ? C.orange : C.blue, display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <Icon name="shield" size={20} style={{ flexShrink: 0 }} />
+            <span>60-Minuten-Support-Freigabe (Zero-Standing-Access)</span>
           </h2>
           <button
             type="button"
             aria-label="Schließen"
             onClick={onClose}
-            style={{ background: 'transparent', border: 'none', color: '#94a3b8', fontSize: '18px', cursor: 'pointer' }}
+            style={{ background: C.cardBg, border: `1px solid ${C.border}`, borderRadius: '6px', color: C.textMuted, padding: '4px 8px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }}
           >
-            ✕
+            <Icon name="x" size={16} />
           </button>
         </div>
 
         <div style={{ marginBottom: '14px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
-          <span style={{ fontSize: '12.5px', color: '#94a3b8' }}>
-            Konto: <strong style={{ color: '#e2e8f0' }}>{actorEmail}</strong>
+          <span style={{ fontSize: '12.5px', color: C.textMuted }}>
+            Konto: <strong style={{ color: C.textMain }}>{actorEmail}</strong>
           </span>
           <span
             style={{
               padding: '4px 10px',
               borderRadius: '999px',
               fontSize: '12px',
-              fontWeight: 700,
-              background: isActive ? 'rgba(245, 158, 11, 0.18)' : 'rgba(16, 185, 129, 0.16)',
-              color: isActive ? '#fde68a' : '#6ee7b7',
-              border: isActive ? '1px solid rgba(245, 158, 11, 0.5)' : '1px solid rgba(16, 185, 129, 0.45)',
+              fontWeight: 800,
+              background: isActive ? C.softOrange : C.softBlue,
+              color: isActive ? C.orange : C.blue,
+              border: `1px solid ${isActive ? C.orangeBorder : C.softBlueBorder}`,
             }}
           >
-            {isActive ? `🔓 Offen (${remainingText})` : '🔒 Gesperrt (Privat)'}
+            {isActive ? `Offen (${remainingText})` : 'Gesperrt (Privat)'}
           </span>
         </div>
 
-        <p style={{ margin: '0 0 16px 0', fontSize: '13.5px', color: '#cbd5e1', lineHeight: 1.55 }}>
+        <p style={{ margin: '0 0 16px 0', fontSize: '13.5px', color: C.textMuted, lineHeight: 1.55 }}>
           Schutz nach § 203 StGB &amp; Art. 28/32 DSGVO: Ohne diesen Schalter sieht der SONAR-Support
           ausschließlich technische Tarif-Metadaten – niemals Ihre Akten, Mandanten oder E-Mails.
           Nach Aktivierung ist ein protokollierter Einblick exakt 60 Minuten lang möglich.
@@ -160,12 +172,13 @@ export default function CockpitSupportGrantModal({
           <div
             role="alert"
             style={{
-              padding: '10px',
+              padding: '10px 12px',
               borderRadius: '8px',
-              background: 'rgba(244, 63, 94, 0.16)',
-              border: '1px solid #f43f5e',
-              color: '#fda4af',
+              background: C.softRed,
+              border: `1px solid ${C.redBorder}`,
+              color: C.redText,
               fontSize: '13px',
+              fontWeight: 600,
               marginBottom: '14px',
             }}
           >
@@ -176,13 +189,13 @@ export default function CockpitSupportGrantModal({
         {isActive ? (
           <div
             style={{
-              background: '#020617',
-              border: '1px solid #334155',
+              background: C.inputBg,
+              border: `1px solid ${C.orangeBorder}`,
               borderRadius: '10px',
               padding: '14px',
               marginBottom: '16px',
               fontSize: '13px',
-              color: '#e2e8f0',
+              color: C.textMain,
               lineHeight: 1.6,
             }}
           >
@@ -198,7 +211,7 @@ export default function CockpitSupportGrantModal({
             <div>
               <strong>Protokollierte Support-Zugriffe:</strong> {grant?.access_count ?? 0}
               {grant?.last_accessed_at && (
-                <span style={{ color: '#94a3b8' }}>
+                <span style={{ color: C.textMuted }}>
                   {' '}
                   (zuletzt {new Date(grant.last_accessed_at).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} Uhr)
                 </span>
@@ -218,10 +231,11 @@ export default function CockpitSupportGrantModal({
                 boxSizing: 'border-box',
                 padding: '11px 12px',
                 borderRadius: '8px',
-                background: '#020617',
-                color: '#ffffff',
-                border: '1px solid #475569',
+                background: C.inputBg,
+                color: C.textMain,
+                border: `1px solid ${C.inputBorder}`,
                 fontSize: '13.5px',
+                outline: 'none',
               }}
             />
           </div>
@@ -234,10 +248,10 @@ export default function CockpitSupportGrantModal({
             style={{
               padding: '10px 16px',
               borderRadius: '8px',
-              background: '#1e293b',
-              color: '#cbd5e1',
-              border: '1px solid #475569',
-              fontWeight: 600,
+              background: C.cardBg,
+              color: C.textMain,
+              border: `1px solid ${C.border}`,
+              fontWeight: 700,
               cursor: 'pointer',
             }}
           >
@@ -252,14 +266,18 @@ export default function CockpitSupportGrantModal({
               style={{
                 padding: '10px 16px',
                 borderRadius: '8px',
-                background: '#dc2626',
+                background: C.red,
                 color: '#ffffff',
                 border: 'none',
                 fontWeight: 800,
-                cursor: 'pointer',
+                cursor: busy ? 'wait' : 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
               }}
             >
-              {busy ? 'Sperre...' : '🔒 Freigabe sofort sperren'}
+              <Icon name="x" size={14} />
+              <span>{busy ? 'Sperre...' : 'Freigabe sofort sperren'}</span>
             </button>
           ) : (
             <button
@@ -269,14 +287,18 @@ export default function CockpitSupportGrantModal({
               style={{
                 padding: '10px 16px',
                 borderRadius: '8px',
-                background: '#f59e0b',
-                color: '#020617',
+                background: C.orange,
+                color: '#FFFFFF',
                 border: 'none',
                 fontWeight: 800,
-                cursor: 'pointer',
+                cursor: busy ? 'wait' : 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
               }}
             >
-              {busy ? 'Aktiviere...' : '🔑 Für 60 Min. öffnen'}
+              <Icon name="shield" size={14} />
+              <span>{busy ? 'Aktiviere...' : 'Für 60 Min. öffnen'}</span>
             </button>
           )}
         </div>
