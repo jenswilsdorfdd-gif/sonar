@@ -26,28 +26,29 @@ function parseJsonArray(val) {
   return [];
 }
 
+// Stufe 6.4b: Striktes SONAR-Farbsystem (OK = Blau, Hinweis = Webseiten-Orange, Kritisch = Rot)
 function getStatusColors(status, isDarkMode) {
   const norm = String(status || 'ok').toLowerCase();
   if (norm === 'kritisch') {
     return {
-      fg: isDarkMode ? '#fca5a5' : '#b91c1c',
-      border: '#ef4444',
-      bg: isDarkMode ? 'rgba(239, 68, 68, 0.14)' : '#fef2f2',
+      fg: isDarkMode ? '#FCA5A5' : '#DC2626',
+      border: isDarkMode ? '#EF4444' : '#DC2626',
+      bg: isDarkMode ? 'rgba(239, 68, 68, 0.14)' : '#FEF2F2',
       label: 'KRITISCH'
     };
   }
   if (norm === 'warnung') {
     return {
-      fg: isDarkMode ? '#fcd34d' : '#b45309',
-      border: '#f59e0b',
-      bg: isDarkMode ? 'rgba(245, 158, 11, 0.14)' : '#fffbeb',
+      fg: isDarkMode ? '#FDBA74' : '#C2410C',
+      border: isDarkMode ? '#F97316' : '#C2410C',
+      bg: isDarkMode ? 'rgba(249, 115, 22, 0.14)' : '#FFF7ED',
       label: 'HINWEIS'
     };
   }
   return {
-    fg: isDarkMode ? '#6ee7b7' : '#047857',
-    border: '#10b981',
-    bg: isDarkMode ? 'rgba(16, 185, 129, 0.14)' : '#ecfdf5',
+    fg: isDarkMode ? '#38BDF8' : '#0F3D6E',
+    border: isDarkMode ? '#38BDF8' : '#0F3D6E',
+    bg: isDarkMode ? 'rgba(56, 189, 248, 0.12)' : '#EBF4FC',
     label: 'OK'
   };
 }
@@ -127,6 +128,13 @@ export default function SystemCheckupModal({
   }, [isOpen, runningCheck, onClose]);
 
   if (!hasAdminAccess || !isOpen) return null;
+
+  const primaryBlue = isDarkMode ? '#1E4F8A' : '#0F3D6E';
+  const accentBlue = isDarkMode ? '#38BDF8' : '#0F3D6E';
+  const softBlueBg = isDarkMode ? 'rgba(56, 189, 248, 0.12)' : '#EBF4FC';
+  const orangeAccent = isDarkMode ? '#F97316' : '#C2410C';
+  const orangeSoftBg = isDarkMode ? 'rgba(249, 115, 22, 0.14)' : '#FFF7ED';
+  const orangeBorder = isDarkMode ? 'rgba(249, 115, 22, 0.55)' : '#FDBA74';
 
   const activeLog = logs.find((l) => l.id === selectedLogId) || logs[0] || null;
   const checksList = parseJsonArray(activeLog?.checks_detail);
@@ -269,14 +277,14 @@ export default function SystemCheckupModal({
     win.document.write(`<!doctype html><html lang="de"><head><meta charset="utf-8"/>
       <title>Prüfprotokoll ${escapeHtml(logRow.protocol_number)}</title>
       <style>
-        body { font-family: Arial, sans-serif; color: #0f172a; padding: 28px; font-size: 12.5px; line-height: 1.5; }
+        body { font-family: Arial, sans-serif; color: #0B1329; padding: 28px; font-size: 12.5px; line-height: 1.5; }
         h1 { font-size: 18px; margin: 0 0 4px 0; }
-        .meta { background: #f8fafc; border: 1px solid #cbd5e1; padding: 12px 14px; border-radius: 6px; margin: 14px 0 18px 0; }
+        .meta { background: #F4F3EE; border: 1px solid #CBD5E1; padding: 12px 14px; border-radius: 6px; margin: 14px 0 18px 0; }
         table { width: 100%; border-collapse: collapse; margin-top: 10px; }
-        th, td { border: 1px solid #cbd5e1; padding: 8px 10px; text-align: left; vertical-align: top; }
-        th { background: #f1f5f9; font-size: 11.5px; text-transform: uppercase; }
+        th, td { border: 1px solid #CBD5E1; padding: 8px 10px; text-align: left; vertical-align: top; }
+        th { background: #EBF4FC; color: #0F3D6E; font-size: 11.5px; text-transform: uppercase; }
         .sig { margin-top: 42px; display: flex; justify-content: space-between; gap: 40px; }
-        .sig div { flex: 1; border-top: 1px solid #334155; padding-top: 6px; font-size: 11.5px; }
+        .sig div { flex: 1; border-top: 1px solid #0F3D6E; padding-top: 6px; font-size: 11.5px; }
       </style></head><body>
       <h1>Technisches Funktionskontroll- &amp; TOM-Wirksamkeitsprotokoll (7 Säulen)</h1>
       <div>Gemäß Art. 32 Abs. 1 lit. d DSGVO • ${escapeHtml(legalOperator.companyName)}</div>
@@ -313,7 +321,7 @@ export default function SystemCheckupModal({
         left: 0,
         width: desktopSplitActive ? '66.666%' : '100%',
         height: '100vh',
-        background: 'rgba(2, 6, 23, 0.82)',
+        background: 'rgba(11, 19, 41, 0.68)',
         zIndex: 10070,
         display: 'flex',
         alignItems: 'center',
@@ -337,7 +345,7 @@ export default function SystemCheckupModal({
         style={{
           background: theme.cardBg,
           color: theme.textMain,
-          border: `1.5px solid ${theme.accent}`,
+          border: `1.5px solid ${accentBlue}`,
           borderRadius: '14px',
           width: '100%',
           maxWidth: '1020px',
@@ -345,7 +353,7 @@ export default function SystemCheckupModal({
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden',
-          boxShadow: '0 24px 60px rgba(0,0,0,0.65)'
+          boxShadow: isDarkMode ? '0 24px 60px rgba(0,0,0,0.55)' : '0 20px 50px rgba(11,19,41,0.22)'
         }}
       >
         {/* HEADER */}
@@ -361,9 +369,9 @@ export default function SystemCheckupModal({
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <Icon name="shield" size={22} style={{ color: theme.accent }} />
-            <div>
-              <div style={{ fontWeight: 900, fontSize: '16px' }}>
+            <Icon name="shield" size={22} style={{ color: accentBlue }} />
+            <div style={{ textAlign: 'left' }}>
+              <div style={{ fontWeight: 800, fontSize: '15.5px', color: theme.textMain }}>
                 SYSTEM-CHECK-UP &amp; PRÜFPROTOKOLLE (ART. 32 DSGVO)
               </div>
               <div style={{ fontSize: '12px', color: theme.textMuted }}>
@@ -378,17 +386,21 @@ export default function SystemCheckupModal({
               disabled={runningCheck}
               onClick={handleRunSingleCheckup}
               style={{
-                background: theme.accent,
-                color: isDarkMode ? '#020617' : '#ffffff',
-                border: 'none',
+                background: primaryBlue,
+                color: '#FFFFFF',
+                border: `1px solid ${primaryBlue}`,
                 borderRadius: '8px',
-                padding: '9px 14px',
-                fontWeight: 900,
+                padding: '8px 14px',
+                fontWeight: 800,
                 fontSize: '12.5px',
-                cursor: runningCheck ? 'wait' : 'pointer'
+                cursor: runningCheck ? 'wait' : 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '7px'
               }}
             >
-              {runningCheck ? 'Prüfung läuft...' : '⚡ Jetzt 7-Säulen-Check starten'}
+              <Icon name="signal" size={14} />
+              <span>{runningCheck ? 'Prüfung läuft...' : 'Jetzt 7-Säulen-Check starten'}</span>
             </button>
 
             <button
@@ -396,13 +408,14 @@ export default function SystemCheckupModal({
               disabled={runningCheck}
               onClick={onClose}
               style={{
-                background: 'transparent',
-                color: theme.textMuted,
+                background: theme.cardBg,
+                color: theme.textMain,
                 border: `1px solid ${theme.border}`,
                 borderRadius: '8px',
                 padding: '8px 12px',
                 cursor: 'pointer',
-                fontWeight: 'bold'
+                fontWeight: 700,
+                fontSize: '12.5px'
               }}
             >
               Schließen
@@ -414,14 +427,19 @@ export default function SystemCheckupModal({
           <div
             style={{
               padding: '10px 20px',
-              background: 'rgba(245, 158, 11, 0.14)',
-              borderBottom: '1px solid #f59e0b',
-              color: isDarkMode ? '#fde68a' : '#92400e',
+              background: orangeSoftBg,
+              borderBottom: `1px solid ${orangeBorder}`,
+              color: orangeAccent,
               fontSize: '12.5px',
-              fontWeight: 800
+              fontWeight: 700,
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              textAlign: 'left'
             }}
           >
-            ⏳ {batchProgress}
+            <Icon name="signal" size={14} style={{ flexShrink: 0 }} />
+            <span>{batchProgress}</span>
           </div>
         )}
 
@@ -429,7 +447,7 @@ export default function SystemCheckupModal({
         <div className="scm-split-body">
           {/* LINKS: PROTOKOLL-HISTORIE */}
           <div className="scm-left-col" style={{ borderRight: `1px solid ${theme.border}` }}>
-            <div style={{ fontSize: '11.5px', fontWeight: 800, color: theme.textMuted, textTransform: 'uppercase' }}>
+            <div style={{ fontSize: '11.5px', fontWeight: 800, color: theme.textMuted, textTransform: 'uppercase', textAlign: 'left' }}>
               Gespeicherte Prüfprotokolle ({logs.length})
             </div>
 
@@ -466,8 +484,8 @@ export default function SystemCheckupModal({
                     <span
                       style={{
                         fontSize: '10px',
-                        fontWeight: 900,
-                        padding: '1px 6px',
+                        fontWeight: 800,
+                        padding: '1px 7px',
                         borderRadius: '999px',
                         border: `1px solid ${badge.border}`,
                         color: badge.fg
@@ -506,7 +524,7 @@ export default function SystemCheckupModal({
                   }}
                 >
                   <div style={{ textAlign: 'left', flex: '1 1 280px', minWidth: 0 }}>
-                    <div style={{ fontWeight: 900, fontSize: '13.5px' }}>{activeLog.summary_text}</div>
+                    <div style={{ fontWeight: 800, fontSize: '13.5px', color: theme.textMain }}>{activeLog.summary_text}</div>
                     <div style={{ fontSize: '11.5px', color: theme.textMuted, marginTop: '3px' }}>
                       Protokoll: <strong>{activeLog.protocol_number}</strong> • Auslöser:{' '}
                       {activeLog.triggered_by_email || activeLog.trigger_mode}
@@ -518,33 +536,41 @@ export default function SystemCheckupModal({
                       type="button"
                       onClick={() => handlePrintProtocol(activeLog)}
                       style={{
-                        background: 'transparent',
-                        color: theme.accent,
-                        border: `1px solid ${theme.accent}`,
+                        background: theme.cardBg,
+                        color: accentBlue,
+                        border: `1px solid ${accentBlue}`,
                         borderRadius: '7px',
                         padding: '6px 11px',
                         fontSize: '12px',
-                        fontWeight: 800,
-                        cursor: 'pointer'
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px'
                       }}
                     >
-                      🖨️ Drucken / PDF
+                      <Icon name="file" size={13} />
+                      <span>Drucken / PDF</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => handleDownloadMarkdown(activeLog)}
                       style={{
-                        background: 'transparent',
+                        background: theme.cardBg,
                         color: theme.textMain,
                         border: `1px solid ${theme.border}`,
                         borderRadius: '7px',
                         padding: '6px 11px',
                         fontSize: '12px',
                         fontWeight: 700,
-                        cursor: 'pointer'
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px'
                       }}
                     >
-                      ⬇ .md Export
+                      <Icon name="folder" size={13} />
+                      <span>.md Export</span>
                     </button>
                   </div>
                 </div>
@@ -554,8 +580,8 @@ export default function SystemCheckupModal({
                     style={{
                       padding: '11px 14px',
                       borderRadius: '9px',
-                      background: 'rgba(245, 158, 11, 0.12)',
-                      border: '1px solid #f59e0b',
+                      background: orangeSoftBg,
+                      border: `1px solid ${orangeBorder}`,
                       display: 'flex',
                       justifyContent: 'space-between',
                       alignItems: 'center',
@@ -565,25 +591,29 @@ export default function SystemCheckupModal({
                     }}
                   >
                     <div style={{ fontSize: '12.5px', color: theme.textMain }}>
-                      <strong>Selbstheilung bereit:</strong> Noch <strong>{remainingTwins}</strong> historische
-                      PDF-Einträge ohne <code>.md</code>-Indexzwilling gefunden.
+                      <strong style={{ color: orangeAccent }}>Selbstheilung bereit:</strong> Noch{' '}
+                      <strong>{remainingTwins}</strong> historische PDF-Einträge ohne <code>.md</code>-Indexzwilling gefunden.
                     </div>
                     <button
                       type="button"
                       disabled={runningCheck}
                       onClick={handleRunFullTwinHeal}
                       style={{
-                        background: '#f59e0b',
-                        color: '#020617',
+                        background: orangeAccent,
+                        color: '#FFFFFF',
                         border: 'none',
                         borderRadius: '7px',
                         padding: '7px 12px',
                         fontSize: '12px',
-                        fontWeight: 900,
-                        cursor: runningCheck ? 'wait' : 'pointer'
+                        fontWeight: 800,
+                        cursor: runningCheck ? 'wait' : 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px'
                       }}
                     >
-                      🔧 Alle restlichen .md-Zwillinge jetzt durchheilen
+                      <Icon name="settings" size={13} />
+                      <span>Alle restlichen .md-Zwillinge jetzt durchheilen</span>
                     </button>
                   </div>
                 )}
@@ -606,10 +636,10 @@ export default function SystemCheckupModal({
                         }}
                       >
                         <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
-                          <strong style={{ fontSize: '13px' }}>
+                          <strong style={{ fontSize: '13px', color: theme.textMain }}>
                             {chk.category} — {chk.title}
                           </strong>
-                          <span style={{ fontSize: '11.5px', fontWeight: 900, color: st.fg }}>
+                          <span style={{ fontSize: '11.5px', fontWeight: 800, color: st.fg }}>
                             {st.label} {chk.latency_ms != null ? `(${chk.latency_ms} ms)` : ''}
                           </span>
                         </div>
@@ -639,18 +669,26 @@ export default function SystemCheckupModal({
                     style={{
                       padding: '10px 14px',
                       borderRadius: '8px',
-                      background: 'rgba(16, 185, 129, 0.1)',
-                      border: '1px solid #10b981',
+                      background: softBlueBg,
+                      border: `1px solid ${accentBlue}`,
                       fontSize: '12px',
-                      textAlign: 'left'
+                      color: theme.textMain,
+                      textAlign: 'left',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                      flexWrap: 'wrap'
                     }}
                   >
-                    <strong>✓ Automatisch geheilte .md-Zwillinge in diesem Lauf ({healedList.length}):</strong>{' '}
-                    {healedList
-                      .slice(0, 8)
-                      .map((h) => h.file)
-                      .join(', ')}
-                    {healedList.length > 8 ? ` (+${healedList.length - 8} weitere)` : ''}
+                    <Icon name="check" size={14} style={{ color: accentBlue, flexShrink: 0 }} />
+                    <span>
+                      <strong>Automatisch geheilte .md-Zwillinge in diesem Lauf ({healedList.length}):</strong>{' '}
+                      {healedList
+                        .slice(0, 8)
+                        .map((h) => h.file)
+                        .join(', ')}
+                      {healedList.length > 8 ? ` (+${healedList.length - 8} weitere)` : ''}
+                    </span>
                   </div>
                 )}
               </>
