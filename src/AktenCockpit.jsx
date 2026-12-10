@@ -45,7 +45,8 @@ export default function AktenCockpit({
   const isPrimaryOwner = isPrimaryOwnerSession(session);
   const hasFullAccess = isFullAccessSession(session);
   const isStartView = viewMode === 'start';
-  const isAktenView = !isStartView;
+  const isAnalyseView = viewMode === 'analyse';
+  const isAktenView = viewMode === 'akten';
 
   const goToAktenTab = () => {
     if (typeof setActiveTab === 'function') {
@@ -56,6 +57,12 @@ export default function AktenCockpit({
   const goToStartTab = () => {
     if (typeof setActiveTab === 'function') {
       setActiveTab('start');
+    }
+  };
+
+  const goToAnalyseTab = () => {
+    if (typeof setActiveTab === 'function') {
+      setActiveTab('analyse');
     }
   };
 
@@ -202,8 +209,9 @@ export default function AktenCockpit({
     boxSizing: 'border-box'
   };
 
-  const isDarkMode = theme.bg === '#020617';
-  const btnTextColor = isDarkMode ? '#000' : '#ffffff';
+  // Stufe 6.4b: Erkennung für den neuen ruhigen Dark Mode (#121722) sowie Legacy-Fallback (#020617)
+  const isDarkMode = theme.bg === '#121722' || theme.bg === '#020617';
+  const btnTextColor = isDarkMode ? '#0B1329' : '#FFFFFF';
 
   const handleFristChange = (val) => {
     setFristExtern(val);
@@ -616,7 +624,7 @@ export default function AktenCockpit({
     }, 110);
   };
 
-  // Öffnet den War-Room direkt aus einer bestehenden Akte / Fallakte heraus (inkl. Mandanten-Fax & Snapshots)
+  // Öffnet die 4-Stationen-Analyse direkt aus einer bestehenden Akte / Fallakte heraus (inkl. Mandanten-Fax & Snapshots)
   const openWarRoomFromAkte = (targetAkte) => {
     if (!targetAkte) return;
     const histSorted = [...(targetAkte.akten_historie || [])].sort(
@@ -703,7 +711,8 @@ export default function AktenCockpit({
     return (a.unser_zeichen || '').localeCompare(b.unser_zeichen || '', 'de', { numeric: true, sensitivity: 'base' });
   };
 
-  const offeneAktenCount = akten.filter((a) => a.status !== 'Erledigt').length;
+  const offeneAktenListe = akten.filter((a) => a.status !== 'Erledigt').sort(sortByAktenNummerDesc);
+  const offeneAktenCount = offeneAktenListe.length;
 
   const gefilterteAkten = akten
     .filter((akte) => {
@@ -739,7 +748,7 @@ export default function AktenCockpit({
   const sortedAktenForDropdown = [...akten].sort(sortByAktenNummerDesc);
 
   const getAkteDropdownText = (akte) =>
-    `${akte.unser_zeichen ? `[${akte.unser_zeichen}]` : '[---]'} ${akte.gegner_name || 'Unbekannter Gegner'} | ${akte.thema || 'Ohne Gegenstand'}`;
+    `${akte.unser_zeichen ? `[${akte.unser_zeichen}]` : '[---]'} ${akte.gegner_name || 'Unbekannter Kontakt'} | ${akte.thema || 'Ohne Gegenstand'}`;
 
   const alleAusgaenge = [];
   akten.forEach((a) => {
@@ -771,7 +780,6 @@ export default function AktenCockpit({
   const fallakteModalObj = fallakteModalAkteId ? akten.find((a) => a.id === fallakteModalAkteId) || null : null;
 
   // Strikt kontextbezogener Zwillings-Hinweis (Checkliste 1.4c):
-  // A. In der oberen Eingabemaske NUR, wenn gerade aktiv im Modus 'bestehend' eine betroffene Alt-Doppelakte geöffnet ist.
   const activeFormDuplikatEntry = (() => {
     if (!isFormOpen || modus !== 'bestehend' || !activeAkteObj || activeAkteObj.is_demo_showcase) {
       return null;
@@ -785,7 +793,6 @@ export default function AktenCockpit({
     return schwesterAkten.length > 0 ? { numStr: padded, alle: found[1], schwestern: schwesterAkten } : null;
   })();
 
-  // B. Über der unteren Akten-Übersicht NUR, wenn die Liste geöffnet ist und eine sichtbare betroffene Alt-Akte aufgeklappt wurde (oder der #-Filter aktiv ist).
   const sichtbareAktenIds = new Set(gefilterteAkten.map((a) => a.id));
   const listeRelevanteDuplikatNummern = doppelteNummernListe.filter(([numStr, gruppe]) => {
     if (duplikatNummerFilter === numStr) return true;
@@ -998,9 +1005,9 @@ export default function AktenCockpit({
       />
 
       {/* ========================================================================
-          STUFE 6.4a: VORGESCHALTETE TAGES-STARTSEITE ('start')
+          STUFE 6.4a/6.4b: VORGESCHALTETE TAGES-STARTSEITE ('start')
           Bleibt per display:none gemountet, damit der aktive Scanner-Ordner-Watcher
-          (LocalScannerBridge) beim Wechsel nach AKTEN niemals seine Verbindung verliert.
+          (LocalScannerBridge) beim Wechsel nach AKTEN/ANALYSE niemals seine Verbindung verliert.
          ======================================================================== */}
       <div
         style={{
@@ -1025,7 +1032,7 @@ export default function AktenCockpit({
             border: `1px solid ${theme.border}`
           }}
         >
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', textAlign: 'left', minWidth: 0 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', textAlign: 'left', minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
               <Icon name="signal" size={18} style={{ color: theme.accent, flexShrink: 0 }} />
               <h2 style={{ margin: 0, fontSize: '17px', fontWeight: 800, color: theme.textMain }}>
@@ -1046,11 +1053,11 @@ export default function AktenCockpit({
                   }, 60);
                 }}
                 style={{
-                  background: alarmHeaderStats.acute > 0 ? 'rgba(220, 38, 38, 0.16)' : theme.inputBg,
-                  color: alarmHeaderStats.acute > 0 ? '#fca5a5' : (alarmHeaderStats.total > 0 ? theme.complianceAccent : theme.textMuted),
-                  border: `1px solid ${alarmHeaderStats.acute > 0 ? '#ef4444' : (alarmHeaderStats.total > 0 ? theme.complianceAccent : theme.border)}`,
+                  background: alarmHeaderStats.acute > 0 ? '#DC2626' : theme.inputBg,
+                  color: alarmHeaderStats.acute > 0 ? '#FFFFFF' : (alarmHeaderStats.total > 0 ? theme.complianceAccent : theme.textMuted),
+                  border: `1px solid ${alarmHeaderStats.acute > 0 ? '#DC2626' : (alarmHeaderStats.total > 0 ? theme.complianceAccent : theme.border)}`,
                   borderRadius: '999px',
-                  padding: '4px 11px',
+                  padding: '5px 12px',
                   fontSize: '12px',
                   fontWeight: 800,
                   cursor: 'pointer',
@@ -1077,7 +1084,7 @@ export default function AktenCockpit({
                   color: theme.textMain,
                   border: `1px solid ${theme.border}`,
                   borderRadius: '999px',
-                  padding: '4px 11px',
+                  padding: '5px 12px',
                   fontSize: '12px',
                   fontWeight: 700,
                   cursor: 'pointer',
@@ -1098,11 +1105,11 @@ export default function AktenCockpit({
                     goToAktenTab();
                   }}
                   style={{
-                    background: 'rgba(16, 185, 129, 0.16)',
-                    color: '#6ee7b7',
-                    border: '1px solid #10b981',
+                    background: theme.accentSoft || theme.inputBg,
+                    color: theme.accent,
+                    border: `1px solid ${theme.accent}`,
                     borderRadius: '999px',
-                    padding: '4px 11px',
+                    padding: '5px 12px',
                     fontSize: '12px',
                     fontWeight: 800,
                     cursor: 'pointer',
@@ -1145,9 +1152,30 @@ export default function AktenCockpit({
 
             <button
               type="button"
+              onClick={goToAnalyseTab}
+              style={{
+                background: theme.cardBg,
+                color: theme.textMain,
+                border: `1px solid ${theme.border}`,
+                borderRadius: '8px',
+                padding: '9px 14px',
+                fontSize: '13px',
+                fontWeight: 700,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px'
+              }}
+            >
+              <Icon name="brain" size={15} style={{ color: theme.accent }} />
+              <span>Schnell-Analyse</span>
+            </button>
+
+            <button
+              type="button"
               onClick={goToAktenTab}
               style={{
-                background: 'transparent',
+                background: theme.cardBg,
                 color: theme.textMain,
                 border: `1px solid ${theme.border}`,
                 borderRadius: '8px',
@@ -1172,7 +1200,7 @@ export default function AktenCockpit({
             style={{
               padding: '11px 16px',
               borderRadius: '10px',
-              background: theme.hintBg,
+              background: theme.accentSoft || theme.hintBg,
               border: `1px solid ${theme.accent}`,
               color: theme.textMain,
               display: 'flex',
@@ -1270,7 +1298,7 @@ export default function AktenCockpit({
               const chosen = Array.from(e.target.files || []);
               setDateien(chosen);
             }}
-            style={{ ...inputStyle, border: `1px dashed ${theme.accent}`, cursor: 'pointer', padding: '10px', fontSize: '13px', transition: 'border-color 0.3s ease' }}
+            style={{ ...inputStyle, border: `1px dashed ${theme.accent}`, cursor: 'pointer', padding: '10px', fontSize: '13px', transition: 'border-color 0.2s ease' }}
           />
 
           {dateien.length > 0 && (
@@ -1336,7 +1364,7 @@ export default function AktenCockpit({
                 marginTop: '4px',
                 padding: '12px',
                 borderRadius: '8px',
-                background: theme.hintBg,
+                background: theme.inputBg,
                 border: `1px dashed ${theme.accent}`
               }}
             >
@@ -1358,7 +1386,6 @@ export default function AktenCockpit({
                 }
                 style={{
                   ...inputStyle,
-                  background: 'rgba(0,0,0,0.1)',
                   border: `1px solid ${theme.accent}`,
                   color: theme.textMain,
                   height: '80px',
@@ -1393,6 +1420,172 @@ export default function AktenCockpit({
           />
         </div>
       </div>
+
+      {/* ========================================================================
+          STUFE 6.4b: EIGENER HAUPTBEREICH 'ANALYSE' (SCHNELL-ANALYSE + 4-STATIONEN-FALLANALYSE)
+         ======================================================================== */}
+      {isAnalyseView && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', minWidth: 0 }}>
+          <section
+            style={{
+              ...panelStyle,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '14px',
+              textAlign: 'left'
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Icon name="brain" size={20} style={{ color: theme.accent }} />
+                <h2 style={{ margin: 0, fontSize: '17px', fontWeight: 800, color: theme.textMain }}>
+                  KI-Analyse &amp; Schnell-Analyse
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={goToStartTab}
+                style={{
+                  background: theme.cardBg,
+                  color: theme.textMain,
+                  border: `1px solid ${theme.border}`,
+                  borderRadius: '8px',
+                  padding: '7px 12px',
+                  fontSize: '12.5px',
+                  fontWeight: 700,
+                  cursor: 'pointer'
+                }}
+              >
+                ← Zur Startseite
+              </button>
+            </div>
+
+            <p style={{ margin: 0, fontSize: '13.5px', color: theme.textMuted, lineHeight: 1.55 }}>
+              Prüfe ein neues Schreiben direkt per <strong>Schnell-Analyse</strong> oder starte die tiefgehende
+              <strong> 4-Stationen-Fallanalyse</strong> für eine deiner offenen Akten.
+            </p>
+
+            {/* Block 1: Schnell-Analyse für neues Dokument */}
+            <div
+              style={{
+                padding: '16px',
+                borderRadius: '10px',
+                background: theme.inputBg,
+                border: `1px solid ${theme.border}`,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px'
+              }}
+            >
+              <strong style={{ fontSize: '13.5px', color: theme.textMain }}>
+                1. Neues Schreiben direkt einlesen (Schnell-Analyse)
+              </strong>
+              <input
+                type="file"
+                multiple
+                disabled={webScanLaedt}
+                onChange={(e) => {
+                  const chosen = Array.from(e.target.files || []);
+                  setDateien(chosen);
+                }}
+                style={{ ...inputStyle, border: `1px dashed ${theme.accent}`, cursor: 'pointer', padding: '10px', fontSize: '13px' }}
+              />
+              {dateien.length > 0 && (
+                <button
+                  type="button"
+                  disabled={webScanLaedt}
+                  onClick={async () => {
+                    setIsFormOpen(true);
+                    await handleWebScannerIngest(dateien);
+                    goToAktenTab();
+                  }}
+                  style={{
+                    background: theme.accent,
+                    color: btnTextColor,
+                    border: 'none',
+                    borderRadius: '8px',
+                    padding: '10px 16px',
+                    fontSize: '13px',
+                    fontWeight: 800,
+                    cursor: webScanLaedt ? 'wait' : 'pointer',
+                    alignSelf: 'flex-start',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '8px'
+                  }}
+                >
+                  <Icon name="brain" size={16} />
+                  <span>{webScanLaedt ? webScanStatus : 'Dokument jetzt analysieren & Akte öffnen'}</span>
+                </button>
+              )}
+            </div>
+
+            {/* Block 2: Bestehende Akte für die 4-Stationen-Analyse wählen */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '4px' }}>
+              <strong style={{ fontSize: '13.5px', color: theme.textMain }}>
+                2. Tiefen-Analyse für bestehende Akte starten ({offeneAktenCount} offen)
+              </strong>
+
+              {offeneAktenListe.length === 0 ? (
+                <div style={{ fontSize: '13px', color: theme.textMuted, padding: '12px', borderRadius: '8px', background: theme.inputBg, border: `1px solid ${theme.border}` }}>
+                  Aktuell sind keine offenen Akten vorhanden. Lade oben einfach ein Dokument hoch, um zu starten.
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  {offeneAktenListe.slice(0, 15).map((a) => (
+                    <div
+                      key={a.id}
+                      style={{
+                        padding: '12px 14px',
+                        borderRadius: '8px',
+                        background: theme.cardBg,
+                        border: `1px solid ${theme.border}`,
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: '10px'
+                      }}
+                    >
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 }}>
+                        <span style={{ fontSize: '13.5px', fontWeight: 800, color: theme.textMain }}>
+                          {a.unser_zeichen ? `[${a.unser_zeichen}] ` : ''}
+                          {a.gegner_name || 'Kontakt'}
+                        </span>
+                        <span style={{ fontSize: '12.5px', color: theme.textMuted }}>
+                          {a.thema || 'Ohne Gegenstand'}
+                          {a.unsere_firma ? ` · ${a.unsere_firma}` : ''}
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => openWarRoomFromAkte(a)}
+                        style={{
+                          background: theme.accent,
+                          color: btnTextColor,
+                          border: 'none',
+                          borderRadius: '8px',
+                          padding: '7px 14px',
+                          fontSize: '12.5px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '6px'
+                        }}
+                      >
+                        <Icon name="brain" size={14} />
+                        <span>Analyse öffnen</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
 
       {/* ========================================================================
           STUFE 6.4a: ENTSCHLACKTE REINE AKTENVERWALTUNG ('akten')
@@ -1433,9 +1626,9 @@ export default function AktenCockpit({
                   }}
                   title="Zu den fälligen Fristen & Alarmen auf der Startseite wechseln"
                   style={{
-                    background: alarmHeaderStats.acute > 0 ? '#dc2626' : 'transparent',
-                    color: alarmHeaderStats.acute > 0 ? '#ffffff' : theme.warningBorder,
-                    border: alarmHeaderStats.acute > 0 ? '1px solid #dc2626' : `1px solid ${theme.warningBorder}`,
+                    background: alarmHeaderStats.acute > 0 ? '#DC2626' : theme.cardBg,
+                    color: alarmHeaderStats.acute > 0 ? '#FFFFFF' : theme.complianceAccent,
+                    border: alarmHeaderStats.acute > 0 ? '1px solid #DC2626' : `1px solid ${theme.complianceAccent}`,
                     borderRadius: '999px',
                     padding: '5px 11px',
                     fontSize: '11.5px',
@@ -1459,10 +1652,10 @@ export default function AktenCockpit({
                 type="button"
                 onClick={goToStartTab}
                 style={{
-                  background: 'transparent',
+                  background: theme.cardBg,
                   color: theme.textMain,
                   border: `1px solid ${theme.border}`,
-                  borderRadius: '6px',
+                  borderRadius: '8px',
                   padding: '7px 12px',
                   fontSize: '12.5px',
                   fontWeight: 700,
@@ -1486,10 +1679,10 @@ export default function AktenCockpit({
                   }
                 }}
                 style={{
-                  background: isFormOpen ? 'transparent' : theme.accent,
+                  background: isFormOpen ? theme.cardBg : theme.accent,
                   color: isFormOpen ? theme.textMain : btnTextColor,
                   border: `1px solid ${isFormOpen ? theme.border : theme.accent}`,
-                  borderRadius: '6px',
+                  borderRadius: '8px',
                   padding: '7px 13px',
                   fontSize: '12.5px',
                   fontWeight: 800,
@@ -1526,7 +1719,7 @@ export default function AktenCockpit({
                     type="button"
                     onClick={handleCloseFormMaske}
                     style={{
-                      background: 'transparent',
+                      background: theme.cardBg,
                       color: theme.textMuted,
                       border: `1px solid ${theme.border}`,
                       borderRadius: '6px',
@@ -1559,13 +1752,13 @@ export default function AktenCockpit({
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                    <Icon name="alert" size={15} style={{ color: theme.hintBorder, flexShrink: 0 }} />
+                    <Icon name="alert" size={15} style={{ color: theme.complianceAccent, flexShrink: 0 }} />
                     <span>
                       <strong>Historische Doppel-Nummer #{activeFormDuplikatEntry.numStr}:</strong> Parallel existiert{' '}
                       {activeFormDuplikatEntry.schwestern
-                        .map((s) => `[${s.unser_zeichen || '---'}] (${s.gegner_name || 'Gegenseite'})`)
+                        .map((s) => `[${s.unser_zeichen || '---'}] (${s.gegner_name || 'Kontakt'})`)
                         .join(', ')}{' '}
-                      – bitte auf Firmenkürzel &amp; Gegner achten.
+                      – bitte auf Firmenkürzel &amp; Kontakt achten.
                     </span>
                   </div>
                   <button
@@ -1577,9 +1770,9 @@ export default function AktenCockpit({
                     }}
                     style={{
                       background:
-                        duplikatNummerFilter === activeFormDuplikatEntry.numStr ? theme.hintBorder : 'transparent',
+                        duplikatNummerFilter === activeFormDuplikatEntry.numStr ? theme.complianceAccent : theme.cardBg,
                       color:
-                        duplikatNummerFilter === activeFormDuplikatEntry.numStr ? '#020617' : theme.textMain,
+                        duplikatNummerFilter === activeFormDuplikatEntry.numStr ? '#FFFFFF' : theme.textMain,
                       border: `1px solid ${theme.hintBorder}`,
                       borderRadius: '999px',
                       padding: '3px 10px',
@@ -1714,9 +1907,9 @@ export default function AktenCockpit({
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                  <Icon name="alert" size={15} style={{ color: theme.hintBorder, flexShrink: 0 }} />
+                  <Icon name="alert" size={15} style={{ color: theme.complianceAccent, flexShrink: 0 }} />
                   <span>
-                    <strong>Hinweis zu dieser Führungsnummer:</strong> Für diese Alt-Nummer existiert ein zweiter Vorgang – bitte auf Firmenkürzel &amp; Gegenpartei achten:
+                    <strong>Hinweis zu dieser Führungsnummer:</strong> Für diese Alt-Nummer existiert ein zweiter Vorgang – bitte auf Firmenkürzel &amp; Kontakt achten:
                   </span>
                   {listeRelevanteDuplikatNummern.map(([numStr, gruppe]) => {
                     const isSelected = duplikatNummerFilter === numStr;
@@ -1727,8 +1920,8 @@ export default function AktenCockpit({
                         onClick={() => setDuplikatNummerFilter(isSelected ? null : numStr)}
                         title={gruppe.map((g) => `${g.unser_zeichen} (${g.gegner_name || '-'})`).join(' | ')}
                         style={{
-                          background: isSelected ? theme.hintBorder : 'transparent',
-                          color: isSelected ? '#020617' : theme.textMain,
+                          background: isSelected ? theme.complianceAccent : theme.cardBg,
+                          color: isSelected ? '#FFFFFF' : theme.textMain,
                           border: `1px solid ${theme.hintBorder}`,
                           borderRadius: '999px',
                           padding: '3px 10px',
@@ -1748,7 +1941,7 @@ export default function AktenCockpit({
                     type="button"
                     onClick={() => setDuplikatNummerFilter(null)}
                     style={{
-                      background: 'transparent',
+                      background: theme.cardBg,
                       color: theme.textMain,
                       border: `1px solid ${theme.border}`,
                       borderRadius: '6px',
