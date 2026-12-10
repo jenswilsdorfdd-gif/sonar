@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import Icon from '../Icon';
 
 const TIME_HHMM_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
 
@@ -78,9 +79,7 @@ export function InboundHeldBufferBanner({
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-        <span style={{ fontSize: '14px' }} aria-hidden="true">
-          🌙
-        </span>
+        <Icon name="moon" size={14} style={{ color: theme.accent, flexShrink: 0 }} />
         <span>
           <strong style={{ color: theme.textMain }}>
             {heldCount === 1
@@ -109,7 +108,7 @@ export function InboundHeldBufferBanner({
         }}
         title="Übersteuert die Ruhezeit einmalig und legt alle gepufferten E-Mails sofort in den offenen Posteingang"
       >
-        {isReleasing ? 'Rufe ab...' : '⚡ Jetzt außerplanmäßig abrufen'}
+        {isReleasing ? 'Rufe ab...' : 'Jetzt außerplanmäßig abrufen'}
       </button>
     </div>
   );
@@ -236,8 +235,9 @@ export function InboundQuietHoursSettingsPanel({
         }}
       >
         <div>
-          <strong style={{ color: theme.textMain, fontSize: '12.5px' }}>
-            🌙 Steuerbare Empfangszeiten &amp; Gebündelter Posteingang (24/7 Verlustschutz)
+          <strong style={{ color: theme.textMain, fontSize: '12.5px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+            <Icon name="moon" size={14} style={{ color: theme.accent, flexShrink: 0 }} />
+            <span>Steuerbare Empfangszeiten &amp; Gebündelter Posteingang (24/7 Verlustschutz)</span>
           </strong>
           <div style={{ color: theme.textMuted, marginTop: '2px' }}>
             E-Mails &amp; Anhänge laufen rund um die Uhr sicher in Supabase ein. Kritische Fax-/Versandwarnungen werden immer sofort durchgestellt.
@@ -250,8 +250,8 @@ export function InboundQuietHoursSettingsPanel({
             disabled={isReleasing}
             onClick={() => onReleaseNow(null)}
             style={{
-              background: '#10b981',
-              color: '#000000',
+              background: theme.accent,
+              color: btnTextColor,
               border: 'none',
               borderRadius: '6px',
               padding: '6px 11px',
@@ -260,7 +260,7 @@ export function InboundQuietHoursSettingsPanel({
               cursor: isReleasing ? 'wait' : 'pointer'
             }}
           >
-            ⚡ Jetzt außerplanmäßig abrufen ({heldCount})
+            Jetzt außerplanmäßig abrufen ({heldCount})
           </button>
         )}
       </div>
@@ -310,9 +310,9 @@ export function InboundQuietHoursSettingsPanel({
         {/* ZEILE 2: MODUS-SCHALTER */}
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
           {[
-            { id: 'realtime', label: '⚡ 24/7 Echtzeit-Zustellung' },
-            { id: 'batched_windows', label: '📬 Feste Zustellfenster (z. B. 08:30 & 14:00)' },
-            { id: 'quiet_hours', label: '🌙 Feierabend- & Wochenend-Ruhe' }
+            { id: 'realtime', icon: 'signal', label: '24/7 Echtzeit-Zustellung' },
+            { id: 'batched_windows', icon: 'file', label: 'Feste Zustellfenster (z. B. 08:30 & 14:00)' },
+            { id: 'quiet_hours', icon: 'moon', label: 'Feierabend- & Wochenend-Ruhe' }
           ].map((opt) => {
             const active = deliveryMode === opt.id;
             return (
@@ -328,10 +328,14 @@ export function InboundQuietHoursSettingsPanel({
                   padding: '5px 12px',
                   fontSize: '11.5px',
                   fontWeight: active ? 800 : 600,
-                  cursor: 'pointer'
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px'
                 }}
               >
-                {opt.label}
+                <Icon name={opt.icon} size={12} />
+                <span>{opt.label}</span>
               </button>
             );
           })}
