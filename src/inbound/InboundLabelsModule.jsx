@@ -1,35 +1,36 @@
 import React, { useState, useMemo } from 'react';
+import Icon from '../Icon';
 
 export const INBOUND_FILTER_ALL = '__all__';
 export const INBOUND_FILTER_UNLABELED = '__unlabeled__';
 
-// 7 feste, unlöschbare Standard-Labels ('rechnung' für Stufe 5.6 Finanz-Brücke, 'technik' für Stufe 5.7 Technik-Routing)
+// 7 feste, unlöschbare Standard-Labels im ruhigen SONAR-3-Farben-System (Blau/Schiefer = Standard, Orange = Hinweis/Rechnung, Rot = Behörde/Frist)
 export const STANDARD_INBOUND_LABELS = [
-  { key: 'ablage', name: 'Ablage', color: '#64748b', isSystem: true },
-  { key: 'rechnung', name: 'Rechnung', color: '#f59e0b', isSystem: true },
-  { key: 'behoerde_frist', name: 'Behörde / Frist', color: '#ef4444', isSystem: true },
-  { key: 'vertrag', name: 'Vertrag', color: '#8b5cf6', isSystem: true },
-  { key: 'steuer', name: 'Steuer', color: '#10b981', isSystem: true },
-  { key: 'technik', name: 'Technik', color: '#14b8a6', isSystem: true },
-  { key: 'info', name: 'Info', color: '#0ea5e9', isSystem: true }
+  { key: 'ablage', name: 'Ablage', color: '#64748B', isSystem: true },
+  { key: 'rechnung', name: 'Rechnung', color: '#C2410C', isSystem: true },
+  { key: 'behoerde_frist', name: 'Behörde / Frist', color: '#DC2626', isSystem: true },
+  { key: 'vertrag', name: 'Vertrag', color: '#0F3D6E', isSystem: true },
+  { key: 'steuer', name: 'Steuer', color: '#1E4F8A', isSystem: true },
+  { key: 'technik', name: 'Technik', color: '#0284C7', isSystem: true },
+  { key: 'info', name: 'Info', color: '#475569', isSystem: true }
 ];
 
+// Ruhige SONAR-Farbpalette für eigene Labels (kein Jahrmarkt-Regenbogen)
 export const CUSTOM_LABEL_PALETTE = [
-  '#0ea5e9',
-  '#10b981',
-  '#f59e0b',
-  '#ef4444',
-  '#8b5cf6',
-  '#ec4899',
-  '#14b8a6',
-  '#64748b'
+  '#0F3D6E',
+  '#1E4F8A',
+  '#0284C7',
+  '#475569',
+  '#64748B',
+  '#C2410C',
+  '#DC2626'
 ];
 
-// Wandelt #RRGGBB sicher in eine halbtransparente Hintergrundfarbe für helle & dunkle Themes um
-export function hexToSoftRgba(hex, alpha = 0.16) {
+// Wandelt #RRGGBB sicher in eine dezente Hintergrundfarbe für helle & dunkle Themes um
+export function hexToSoftRgba(hex, alpha = 0.12) {
   const clean = String(hex || '').trim().replace(/^#/, '');
   if (!/^[0-9a-fA-F]{6}$/.test(clean)) {
-    return `rgba(14, 165, 233, ${alpha})`;
+    return `rgba(15, 61, 110, ${alpha})`;
   }
   const r = parseInt(clean.slice(0, 2), 16);
   const g = parseInt(clean.slice(2, 4), 16);
@@ -52,14 +53,14 @@ export function buildMergedLabelCatalog(customLabels = []) {
     id: row.id,
     key: String(row.label_key || '').trim().toLowerCase(),
     name: String(row.name || '').trim() || 'Label',
-    color: /^#[0-9A-Fa-f]{6}$/.test(String(row.color || '')) ? row.color : '#0ea5e9',
+    color: /^#[0-9A-Fa-f]{6}$/.test(String(row.color || '')) ? row.color : '#0F3D6E',
     unsere_firma: row.unsere_firma ? String(row.unsere_firma).trim() : null,
     isSystem: false
   }));
   return [...STANDARD_INBOUND_LABELS, ...customMapped];
 }
 
-// Extrahiert alle verfügbaren Mandanten-/Firmennamen aus dem Reiter WIR und den aktiven Postfächern
+// Extrahiert alle verfügbaren Mandanten-/Firmennamen aus dem Reiter MEINE FIRMA und den aktiven Postfächern
 export function extractMandantNameOptions(mandanten = [], mailboxes = []) {
   const set = new Set();
   for (const m of Array.isArray(mandanten) ? mandanten : []) {
@@ -96,6 +97,12 @@ export function InboundLabelFilterBar({
   const [draftColor, setDraftColor] = useState(CUSTOM_LABEL_PALETTE[0]);
   const [draftFirma, setDraftFirma] = useState('');
   const [isSavingLabel, setIsSavingLabel] = useState(false);
+
+  const isDarkMode = theme?.bg === '#121722' || theme?.bg === '#020617';
+  const primaryBlue = isDarkMode ? '#1E4F8A' : '#0F3D6E';
+  const accentBlue = isDarkMode ? '#38BDF8' : '#0F3D6E';
+  const softBlueBg = isDarkMode ? 'rgba(56, 189, 248, 0.14)' : '#EBF4FC';
+  const dangerRed = isDarkMode ? '#EF4444' : '#DC2626';
 
   const catalog = useMemo(() => buildMergedLabelCatalog(customLabels), [customLabels]);
   const mandantOptions = useMemo(
@@ -152,7 +159,7 @@ export function InboundLabelFilterBar({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-      {/* SCHNELLFILTER-LEISTE */}
+      {/* SCHNELLFILTER-LEISTE (RUHIG & EINHEITLICH OHNE BUNTE LICHTERKETTE) */}
       <div
         style={{
           display: 'flex',
@@ -180,16 +187,16 @@ export function InboundLabelFilterBar({
             onClick={() => onSelectLabelFilter(INBOUND_FILTER_ALL)}
             style={{
               background:
-                activeLabelFilter === INBOUND_FILTER_ALL ? theme.accent : 'transparent',
+                activeLabelFilter === INBOUND_FILTER_ALL ? primaryBlue : theme.cardBg,
               color:
-                activeLabelFilter === INBOUND_FILTER_ALL ? btnTextColor : theme.textMuted,
+                activeLabelFilter === INBOUND_FILTER_ALL ? '#FFFFFF' : theme.textMain,
               border: `1px solid ${
-                activeLabelFilter === INBOUND_FILTER_ALL ? theme.accent : theme.border
+                activeLabelFilter === INBOUND_FILTER_ALL ? primaryBlue : theme.border
               }`,
               borderRadius: '999px',
               padding: '3px 10px',
               fontSize: '11.5px',
-              fontWeight: 'bold',
+              fontWeight: 700,
               cursor: 'pointer'
             }}
           >
@@ -203,21 +210,21 @@ export function InboundLabelFilterBar({
             style={{
               background:
                 activeLabelFilter === INBOUND_FILTER_UNLABELED
-                  ? 'rgba(148, 163, 184, 0.24)'
-                  : 'transparent',
+                  ? softBlueBg
+                  : theme.cardBg,
               color:
                 activeLabelFilter === INBOUND_FILTER_UNLABELED
-                  ? theme.textMain
+                  ? accentBlue
                   : theme.textMuted,
               border: `1px dashed ${
                 activeLabelFilter === INBOUND_FILTER_UNLABELED
-                  ? theme.textMain
+                  ? accentBlue
                   : theme.border
               }`,
               borderRadius: '999px',
               padding: '3px 10px',
               fontSize: '11.5px',
-              fontWeight: 'bold',
+              fontWeight: 700,
               cursor: 'pointer'
             }}
           >
@@ -236,17 +243,13 @@ export function InboundLabelFilterBar({
                   onSelectLabelFilter(isSelected ? INBOUND_FILTER_ALL : lbl.key)
                 }
                 style={{
-                  background: isSelected
-                    ? hexToSoftRgba(lbl.color, 0.28)
-                    : hexToSoftRgba(lbl.color, 0.08),
-                  color: isSelected ? theme.textMain : theme.textMuted,
-                  border: `${isSelected ? '1.5px' : '1px'} solid ${
-                    isSelected ? lbl.color : hexToSoftRgba(lbl.color, 0.45)
-                  }`,
+                  background: isSelected ? softBlueBg : theme.cardBg,
+                  color: isSelected ? accentBlue : theme.textMain,
+                  border: `1px solid ${isSelected ? accentBlue : theme.border}`,
                   borderRadius: '999px',
                   padding: '3px 10px',
                   fontSize: '11.5px',
-                  fontWeight: isSelected ? 800 : 700,
+                  fontWeight: isSelected ? 800 : 600,
                   cursor: 'pointer',
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -260,8 +263,8 @@ export function InboundLabelFilterBar({
               >
                 <span
                   style={{
-                    width: '8px',
-                    height: '8px',
+                    width: '7px',
+                    height: '7px',
                     borderRadius: '50%',
                     background: lbl.color,
                     flexShrink: 0
@@ -271,7 +274,7 @@ export function InboundLabelFilterBar({
                   {lbl.name}
                   {lbl.unsere_firma ? ` [${lbl.unsere_firma}]` : ''}
                 </span>
-                <span style={{ opacity: 0.85 }}>({cnt})</span>
+                <span style={{ color: theme.textMuted, fontWeight: 700 }}>({cnt})</span>
               </button>
             );
           })}
@@ -284,16 +287,16 @@ export function InboundLabelFilterBar({
             setShowManager((prev) => !prev);
           }}
           style={{
-            background: showManager ? theme.inputBg : 'transparent',
-            color: showManager ? theme.accent : theme.textMuted,
-            border: `1px dashed ${showManager ? theme.accent : theme.border}`,
+            background: showManager ? softBlueBg : theme.cardBg,
+            color: showManager ? accentBlue : theme.textMuted,
+            border: `1px solid ${showManager ? accentBlue : theme.border}`,
             borderRadius: '6px',
             padding: '4px 10px',
             fontSize: '11.5px',
-            fontWeight: 'bold',
+            fontWeight: 700,
             cursor: 'pointer'
           }}
-          title="Eigene Ordner-Labels mit Farbauswahl je Mandant anlegen oder bearbeiten (0 KI-Scans)"
+          title="Eigene Ordner-Labels je Mandant anlegen oder bearbeiten (0 KI-Scans)"
         >
           {showManager ? 'Label-Editor schließen ▲' : '+ Eigene Labels'}
         </button>
@@ -317,7 +320,7 @@ export function InboundLabelFilterBar({
             <strong style={{ color: theme.textMain }}>
               Eigene Postfach-Labels verwalten (0 KI-Scans Verbrauch):
             </strong>{' '}
-            Die 7 Standard-Labels (Ablage, Rechnung, Behörde / Frist, Vertrag, Steuer, Technik, Info) sind fest integriert; hier kannst du beliebig eigene Ordner-Tags mit Wunschfarbe anlegen.
+            Die 7 Standard-Labels (Ablage, Rechnung, Behörde / Frist, Vertrag, Steuer, Technik, Info) sind fest integriert; hier kannst du eigene Ordner-Tags anlegen.
           </div>
 
           <form
@@ -361,7 +364,7 @@ export function InboundLabelFilterBar({
               }}
               title="Optional auf eine bestimmte eigene Firma beschränken"
             >
-              <option value="">Alle eigenen Mandanten (WIR)</option>
+              <option value="">Alle eigenen Firmen (MEINE FIRMA)</option>
               {mandantOptions.map((firma) => (
                 <option key={firma} value={firma}>
                   Nur: {firma}
@@ -369,7 +372,7 @@ export function InboundLabelFilterBar({
               ))}
             </select>
 
-            {/* Farbauswahl-Palette + freier Color-Picker */}
+            {/* Ruhige SONAR-Farbauswahl */}
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
               {CUSTOM_LABEL_PALETTE.map((hex) => (
                 <button
@@ -377,8 +380,8 @@ export function InboundLabelFilterBar({
                   type="button"
                   onClick={() => setDraftColor(hex)}
                   style={{
-                    width: '20px',
-                    height: '20px',
+                    width: '19px',
+                    height: '19px',
                     borderRadius: '50%',
                     background: hex,
                     border:
@@ -391,29 +394,15 @@ export function InboundLabelFilterBar({
                   title={`Farbe ${hex}`}
                 />
               ))}
-              <input
-                type="color"
-                value={/^#[0-9A-Fa-f]{6}$/.test(draftColor) ? draftColor : '#0ea5e9'}
-                onChange={(e) => setDraftColor(e.target.value)}
-                style={{
-                  width: '24px',
-                  height: '22px',
-                  padding: 0,
-                  border: 'none',
-                  background: 'transparent',
-                  cursor: 'pointer'
-                }}
-                title="Eigene Wunschfarbe wählen"
-              />
             </div>
 
             <button
               type="submit"
               disabled={!draftName.trim() || isSavingLabel}
               style={{
-                background: theme.accent,
-                color: btnTextColor,
-                border: 'none',
+                background: primaryBlue,
+                color: '#FFFFFF',
+                border: `1px solid ${primaryBlue}`,
                 borderRadius: '6px',
                 padding: '6px 12px',
                 fontSize: '12px',
@@ -434,12 +423,13 @@ export function InboundLabelFilterBar({
                 type="button"
                 onClick={resetForm}
                 style={{
-                  background: 'transparent',
-                  color: theme.textMuted,
+                  background: theme.cardBg,
+                  color: theme.textMain,
                   border: `1px solid ${theme.border}`,
                   borderRadius: '6px',
                   padding: '6px 10px',
                   fontSize: '12px',
+                  fontWeight: 700,
                   cursor: 'pointer'
                 }}
               >
@@ -467,7 +457,7 @@ export function InboundLabelFilterBar({
                     alignItems: 'center',
                     gap: '6px',
                     background: theme.cardBg,
-                    border: `1px solid ${item.color || theme.border}`,
+                    border: `1px solid ${theme.border}`,
                     borderRadius: '6px',
                     padding: '4px 8px',
                     fontSize: '11.5px'
@@ -475,10 +465,10 @@ export function InboundLabelFilterBar({
                 >
                   <span
                     style={{
-                      width: '9px',
-                      height: '9px',
+                      width: '8px',
+                      height: '8px',
                       borderRadius: '50%',
-                      background: item.color || '#0ea5e9'
+                      background: item.color || '#0F3D6E'
                     }}
                   />
                   <strong style={{ color: theme.textMain }}>{item.name}</strong>
@@ -491,15 +481,17 @@ export function InboundLabelFilterBar({
                     style={{
                       background: 'transparent',
                       border: 'none',
-                      color: theme.accent,
+                      color: accentBlue,
                       fontSize: '11px',
-                      fontWeight: 'bold',
+                      fontWeight: 700,
                       cursor: 'pointer',
-                      padding: '0 3px'
+                      padding: '0 3px',
+                      display: 'inline-flex',
+                      alignItems: 'center'
                     }}
                     title="Label bearbeiten"
                   >
-                    ✎
+                    <Icon name="settings" size={11} />
                   </button>
                   <button
                     type="button"
@@ -507,15 +499,17 @@ export function InboundLabelFilterBar({
                     style={{
                       background: 'transparent',
                       border: 'none',
-                      color: '#f87171',
+                      color: dangerRed,
                       fontSize: '12px',
-                      fontWeight: 'bold',
+                      fontWeight: 700,
                       cursor: 'pointer',
-                      padding: '0 3px'
+                      padding: '0 3px',
+                      display: 'inline-flex',
+                      alignItems: 'center'
                     }}
                     title="Eigenes Label löschen"
                   >
-                    ×
+                    <Icon name="x" size={11} />
                   </button>
                 </div>
               ))}
@@ -536,6 +530,10 @@ export function InboundEmailLabelRow({
   onTogglePicker,
   onToggleEmailLabel
 }) {
+  const isDarkMode = theme?.bg === '#121722' || theme?.bg === '#020617';
+  const accentBlue = isDarkMode ? '#38BDF8' : '#0F3D6E';
+  const softBlueBg = isDarkMode ? 'rgba(56, 189, 248, 0.14)' : '#EBF4FC';
+
   const catalog = useMemo(() => buildMergedLabelCatalog(customLabels), [customLabels]);
   const assignedKeys = Array.isArray(mail?.labels) ? mail.labels : [];
   const mailFirma = String(mail?.unsere_firma || '').trim().toLowerCase();
@@ -552,7 +550,7 @@ export function InboundEmailLabelRow({
   const resolveLabelMeta = (key) => {
     const found = catalog.find((l) => l.key === key);
     if (found) return found;
-    return { key, name: key, color: '#64748b', isSystem: false };
+    return { key, name: key, color: '#64748B', isSystem: false };
   };
 
   return (
@@ -575,11 +573,11 @@ export function InboundEmailLabelRow({
               display: 'inline-flex',
               alignItems: 'center',
               gap: '5px',
-              background: hexToSoftRgba(meta.color, 0.18),
+              background: theme.cardBg,
               color: theme.textMain,
-              border: `1px solid ${meta.color}`,
+              border: `1px solid ${theme.border}`,
               borderRadius: '999px',
-              padding: '1px 8px',
+              padding: '2px 8px',
               fontSize: '11px',
               fontWeight: 700
             }}
@@ -589,7 +587,8 @@ export function InboundEmailLabelRow({
                 width: '7px',
                 height: '7px',
                 borderRadius: '50%',
-                background: meta.color
+                background: meta.color,
+                flexShrink: 0
               }}
             />
             <span>{meta.name}</span>
@@ -601,14 +600,13 @@ export function InboundEmailLabelRow({
                 border: 'none',
                 color: theme.textMuted,
                 cursor: 'pointer',
-                fontSize: '12px',
-                fontWeight: 'bold',
                 padding: '0 0 0 2px',
-                lineHeight: 1
+                display: 'inline-flex',
+                alignItems: 'center'
               }}
               title={`Label „${meta.name}“ entfernen`}
             >
-              ×
+              <Icon name="x" size={10} />
             </button>
           </span>
         );
@@ -618,13 +616,13 @@ export function InboundEmailLabelRow({
         type="button"
         onClick={() => onTogglePicker(isPickerOpen ? null : mail.id)}
         style={{
-          background: isPickerOpen ? theme.cardBg : 'transparent',
-          color: isPickerOpen ? theme.accent : theme.textMuted,
-          border: `1px dashed ${isPickerOpen ? theme.accent : theme.border}`,
+          background: isPickerOpen ? softBlueBg : theme.cardBg,
+          color: isPickerOpen ? accentBlue : theme.textMuted,
+          border: `1px dashed ${isPickerOpen ? accentBlue : theme.border}`,
           borderRadius: '999px',
-          padding: '1px 8px',
+          padding: '2px 8px',
           fontSize: '11px',
-          fontWeight: 'bold',
+          fontWeight: 700,
           cursor: 'pointer'
         }}
         title="Postfach-Label vergeben oder entfernen (0 KI-Scans)"
@@ -640,7 +638,7 @@ export function InboundEmailLabelRow({
             padding: '8px 10px',
             borderRadius: '8px',
             background: theme.cardBg,
-            border: `1px solid ${theme.accent}`,
+            border: `1px solid ${accentBlue}`,
             display: 'flex',
             flexWrap: 'wrap',
             gap: '6px'
@@ -654,9 +652,9 @@ export function InboundEmailLabelRow({
                 type="button"
                 onClick={() => onToggleEmailLabel(mail, lbl.key, !active)}
                 style={{
-                  background: active ? hexToSoftRgba(lbl.color, 0.25) : 'transparent',
-                  color: active ? theme.textMain : theme.textMuted,
-                  border: `1px solid ${active ? lbl.color : theme.border}`,
+                  background: active ? softBlueBg : theme.inputBg,
+                  color: active ? accentBlue : theme.textMain,
+                  border: `1px solid ${active ? accentBlue : theme.border}`,
                   borderRadius: '999px',
                   padding: '3px 9px',
                   fontSize: '11.5px',
@@ -669,13 +667,15 @@ export function InboundEmailLabelRow({
               >
                 <span
                   style={{
-                    width: '8px',
-                    height: '8px',
+                    width: '7px',
+                    height: '7px',
                     borderRadius: '50%',
-                    background: lbl.color
+                    background: lbl.color,
+                    flexShrink: 0
                   }}
                 />
-                <span>{active ? `✓ ${lbl.name}` : lbl.name}</span>
+                <span>{lbl.name}</span>
+                {active && <Icon name="check" size={11} />}
               </button>
             );
           })}
