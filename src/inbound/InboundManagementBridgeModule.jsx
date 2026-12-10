@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import Icon from '../Icon';
 
 export const HQ_WORKSPACE_ID = '00000000-0000-0000-0000-000000000001';
 export const EPICSTAY_WORKSPACE_ID = '00000000-0000-0000-0000-000000000002';
@@ -6,6 +7,19 @@ export const JENS_PRIVATE_WORKSPACE_ID = '00000000-0000-0000-0000-000000000003';
 export const NICO_PRIVATE_WORKSPACE_ID = '00000000-0000-0000-0000-000000000004';
 
 export const MANAGEMENT_COCKPIT_URL = 'https://management.sonar-hub.de';
+
+function getBridgePalette(theme) {
+  const isDarkMode = theme?.bg === '#121722' || theme?.bg === '#020617';
+  return {
+    isDarkMode,
+    primaryBlue: isDarkMode ? '#1E4F8A' : '#0F3D6E',
+    accentBlue: isDarkMode ? '#38BDF8' : '#0F3D6E',
+    softBlueBg: isDarkMode ? 'rgba(56, 189, 248, 0.14)' : '#EBF4FC',
+    orangeAccent: isDarkMode ? '#F97316' : '#C2410C',
+    orangeSoftBg: isDarkMode ? 'rgba(249, 115, 22, 0.14)' : '#FFF7ED',
+    orangeBorder: isDarkMode ? 'rgba(249, 115, 22, 0.55)' : '#FDBA74'
+  };
+}
 
 // Kurze, platzsparende Workspace-Bezeichnung für Pills & Badges in der E-Mail-Zeile
 export function formatShortWorkspaceLabel(workspaceObjOrId, workspaces = []) {
@@ -146,6 +160,7 @@ export function InboundBridgeHeaderBar({
 }) {
   if (!bridgeContext?.enabled) return null;
 
+  const palette = getBridgePalette(theme);
   const workspaces = Array.isArray(bridgeContext.workspaces) ? bridgeContext.workspaces : [];
   const hasHqAccess = workspaces.some((w) => String(w.id) === HQ_WORKSPACE_ID);
   const taskAssignee = routingDefaults?.hqTaskAssignee || 'jens';
@@ -158,7 +173,7 @@ export function InboundBridgeHeaderBar({
   return (
     <div
       style={{
-        padding: '8px 12px',
+        padding: '9px 12px',
         borderRadius: '8px',
         background: theme.inputBg,
         border: `1px solid ${theme.border}`,
@@ -171,8 +186,9 @@ export function InboundBridgeHeaderBar({
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-        <strong style={{ color: theme.textMain }}>
-          🧠 Brücke Managercockpit:
+        <strong style={{ color: theme.textMain, display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+          <Icon name="brain" size={14} style={{ color: palette.accentBlue, flexShrink: 0 }} />
+          <span>Brücke Managercockpit:</span>
         </strong>
 
         {hasHqAccess ? (
@@ -189,17 +205,21 @@ export function InboundBridgeHeaderBar({
               }
               style={{
                 background: theme.cardBg,
-                color: theme.textMain,
-                border: `1px solid ${theme.accent}`,
+                color: palette.accentBlue,
+                border: `1px solid ${palette.accentBlue}`,
                 borderRadius: '999px',
-                padding: '2px 9px',
+                padding: '3px 10px',
                 fontSize: '11px',
-                fontWeight: 800,
-                cursor: 'pointer'
+                fontWeight: 700,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px'
               }}
               title="Klicken, um Standard-Zuständigkeit für Aufgaben/Technik im SONAR HQ umzuschalten"
             >
-              🛠 Aufgaben/Tech: {formatAssigneeShortLabel(taskAssignee)} ⇄
+              <Icon name="settings" size={11} />
+              <span>Aufgaben/Tech: {formatAssigneeShortLabel(taskAssignee)} ⇄</span>
             </button>
 
             <button
@@ -211,22 +231,26 @@ export function InboundBridgeHeaderBar({
                 })
               }
               style={{
-                background: theme.cardBg,
-                color: theme.textMain,
-                border: '1px solid #f59e0b',
+                background: palette.orangeSoftBg,
+                color: palette.orangeAccent,
+                border: `1px solid ${palette.orangeBorder}`,
                 borderRadius: '999px',
-                padding: '2px 9px',
+                padding: '3px 10px',
                 fontSize: '11px',
-                fontWeight: 800,
-                cursor: 'pointer'
+                fontWeight: 700,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px'
               }}
               title="Klicken, um Standard-Zuständigkeit für Rechnungen/Finanzen im SONAR HQ umzuschalten (greift auch bei Klick auf Label Rechnung!)"
             >
-              💶 Rechnungen: {formatAssigneeShortLabel(financeAssignee)} ⇄
+              <Icon name="file" size={11} />
+              <span>Rechnungen: {formatAssigneeShortLabel(financeAssignee)} ⇄</span>
             </button>
 
             {/* 1-Klick-Schnellschalter für Standard vs. Urlaubsvertretung */}
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
               {!isStandard && (
                 <button
                   type="button"
@@ -237,17 +261,17 @@ export function InboundBridgeHeaderBar({
                     })
                   }
                   style={{
-                    background: 'transparent',
-                    color: theme.accent,
-                    border: `1px dashed ${theme.accent}`,
+                    background: theme.cardBg,
+                    color: palette.accentBlue,
+                    border: `1px dashed ${palette.accentBlue}`,
                     borderRadius: '999px',
-                    padding: '2px 8px',
+                    padding: '3px 9px',
                     fontSize: '10.5px',
-                    fontWeight: 'bold',
+                    fontWeight: 700,
                     cursor: 'pointer'
                   }}
                 >
-                  ↺ Standard
+                  Standard
                 </button>
               )}
               <button
@@ -260,18 +284,22 @@ export function InboundBridgeHeaderBar({
                   )
                 }
                 style={{
-                  background: isAllJens ? 'rgba(16, 185, 129, 0.18)' : 'transparent',
-                  color: isAllJens ? '#10b981' : theme.textMuted,
-                  border: `1px solid ${isAllJens ? '#10b981' : theme.border}`,
+                  background: isAllJens ? palette.softBlueBg : theme.cardBg,
+                  color: isAllJens ? palette.accentBlue : theme.textMuted,
+                  border: `1px solid ${isAllJens ? palette.accentBlue : theme.border}`,
                   borderRadius: '999px',
-                  padding: '2px 8px',
+                  padding: '3px 9px',
                   fontSize: '10.5px',
-                  fontWeight: 'bold',
-                  cursor: 'pointer'
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px'
                 }}
                 title="Urlaubsmodus: Alle neuen HQ-Aufgaben & HQ-Rechnungen vorübergehend Jens zuweisen"
               >
-                {isAllJens ? '✓ Alles → Jens aktiv' : 'Urlaub Nico (→ Jens)'}
+                {isAllJens && <Icon name="check" size={10} />}
+                <span>{isAllJens ? 'Alles → Jens aktiv' : 'Urlaub Nico (→ Jens)'}</span>
               </button>
               <button
                 type="button"
@@ -283,18 +311,22 @@ export function InboundBridgeHeaderBar({
                   )
                 }
                 style={{
-                  background: isAllNico ? 'rgba(16, 185, 129, 0.18)' : 'transparent',
-                  color: isAllNico ? '#10b981' : theme.textMuted,
-                  border: `1px solid ${isAllNico ? '#10b981' : theme.border}`,
+                  background: isAllNico ? palette.softBlueBg : theme.cardBg,
+                  color: isAllNico ? palette.accentBlue : theme.textMuted,
+                  border: `1px solid ${isAllNico ? palette.accentBlue : theme.border}`,
                   borderRadius: '999px',
-                  padding: '2px 8px',
+                  padding: '3px 9px',
                   fontSize: '10.5px',
-                  fontWeight: 'bold',
-                  cursor: 'pointer'
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px'
                 }}
                 title="Urlaubsmodus: Alle neuen HQ-Aufgaben & HQ-Rechnungen vorübergehend Nico zuweisen"
               >
-                {isAllNico ? '✓ Alles → Nico aktiv' : 'Urlaub Jens (→ Nico)'}
+                {isAllNico && <Icon name="check" size={10} />}
+                <span>{isAllNico ? 'Alles → Nico aktiv' : 'Urlaub Jens (→ Nico)'}</span>
               </button>
             </div>
           </>
@@ -310,12 +342,13 @@ export function InboundBridgeHeaderBar({
         target="_blank"
         rel="noopener noreferrer"
         style={{
-          color: theme.accent,
-          fontWeight: 800,
+          color: palette.accentBlue,
+          background: theme.cardBg,
+          fontWeight: 700,
           textDecoration: 'none',
-          border: `1px solid ${theme.accent}`,
+          border: `1px solid ${palette.accentBlue}`,
           borderRadius: '6px',
-          padding: '3px 9px',
+          padding: '4px 10px',
           fontSize: '11px',
           whiteSpace: 'nowrap'
         }}
@@ -327,8 +360,9 @@ export function InboundBridgeHeaderBar({
   );
 }
 
-// Grüne/gelbe Status-Badges an der E-Mail-Zeile nach erfolgter Übergabe
-export function InboundEmailHandoffBadges({ mail, bridgeContext }) {
+// Status-Badges an der E-Mail-Zeile nach erfolgter Übergabe (Blau = Aufgabe, Orange = Prüfbeleg Finanzen)
+export function InboundEmailHandoffBadges({ mail, bridgeContext, theme }) {
+  const palette = getBridgePalette(theme);
   const workspaces = Array.isArray(bridgeContext?.workspaces) ? bridgeContext.workspaces : [];
   const hasTask = Boolean(mail?.handoff_task_id);
   const hasTx = Boolean(mail?.handoff_transaction_id);
@@ -343,19 +377,25 @@ export function InboundEmailHandoffBadges({ mail, bridgeContext }) {
           target="_blank"
           rel="noopener noreferrer"
           style={{
-            background: 'rgba(14, 165, 233, 0.16)',
-            color: '#38bdf8',
-            border: '1px solid #0ea5e9',
-            borderRadius: '4px',
-            padding: '1px 7px',
+            background: palette.softBlueBg,
+            color: palette.accentBlue,
+            border: `1px solid ${palette.accentBlue}`,
+            borderRadius: '5px',
+            padding: '2px 7px',
             fontSize: '11px',
-            fontWeight: 800,
-            textDecoration: 'none'
+            fontWeight: 700,
+            textDecoration: 'none',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '4px'
           }}
           title="Als Aufgabe im SONAR Managercockpit hinterlegt (Klicken zum Öffnen)"
         >
-          ✓ Aufgabe ({formatShortWorkspaceLabel(mail.handoff_task_workspace_id, workspaces)}
-          {mail.handoff_task_assignee ? ` • ${formatAssigneeShortLabel(mail.handoff_task_assignee)}` : ''})
+          <Icon name="check" size={11} />
+          <span>
+            Aufgabe ({formatShortWorkspaceLabel(mail.handoff_task_workspace_id, workspaces)}
+            {mail.handoff_task_assignee ? ` • ${formatAssigneeShortLabel(mail.handoff_task_assignee)}` : ''})
+          </span>
         </a>
       )}
 
@@ -365,19 +405,25 @@ export function InboundEmailHandoffBadges({ mail, bridgeContext }) {
           target="_blank"
           rel="noopener noreferrer"
           style={{
-            background: 'rgba(245, 158, 11, 0.16)',
-            color: '#fbbf24',
-            border: '1px solid #f59e0b',
-            borderRadius: '4px',
-            padding: '1px 7px',
+            background: palette.orangeSoftBg,
+            color: palette.orangeAccent,
+            border: `1px solid ${palette.orangeBorder}`,
+            borderRadius: '5px',
+            padding: '2px 7px',
             fontSize: '11px',
-            fontWeight: 800,
-            textDecoration: 'none'
+            fontWeight: 700,
+            textDecoration: 'none',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '4px'
           }}
           title="Als offener Rechnungs-Prüfbeleg in Finanzen übergeben (Klicken zum Öffnen)"
         >
-          ✓ Prüfbeleg Finanzen ({formatShortWorkspaceLabel(mail.handoff_tx_workspace_id, workspaces)}
-          {mail.handoff_tx_assignee ? ` • ${formatAssigneeShortLabel(mail.handoff_tx_assignee)}` : ''})
+          <Icon name="check" size={11} />
+          <span>
+            Prüfbeleg Finanzen ({formatShortWorkspaceLabel(mail.handoff_tx_workspace_id, workspaces)}
+            {mail.handoff_tx_assignee ? ` • ${formatAssigneeShortLabel(mail.handoff_tx_assignee)}` : ''})
+          </span>
         </a>
       )}
     </>
@@ -401,6 +447,8 @@ export function InboundEmailBridgeActions({
   const [prioDraft, setPrioDraft] = useState('normal');
   const [dueDaysDraft, setDueDaysDraft] = useState(2);
   const [noteDraft, setNoteDraft] = useState('');
+
+  const palette = getBridgePalette(theme);
 
   const workspaces = useMemo(
     () => (Array.isArray(bridgeContext?.workspaces) ? bridgeContext.workspaces : []),
@@ -479,26 +527,27 @@ export function InboundEmailBridgeActions({
         display: 'inline-flex',
         flexDirection: 'column',
         alignItems: 'flex-end',
-        gap: '5px'
+        gap: '6px'
       }}
     >
-      <div style={{ display: 'inline-flex', flexWrap: 'wrap', alignItems: 'center', gap: '5px' }}>
-        {/* 1-Klick-Ziel-Workspace-Umschalter (z. B. Jens Firmen/Privat <-> SONAR HQ) */}
+      <div style={{ display: 'inline-flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' }}>
+        {/* 1-Klick-Ziel-Workspace-Umschalter (ruhiges SONAR-Blau, kein Lila, keine Emojis) */}
         <button
           type="button"
           disabled={anyBusy || workspaces.length <= 1}
           onClick={cycleWorkspace}
           style={{
-            background: targets.isPrivateLocked
-              ? 'rgba(139, 92, 246, 0.15)'
-              : 'rgba(14, 165, 233, 0.12)',
-            color: targets.isPrivateLocked ? '#c4b5fd' : theme.textMain,
-            border: `1px dashed ${targets.isPrivateLocked ? '#8b5cf6' : theme.border}`,
+            background: theme.cardBg,
+            color: theme.textMain,
+            border: `1px solid ${theme.border}`,
             borderRadius: '6px',
-            padding: '6px 8px',
-            fontSize: '11px',
+            padding: '6px 9px',
+            fontSize: '11.5px',
             fontWeight: 700,
-            cursor: workspaces.length > 1 && !anyBusy ? 'pointer' : 'default'
+            cursor: workspaces.length > 1 && !anyBusy ? 'pointer' : 'default',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '5px'
           }}
           title={
             workspaces.length > 1
@@ -506,30 +555,34 @@ export function InboundEmailBridgeActions({
               : `Ziel-Workspace: ${targets.workspaceShortLabel}`
           }
         >
-          {targets.isPrivateLocked ? '🔒 ' : '🏢 '}
-          {targets.workspaceShortLabel}
-          {workspaces.length > 1 ? ' ⇄' : ''}
+          <Icon
+            name={targets.isPrivateLocked ? 'shield' : 'building'}
+            size={12}
+            style={{ color: palette.accentBlue, flexShrink: 0 }}
+          />
+          <span>
+            {targets.workspaceShortLabel}
+            {workspaces.length > 1 ? ' ⇄' : ''}
+          </span>
         </button>
 
-        {/* BUTTON 1: -> ALS AUFGABE INS MANAGERCOCKPIT */}
+        {/* BUTTON 1: -> ALS AUFGABE INS MANAGERCOCKPIT (SONAR-BLAU) */}
         <div style={{ display: 'inline-flex', alignItems: 'center' }}>
           <button
             type="button"
             disabled={anyBusy}
             onClick={() => triggerTask(null)}
             style={{
-              background: mail.handoff_task_id
-                ? 'rgba(14, 165, 233, 0.18)'
-                : 'rgba(14, 165, 233, 0.1)',
-              color: '#38bdf8',
-              border: '1px solid #0ea5e9',
+              background: mail.handoff_task_id ? palette.softBlueBg : theme.cardBg,
+              color: palette.accentBlue,
+              border: `1px solid ${palette.accentBlue}`,
               borderTopLeftRadius: '6px',
               borderBottomLeftRadius: '6px',
               borderTopRightRadius: '0px',
               borderBottomRightRadius: '0px',
               padding: '6px 9px',
               fontSize: '11.5px',
-              fontWeight: 800,
+              fontWeight: 700,
               cursor: anyBusy ? 'wait' : 'pointer'
             }}
             title={`1-Klick: Als Aufgabe für ${formatAssigneeShortLabel(targets.taskAssignee)} in „${targets.workspaceShortLabel}“ anlegen`}
@@ -545,15 +598,15 @@ export function InboundEmailBridgeActions({
               disabled={anyBusy}
               onClick={toggleSingleTaskAssignee}
               style={{
-                background: 'rgba(14, 165, 233, 0.1)',
-                color: '#38bdf8',
-                borderTop: '1px solid #0ea5e9',
-                borderBottom: '1px solid #0ea5e9',
+                background: theme.cardBg,
+                color: palette.accentBlue,
+                borderTop: `1px solid ${palette.accentBlue}`,
+                borderBottom: `1px solid ${palette.accentBlue}`,
                 borderLeft: 'none',
-                borderRight: '1px solid #0ea5e9',
+                borderRight: `1px solid ${palette.accentBlue}`,
                 padding: '6px 6px',
                 fontSize: '11px',
-                fontWeight: 800,
+                fontWeight: 700,
                 cursor: anyBusy ? 'wait' : 'pointer'
               }}
               title="Zuständigkeit für diese Aufgabe zwischen Jens und Nico wechseln"
@@ -567,17 +620,17 @@ export function InboundEmailBridgeActions({
             disabled={anyBusy}
             onClick={() => setShowTaskOptions((prev) => !prev)}
             style={{
-              background: showTaskOptions ? '#0ea5e9' : 'rgba(14, 165, 233, 0.1)',
-              color: showTaskOptions ? '#000000' : '#38bdf8',
-              borderTop: '1px solid #0ea5e9',
-              borderBottom: '1px solid #0ea5e9',
-              borderRight: '1px solid #0ea5e9',
-              borderLeft: targets.isPrivateLocked ? 'none' : 'none',
+              background: showTaskOptions ? palette.primaryBlue : theme.cardBg,
+              color: showTaskOptions ? '#FFFFFF' : palette.accentBlue,
+              borderTop: `1px solid ${palette.accentBlue}`,
+              borderBottom: `1px solid ${palette.accentBlue}`,
+              borderRight: `1px solid ${palette.accentBlue}`,
+              borderLeft: 'none',
               borderTopRightRadius: '6px',
               borderBottomRightRadius: '6px',
               padding: '6px 6px',
               fontSize: '11px',
-              fontWeight: 800,
+              fontWeight: 700,
               cursor: anyBusy ? 'wait' : 'pointer'
             }}
             title="Optional: Priorität, Fälligkeit oder kurze Arbeitsnotiz vor Übergabe wählen"
@@ -586,25 +639,23 @@ export function InboundEmailBridgeActions({
           </button>
         </div>
 
-        {/* BUTTON 2: -> ALS RECHNUNG / PRÜFBELEG IN FINANZEN (VOLLAUTOMATISCH OHNE POPUP) */}
+        {/* BUTTON 2: -> ALS RECHNUNG / PRÜFBELEG IN FINANZEN (WEBSEITEN-ORANGE) */}
         <div style={{ display: 'inline-flex', alignItems: 'center' }}>
           <button
             type="button"
             disabled={anyBusy}
             onClick={triggerTransaction}
             style={{
-              background: mail.handoff_transaction_id
-                ? 'rgba(245, 158, 11, 0.22)'
-                : 'rgba(245, 158, 11, 0.12)',
-              color: '#fbbf24',
-              border: '1px solid #f59e0b',
+              background: mail.handoff_transaction_id ? palette.orangeSoftBg : theme.cardBg,
+              color: palette.orangeAccent,
+              border: `1px solid ${palette.orangeBorder}`,
               borderTopLeftRadius: '6px',
               borderBottomLeftRadius: '6px',
               borderTopRightRadius: targets.isPrivateLocked ? '6px' : '0px',
               borderBottomRightRadius: targets.isPrivateLocked ? '6px' : '0px',
               padding: '6px 9px',
               fontSize: '11.5px',
-              fontWeight: 800,
+              fontWeight: 700,
               cursor: anyBusy ? 'wait' : 'pointer'
             }}
             title={`1-Klick (ohne Rückfrage): Als offenen Prüfbeleg in Finanzen (${targets.workspaceShortLabel} • ${formatAssigneeShortLabel(targets.financeAssignee)}) übergeben & Label Rechnung setzen`}
@@ -620,17 +671,17 @@ export function InboundEmailBridgeActions({
               disabled={anyBusy}
               onClick={toggleSingleFinanceAssignee}
               style={{
-                background: 'rgba(245, 158, 11, 0.12)',
-                color: '#fbbf24',
-                borderTop: '1px solid #f59e0b',
-                borderBottom: '1px solid #f59e0b',
-                borderRight: '1px solid #f59e0b',
+                background: theme.cardBg,
+                color: palette.orangeAccent,
+                borderTop: `1px solid ${palette.orangeBorder}`,
+                borderBottom: `1px solid ${palette.orangeBorder}`,
+                borderRight: `1px solid ${palette.orangeBorder}`,
                 borderLeft: 'none',
                 borderTopRightRadius: '6px',
                 borderBottomRightRadius: '6px',
                 padding: '6px 6px',
                 fontSize: '11px',
-                fontWeight: 800,
+                fontWeight: 700,
                 cursor: anyBusy ? 'wait' : 'pointer'
               }}
               title="Rechnungs-Prüfer für diese E-Mail zwischen Nico und Jens wechseln"
@@ -648,7 +699,7 @@ export function InboundEmailBridgeActions({
             padding: '8px 10px',
             borderRadius: '8px',
             background: theme.cardBg,
-            border: '1px solid #0ea5e9',
+            border: `1px solid ${palette.accentBlue}`,
             display: 'flex',
             flexWrap: 'wrap',
             alignItems: 'center',
@@ -664,7 +715,7 @@ export function InboundEmailBridgeActions({
               background: theme.inputBg,
               color: theme.textMain,
               border: `1px solid ${theme.border}`,
-              borderRadius: '5px',
+              borderRadius: '6px',
               padding: '4px 7px',
               fontSize: '11.5px'
             }}
@@ -681,7 +732,7 @@ export function InboundEmailBridgeActions({
               background: theme.inputBg,
               color: theme.textMain,
               border: `1px solid ${theme.border}`,
-              borderRadius: '5px',
+              borderRadius: '6px',
               padding: '4px 7px',
               fontSize: '11.5px'
             }}
@@ -701,7 +752,7 @@ export function InboundEmailBridgeActions({
               background: theme.inputBg,
               color: theme.textMain,
               border: `1px solid ${theme.border}`,
-              borderRadius: '5px',
+              borderRadius: '6px',
               padding: '4px 8px',
               fontSize: '11.5px',
               flex: '1 1 160px'
@@ -719,17 +770,21 @@ export function InboundEmailBridgeActions({
               })
             }
             style={{
-              background: '#0ea5e9',
-              color: '#000000',
+              background: palette.primaryBlue,
+              color: '#FFFFFF',
               border: 'none',
-              borderRadius: '5px',
+              borderRadius: '6px',
               padding: '5px 10px',
               fontSize: '11.5px',
-              fontWeight: 800,
-              cursor: 'pointer'
+              fontWeight: 700,
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '4px'
             }}
           >
-            ✓ Aufgabe senden
+            <Icon name="check" size={11} />
+            <span>Aufgabe senden</span>
           </button>
         </div>
       )}
