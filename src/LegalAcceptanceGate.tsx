@@ -107,7 +107,6 @@ export default function LegalAcceptanceGate({ session, children }: LegalAcceptan
 
   const handlePrintCurrentDoc = () => {
     if (!currentDoc || typeof window === 'undefined') return
-    // Ohne noopener im Feature-String öffnen, damit Browser kein null-Handle zurückgeben
     const printWin = window.open('', '_blank', 'width=860,height=920')
     if (!printWin) {
       setErrorMsg('Druckfenster wurde vom Browser blockiert. Bitte erlauben Sie Popups für diese Seite und versuchen Sie es erneut.')
@@ -121,9 +120,9 @@ export default function LegalAcceptanceGate({ session, children }: LegalAcceptan
   <meta charset="utf-8" />
   <title>${escapeHtml(currentDoc.title)} (Version ${escapeHtml(currentDoc.version)})</title>
   <style>
-    body { font-family: Arial, sans-serif; color: #0f172a; line-height: 1.55; margin: 32px; max-width: 820px; }
-    h1 { font-size: 20px; margin-bottom: 4px; color: #0b2545; }
-    .meta { font-size: 12px; color: #475569; margin-bottom: 20px; border-bottom: 1px solid #cbd5e1; padding-bottom: 10px; }
+    body { font-family: Arial, sans-serif; color: #0B1329; line-height: 1.55; margin: 32px; max-width: 820px; }
+    h1 { font-size: 20px; margin-bottom: 4px; color: #0F3D6E; }
+    .meta { font-size: 12px; color: #475569; margin-bottom: 20px; border-bottom: 1px solid #D5D9E0; padding-bottom: 10px; }
     pre { white-space: pre-wrap; font-family: inherit; font-size: 13.5px; margin: 0; }
   </style>
 </head>
@@ -170,6 +169,26 @@ export default function LegalAcceptanceGate({ session, children }: LegalAcceptan
     await supabase.auth.signOut()
   }
 
+  // --- STUFE 6.4b: EINHEITLICHES PAPIER-WEISS- & 3-FARBEN-DESIGN ---
+  const colors = {
+    pageBg: '#F4F3EE',
+    cardBg: '#FDFCF9',
+    innerBg: '#F9F8F4',
+    border: '#D5D9E0',
+    textMain: '#0B1329',
+    textMuted: '#475569',
+    primaryBlue: '#0F3D6E',
+    softBlueBg: '#EBF4FC',
+    softBlueBorder: '#B8D4EE',
+    orangeAccent: '#C2410C',
+    orangeSoftBg: '#FFF7ED',
+    orangeBorder: '#FDBA74',
+    dangerRed: '#DC2626',
+    dangerSoftBg: '#FEF2F2',
+    dangerBorder: '#FCA5A5',
+    dangerText: '#991B1B'
+  }
+
   if (checking) {
     return (
       <div
@@ -180,9 +199,9 @@ export default function LegalAcceptanceGate({ session, children }: LegalAcceptan
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          backgroundColor: '#020617',
-          color: '#00e5ff',
-          fontFamily: 'system-ui, -apple-system, sans-serif',
+          backgroundColor: colors.pageBg,
+          color: colors.primaryBlue,
+          fontFamily: "'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
           fontSize: '14px',
           fontWeight: 700
         }}
@@ -201,9 +220,9 @@ export default function LegalAcceptanceGate({ session, children }: LegalAcceptan
         aria-labelledby="sonar-legal-error-title"
         style={{
           minHeight: '100vh',
-          backgroundColor: '#020617',
-          color: '#ffffff',
-          fontFamily: 'system-ui, -apple-system, sans-serif',
+          backgroundColor: colors.pageBg,
+          color: colors.textMain,
+          fontFamily: "'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
@@ -215,28 +234,29 @@ export default function LegalAcceptanceGate({ session, children }: LegalAcceptan
           style={{
             width: '100%',
             maxWidth: '520px',
-            backgroundColor: '#0f172a',
-            border: '1px solid #f43f5e',
-            borderRadius: '16px',
-            boxShadow: '0 24px 50px rgba(0, 0, 0, 0.65)',
+            backgroundColor: colors.cardBg,
+            border: `1.5px solid ${colors.dangerRed}`,
+            borderRadius: '14px',
+            boxShadow: '0 14px 36px rgba(15, 61, 110, 0.10)',
             padding: '28px',
             boxSizing: 'border-box'
           }}
         >
-          <h1 id="sonar-legal-error-title" style={{ margin: '0 0 10px 0', fontSize: '19px', fontWeight: 800, color: '#ffffff' }}>
+          <h1 id="sonar-legal-error-title" style={{ margin: '0 0 10px 0', fontSize: '19px', fontWeight: 800, color: colors.textMain }}>
             Vertragsstatus konnte nicht geprüft werden
           </h1>
-          <p style={{ margin: '0 0 14px 0', fontSize: '13.5px', lineHeight: '1.55', color: '#cbd5e1' }}>
+          <p style={{ margin: '0 0 14px 0', fontSize: '13.5px', lineHeight: 1.55, color: colors.textMuted }}>
             Aus Sicherheits- und Datenschutzgründen bleibt der Zugang gesperrt, bis der aktuelle AGB- und AVV-Status verifiziert werden konnte.
           </p>
           <div
             style={{
               padding: '10px 12px',
               borderRadius: '8px',
-              backgroundColor: 'rgba(244, 63, 94, 0.14)',
-              border: '1px solid rgba(244, 63, 94, 0.5)',
-              color: '#fda4af',
+              backgroundColor: colors.dangerSoftBg,
+              border: `1px solid ${colors.dangerBorder}`,
+              color: colors.dangerText,
               fontSize: '12.5px',
+              fontWeight: 600,
               marginBottom: '20px',
               wordBreak: 'break-word'
             }}
@@ -248,13 +268,13 @@ export default function LegalAcceptanceGate({ session, children }: LegalAcceptan
               type="button"
               onClick={handleSignOut}
               style={{
-                background: 'transparent',
-                border: '1px solid #334155',
-                color: '#94a3b8',
+                background: colors.cardBg,
+                border: `1px solid ${colors.border}`,
+                color: colors.textMuted,
                 borderRadius: '8px',
                 padding: '10px 14px',
                 fontSize: '13px',
-                fontWeight: 600,
+                fontWeight: 700,
                 cursor: 'pointer'
               }}
             >
@@ -264,9 +284,9 @@ export default function LegalAcceptanceGate({ session, children }: LegalAcceptan
               type="button"
               onClick={loadPendingDocuments}
               style={{
-                backgroundColor: '#00e5ff',
-                color: '#020617',
-                border: 'none',
+                backgroundColor: colors.primaryBlue,
+                color: '#FFFFFF',
+                border: `1px solid ${colors.primaryBlue}`,
                 borderRadius: '8px',
                 padding: '11px 18px',
                 fontSize: '13.5px',
@@ -296,9 +316,9 @@ export default function LegalAcceptanceGate({ session, children }: LegalAcceptan
       aria-labelledby="sonar-legal-gate-title"
       style={{
         minHeight: '100vh',
-        backgroundColor: '#020617',
-        color: '#ffffff',
-        fontFamily: 'system-ui, -apple-system, sans-serif',
+        backgroundColor: colors.pageBg,
+        color: colors.textMain,
+        fontFamily: "'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -310,10 +330,11 @@ export default function LegalAcceptanceGate({ session, children }: LegalAcceptan
         style={{
           width: '100%',
           maxWidth: '780px',
-          backgroundColor: '#0f172a',
-          border: '1px solid #1e293b',
-          borderRadius: '16px',
-          boxShadow: '0 24px 50px rgba(0, 0, 0, 0.65)',
+          backgroundColor: colors.cardBg,
+          border: `1px solid ${colors.border}`,
+          borderTop: `3px solid ${colors.primaryBlue}`,
+          borderRadius: '14px',
+          boxShadow: '0 14px 36px rgba(15, 61, 110, 0.10)',
           padding: '28px',
           boxSizing: 'border-box'
         }}
@@ -324,28 +345,28 @@ export default function LegalAcceptanceGate({ session, children }: LegalAcceptan
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
               <span
                 style={{
-                  backgroundColor: 'rgba(0, 229, 255, 0.14)',
-                  border: '1px solid rgba(0, 229, 255, 0.45)',
-                  color: '#00e5ff',
+                  backgroundColor: colors.softBlueBg,
+                  border: `1px solid ${colors.softBlueBorder}`,
+                  color: colors.primaryBlue,
                   fontSize: '11px',
                   fontWeight: 800,
-                  padding: '3px 9px',
+                  padding: '3px 10px',
                   borderRadius: '999px',
-                  letterSpacing: '0.4px'
+                  letterSpacing: '0.03em'
                 }}
               >
                 {docTypeBadgeLabel(currentDoc.doc_type)}
               </span>
-              <span style={{ fontSize: '12px', color: '#94a3b8', fontWeight: 600 }}>
+              <span style={{ fontSize: '12px', color: colors.textMuted, fontWeight: 600 }}>
                 Version {currentDoc.version} · Gültig ab {formatDateDe(currentDoc.effective_from)}
               </span>
               {remainingCount > 1 && (
-                <span style={{ fontSize: '11.5px', color: '#fbbf24', fontWeight: 700 }}>
+                <span style={{ fontSize: '11.5px', color: colors.orangeAccent, fontWeight: 800 }}>
                   ({remainingCount} Dokumente offen)
                 </span>
               )}
             </div>
-            <h1 id="sonar-legal-gate-title" style={{ margin: 0, fontSize: '20px', fontWeight: 800, color: '#ffffff' }}>
+            <h1 id="sonar-legal-gate-title" style={{ margin: 0, fontSize: '20px', fontWeight: 800, color: colors.textMain }}>
               {currentDoc.title}
             </h1>
           </div>
@@ -354,11 +375,11 @@ export default function LegalAcceptanceGate({ session, children }: LegalAcceptan
             type="button"
             onClick={handlePrintCurrentDoc}
             style={{
-              backgroundColor: '#1e293b',
-              color: '#e2e8f0',
-              border: '1px solid #334155',
+              backgroundColor: colors.cardBg,
+              color: colors.primaryBlue,
+              border: `1px solid ${colors.primaryBlue}`,
               borderRadius: '8px',
-              padding: '8px 12px',
+              padding: '8px 13px',
               fontSize: '12.5px',
               fontWeight: 700,
               cursor: 'pointer'
@@ -368,68 +389,69 @@ export default function LegalAcceptanceGate({ session, children }: LegalAcceptan
           </button>
         </div>
 
-        {/* Änderungs-Zusammenfassung */}
+        {/* Änderungs-Zusammenfassung (Hellblau/Dunkelblau) */}
         {currentDoc.change_summary && (
           <div
             style={{
-              backgroundColor: 'rgba(2, 132, 199, 0.12)',
-              borderLeft: '4px solid #38bdf8',
-              borderRadius: '6px',
+              backgroundColor: colors.softBlueBg,
+              border: `1px solid ${colors.softBlueBorder}`,
+              borderLeft: `4px solid ${colors.primaryBlue}`,
+              borderRadius: '8px',
               padding: '10px 14px',
               marginBottom: '16px',
               fontSize: '13px',
-              color: '#e0f2fe',
-              lineHeight: '1.5'
+              color: colors.textMain,
+              lineHeight: 1.5
             }}
           >
-            <strong style={{ color: '#7dd3fc' }}>Änderungshinweis: </strong>
+            <strong style={{ color: colors.primaryBlue }}>Änderungshinweis: </strong>
             {currentDoc.change_summary}
           </div>
         )}
 
-        {/* Scrollbarer Dokument-Text */}
+        {/* Scrollbarer Dokument-Text (Papier-Weiß / Helles Feld) */}
         <div
           tabIndex={0}
           aria-label="Vertragstext"
           style={{
-            backgroundColor: '#020617',
-            border: '1px solid #334155',
+            backgroundColor: colors.innerBg,
+            border: `1px solid ${colors.border}`,
             borderRadius: '10px',
             padding: '16px 18px',
             maxHeight: '340px',
             overflowY: 'auto',
             whiteSpace: 'pre-wrap',
             fontSize: '13.5px',
-            lineHeight: '1.6',
-            color: '#e2e8f0',
+            lineHeight: 1.6,
+            color: colors.textMain,
             marginBottom: '18px'
           }}
         >
           {currentDoc.content_md}
         </div>
 
-        {/* Click-Wrap Checkbox */}
+        {/* Click-Wrap Checkbox (SONAR-Blau) */}
         <label
           style={{
             display: 'flex',
             alignItems: 'flex-start',
             gap: '10px',
             padding: '12px 14px',
-            backgroundColor: 'rgba(15, 23, 42, 0.9)',
-            border: checkedBox ? '1.5px solid #10b981' : '1px solid #475569',
+            backgroundColor: checkedBox ? colors.softBlueBg : colors.innerBg,
+            border: checkedBox ? `1.5px solid ${colors.primaryBlue}` : `1px solid ${colors.border}`,
             borderRadius: '10px',
             cursor: 'pointer',
             marginBottom: '16px',
             fontSize: '13.5px',
-            color: '#f8fafc',
-            lineHeight: '1.45'
+            color: colors.textMain,
+            lineHeight: 1.45
           }}
         >
           <input
             type="checkbox"
             checked={checkedBox}
             onChange={(e) => setCheckedBox(e.target.checked)}
-            style={{ width: '18px', height: '18px', marginTop: '2px', accentColor: '#10b981', cursor: 'pointer' }}
+            style={{ width: '18px', height: '18px', marginTop: '2px', accentColor: colors.primaryBlue, cursor: 'pointer', flexShrink: 0 }}
           />
           <span>
             Ich habe <strong>{currentDoc.title} (Version {currentDoc.version})</strong> zur Kenntnis genommen und akzeptiere die Regelungen elektronisch für mein Unternehmen (kein Papier-Ausdruck erforderlich; Zeitstempel &amp; Version werden revisionssicher protokolliert).
@@ -443,10 +465,11 @@ export default function LegalAcceptanceGate({ session, children }: LegalAcceptan
             style={{
               padding: '10px 12px',
               borderRadius: '8px',
-              backgroundColor: 'rgba(244, 63, 94, 0.14)',
-              border: '1px solid #f43f5e',
-              color: '#fda4af',
+              backgroundColor: colors.dangerSoftBg,
+              border: `1px solid ${colors.dangerBorder}`,
+              color: colors.dangerText,
               fontSize: '13px',
+              fontWeight: 600,
               marginBottom: '14px'
             }}
           >
@@ -460,13 +483,13 @@ export default function LegalAcceptanceGate({ session, children }: LegalAcceptan
             type="button"
             onClick={handleSignOut}
             style={{
-              background: 'transparent',
-              border: '1px solid #334155',
-              color: '#94a3b8',
+              background: colors.cardBg,
+              border: `1px solid ${colors.border}`,
+              color: colors.textMuted,
               borderRadius: '8px',
               padding: '10px 14px',
               fontSize: '13px',
-              fontWeight: 600,
+              fontWeight: 700,
               cursor: 'pointer'
             }}
           >
@@ -478,9 +501,9 @@ export default function LegalAcceptanceGate({ session, children }: LegalAcceptan
             disabled={!checkedBox || submitting}
             onClick={handleAccept}
             style={{
-              backgroundColor: checkedBox ? '#10b981' : '#334155',
-              color: checkedBox ? '#020617' : '#94a3b8',
-              border: 'none',
+              backgroundColor: checkedBox ? colors.primaryBlue : colors.border,
+              color: checkedBox ? '#FFFFFF' : colors.textMuted,
+              border: `1px solid ${checkedBox ? colors.primaryBlue : colors.border}`,
               borderRadius: '8px',
               padding: '12px 20px',
               fontSize: '14px',
