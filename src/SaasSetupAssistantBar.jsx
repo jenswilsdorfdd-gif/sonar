@@ -12,6 +12,13 @@ function parseLocalIsoDate(dateStr) {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
+const SCANNER_MODE_SHORT = {
+  scan_to_email: 'Scan-to-Email (Büro-Scanner)',
+  both: 'Scan-to-Email + Upload',
+  cockpit_upload: 'Direkter PDF-/Foto-Upload',
+  none: 'Rein digital'
+};
+
 export default function SaasSetupAssistantBar({
   session,
   isPaidTenant,
@@ -29,6 +36,7 @@ export default function SaasSetupAssistantBar({
 
   const [mailboxes, setMailboxes] = useState([]);
   const [mailboxesLoaded, setMailboxesLoaded] = useState(false);
+  const [onboardingConfig, setOnboardingConfig] = useState(null);
   const [isCollapsed, setIsCollapsed] = useState(false);
 
   // Eingeklappten Zustand pro Mandanten-Account wiederherstellen
@@ -73,6 +81,55 @@ export default function SaasSetupAssistantBar({
     };
   }, [userId, isPaidTenant, hasFullAccess]);
 
+  // Technisches Onboarding (Tarif, Fax, Büro-Scanner, BYOK-Status) aus public.customer_onboarding laden & live synchronisieren
+  useEffect(() => {
+    if (!userId || !isPaidTenant || hasFullAccess) return;
+    let active = true;
+
+    const fetchOnboardingConfig = async () => {
+      try {
+        const { data, error } = await supabase
+          .from('customer_onboarding')
+          .select(
+            'selected_package, saas_tier, desired_fax_sender_name, existing_fax_number, needs_new_fax_number, byok_config, lead_status'
+          )
+          .eq('user_id', userId)
+          .maybeSingle();
+
+        if (!error && active && data) {
+          setOnboardingConfig(data);
+        }
+      } catch (_err) {
+        // Stilles Ignorieren
+      }
+    };
+
+    fetchOnboardingConfig();
+
+    const channel = supabase
+      .channel(`sonar_setup_bar_onboarding_${userId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'customer_onboarding',
+          filter: `user_id=eq.${userId}`
+        },
+        (payload) => {
+          if (active && payload?.new) {
+            setOnboardingConfig(payload.new);
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      active = false;
+      supabase.removeChannel(channel);
+    };
+  }, [userId, isPaidTenant, hasFullAccess]);
+
   // Proaktive 3-Tage-Fristen- & Überfälligkeits-Überwachung über alle offenen Produktivakten
   const urgentDeadlines = useMemo(() => {
     const today = new Date();
@@ -106,7 +163,18 @@ export default function SaasSetupAssistantBar({
     return null;
   }
 
-  // Auswertung der 4 Einrichtungsschritte
+  // Öffnet das zentrale Kombi-Onboarding-Modal direkt beim Technik-Block (Fax, Scanner, BYOK)
+  const openTechOnboardingModal = () => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('sonar:open-upgrade-modal', {
+          detail: { mode: 'onboarding', focusSection: 'tech_setup' }
+        })
+      );
+    }
+  };
+
+  // Auswertung der 6 gebündelten Einrichtungsschritte (Datentechnisch + Technisch)
   const validMandanten = (Array.isArray(mandanten) ? mandanten : []).filter(
     (m) => m && String(m.firmenname || '').trim().length >= 2
   );
@@ -127,8 +195,61 @@ export default function SaasSetupAssistantBar({
   const step3MailboxDone = mailboxes.length > 0;
   const primaryInboundAddress = mailboxes[0]?.inbound_address || '';
 
+  // Schritt 4: Cloud-Fax & Büro-Scanner (Scan-to-Email)
+  const byokCfg =
+    onboardingConfig?.byok_config && typeof onboardingConfig.byok_config === 'object'
+      ? onboardingConfig.byok_config
+      : {};
+  const scannerSetup =
+    byokCfg.scanner_setup && typeof byokCfg.scanner_setup === 'object'
+      ? byokCfg.scanner_setup
+      : null;
+  const hasFaxData = Boolean(
+    onboardingConfig?.desired_fax_sender_name ||
+      onboardingConfig?.existing_fax_number ||
+      onboardingConfig?.needs_new_fax_number ||
+      validMandanten.some((m) => String(m.fax || '').trim().length >= 5)
+  );
+  const hasScannerMode = Boolean(scannerSetup?.mode);
+  const step4FaxScannerDone = hasFaxData || hasScannerMode;
+
+  const scannerLabel = hasScannerMode
+    ? SCANNER_MODE_SHORT[scannerSetup.mode] || scannerSetup.mode
+    : step3MailboxDone
+    ? 'Scan-to-Email bereit'
+    : 'Noch offen';
+  const faxLabel = onboardingConfig?.existing_fax_number
+    ? `Fax ${onboardingConfig.existing_fax_number}`
+    : onboardingConfig?.needs_new_fax_number
+    ? 'Neue Cloud-Faxnummer angefragt'
+    : onboardingConfig?.desired_fax_sender_name
+    ? `Fax-Kopf: ${onboardingConfig.desired_fax_sender_name}`
+    : 'Cloud-Fax aktivierbar';
+
+  // Schritt 5: KI-Betrieb & BYOK / Tokens
+  const isEnterpriseByok =
+    onboardingConfig?.selected_package === 'enterprise_byok' ||
+    onboardingConfig?.saas_tier === 'enterprise_byok';
+  const readiness =
+    byokCfg.readiness && typeof byokCfg.readiness === 'object' ? byokCfg.readiness : {};
+  const byokReadyCount = [
+    readiness.gemini_ready,
+    readiness.claude_ready,
+    readiness.mail_ready,
+    readiness.fax_ready
+  ].filter(Boolean).length;
+  const isByokLive =
+    onboardingConfig?.lead_status === 'aktiv' || onboardingConfig?.lead_status === 'eingerichtet';
+  const step5AiByokDone = !isEnterpriseByok || isByokLive || byokReadyCount > 0;
+
+  const tierBadge =
+    onboardingConfig?.saas_tier && onboardingConfig.saas_tier !== 'enterprise_byok'
+      ? ` (${String(onboardingConfig.saas_tier).toUpperCase()})`
+      : '';
+
+  // Schritt 6: Erste Produktiv-Akte
   const ownRealAkten = (Array.isArray(akten) ? akten : []).filter((a) => !a?.is_demo_showcase);
-  const step4FirstCaseDone = ownRealAkten.length > 0;
+  const step6FirstCaseDone = ownRealAkten.length > 0;
 
   const steps = [
     {
@@ -177,19 +298,60 @@ export default function SaasSetupAssistantBar({
       }
     },
     {
+      id: 'step_fax_scanner',
+      done: step4FaxScannerDone,
+      title: '4. Cloud-Fax & Büro-Scanner',
+      desc: step4FaxScannerDone
+        ? `${faxLabel} • ${scannerLabel}`
+        : 'Fax-Kopfzeile & Scan-to-Email (Bürodrucker) festlegen',
+      actionLabel: step3MailboxDone ? 'Scan-Ziel kopieren' : 'Fax & Scanner einrichten',
+      onAction: async () => {
+        if (step3MailboxDone && primaryInboundAddress) {
+          try {
+            await navigator.clipboard.writeText(primaryInboundAddress);
+            if (typeof showToast === 'function') {
+              showToast(
+                `Scan-to-Email-Ziel für Büro-Scanner kopiert: ${primaryInboundAddress}`,
+                'success'
+              );
+            }
+          } catch (_e) {
+            if (typeof showToast === 'function') showToast(primaryInboundAddress, 'info');
+          }
+        } else {
+          openTechOnboardingModal();
+        }
+      },
+      secondaryLabel: step3MailboxDone ? 'Anpassen' : null,
+      onSecondaryAction: step3MailboxDone ? openTechOnboardingModal : null
+    },
+    {
+      id: 'step_ai_byok',
+      done: step5AiByokDone,
+      title: '5. KI-Betrieb & BYOK / Tokens',
+      desc: !isEnterpriseByok
+        ? `Managed SaaS${tierBadge} – schlüsselfertig inkl. Kontingent (keine eigenen API-Keys nötig)`
+        : isByokLive
+        ? `Enterprise BYOK aktiv (${byokReadyCount}/4 Zugänge markiert • Vault-Anbindung)`
+        : `Enterprise BYOK (${byokReadyCount}/4 Zugänge bereit • sichere Vault-Übergabe)`,
+      actionLabel: !isEnterpriseByok ? 'Technik-Setup' : 'BYOK-Status öffnen',
+      onAction: openTechOnboardingModal
+    },
+    {
       id: 'step_first_case',
-      done: step4FirstCaseDone,
-      title: '4. Erste Produktiv-Akte',
-      desc: step4FirstCaseDone
+      done: step6FirstCaseDone,
+      title: '6. Erste Produktiv-Akte',
+      desc: step6FirstCaseDone
         ? `${ownRealAkten.length} Akte(n) im Bestand`
         : 'Erstes Dokument scannen oder anlegen',
-      actionLabel: step4FirstCaseDone ? 'Zu den Akten' : 'Jetzt starten',
+      actionLabel: step6FirstCaseDone ? 'Zu den Akten' : 'Jetzt starten',
       onAction: () => setActiveTab('akten')
     }
   ];
 
   const completedCount = steps.filter((s) => s.done).length;
-  const allStepsDone = completedCount === steps.length;
+  const totalSteps = steps.length;
+  const allStepsDone = completedCount === totalSteps;
 
   const toggleCollapse = (nextVal) => {
     setIsCollapsed(nextVal);
@@ -285,7 +447,9 @@ export default function SaasSetupAssistantBar({
             }}
           >
             <Icon name="check" size={14} style={{ color: '#10b981' }} />
-            <span>Einrichtungs-Checkliste ({completedCount}/4 erledigt) anzeigen</span>
+            <span>
+              Einrichtungs-Checkliste ({completedCount}/{totalSteps} erledigt) anzeigen
+            </span>
           </button>
         </div>
       ) : (
@@ -318,8 +482,8 @@ export default function SaasSetupAssistantBar({
               />
               <strong style={{ fontSize: '13.5px', color: theme.textMain }}>
                 {allStepsDone
-                  ? 'System-Einrichtung vollständig abgeschlossen (4/4 bereit)'
-                  : `Schnellstart- & Funktions-Assistent (${completedCount}/4 eingerichtet)`}
+                  ? `System- & Technik-Einrichtung vollständig abgeschlossen (${totalSteps}/${totalSteps} bereit)`
+                  : `Schnellstart- & Technik-Assistent (${completedCount}/${totalSteps} eingerichtet)`}
               </strong>
             </div>
 
@@ -380,30 +544,52 @@ export default function SaasSetupAssistantBar({
                       fontSize: '11.5px',
                       color: theme.textMuted,
                       marginTop: '4px',
-                      wordBreak: 'break-all'
+                      wordBreak: 'break-word'
                     }}
                   >
                     {st.desc}
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={st.onAction}
-                  style={{
-                    alignSelf: 'flex-start',
-                    background: st.done ? 'transparent' : theme.accent,
-                    color: st.done ? theme.accent : isDarkMode ? '#020617' : '#ffffff',
-                    border: `1px solid ${theme.accent}`,
-                    borderRadius: '6px',
-                    padding: '5px 10px',
-                    fontSize: '11.5px',
-                    fontWeight: 800,
-                    cursor: 'pointer'
-                  }}
-                >
-                  {st.actionLabel}
-                </button>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={st.onAction}
+                    style={{
+                      alignSelf: 'flex-start',
+                      background: st.done ? 'transparent' : theme.accent,
+                      color: st.done ? theme.accent : isDarkMode ? '#020617' : '#ffffff',
+                      border: `1px solid ${theme.accent}`,
+                      borderRadius: '6px',
+                      padding: '5px 10px',
+                      fontSize: '11.5px',
+                      fontWeight: 800,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    {st.actionLabel}
+                  </button>
+
+                  {st.secondaryLabel && typeof st.onSecondaryAction === 'function' && (
+                    <button
+                      type="button"
+                      onClick={st.onSecondaryAction}
+                      style={{
+                        alignSelf: 'flex-start',
+                        background: 'transparent',
+                        color: theme.textMuted,
+                        border: `1px solid ${theme.border}`,
+                        borderRadius: '6px',
+                        padding: '5px 9px',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        cursor: 'pointer'
+                      }}
+                    >
+                      {st.secondaryLabel}
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
           </div>
