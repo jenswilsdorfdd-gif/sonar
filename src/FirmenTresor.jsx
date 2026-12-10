@@ -108,7 +108,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
       const tierLbl = String(companySlotState?.tier_id || 'bronze').toUpperCase();
 
       const msgText = [
-        '🏢 ANFRAGE: ZUSÄTZLICHER EINZEL-FIRMEN-SLOT IM REITER „WIR“',
+        'ANFRAGE: ZUSÄTZLICHER EINZEL-FIRMEN-SLOT IM REITER „MEINE FIRMA“',
         '============================================================',
         `Account-E-Mail:      ${userEmail}`,
         `Ansprechpartner:     ${senderName}`,
@@ -212,15 +212,31 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
   // Bereits beim Mandanten gespeicherte Dokumente [{ cleanUrl, label, rawEntry }]
   const [m_existing_docs, setM_existing_docs] = useState([]);
 
-  const isDarkMode = theme.bg === '#020617';
-  const btnTextColor = isDarkMode ? '#000' : '#ffffff';
+  // Stufe 6.4b: Striktes SONAR-3-Farben-System (Standard = Blau, Hinweis = Webseiten-Orange, Gefahr/Löschen = Rot)
+  const isDarkMode = theme.bg === '#121722' || theme.bg === '#020617';
+  const primaryBlue = isDarkMode ? '#1E4F8A' : '#0F3D6E';
+  const accentBlue = isDarkMode ? '#38BDF8' : '#0F3D6E';
+  const softBlueBg = isDarkMode ? 'rgba(56, 189, 248, 0.12)' : '#EBF4FC';
+  const orangeAccent = isDarkMode ? '#F97316' : '#C2410C';
+  const orangeSoftBg = isDarkMode ? 'rgba(249, 115, 22, 0.14)' : '#FFF7ED';
+  const orangeBorder = isDarkMode ? 'rgba(249, 115, 22, 0.55)' : '#FDBA74';
+  const dangerRed = isDarkMode ? '#EF4444' : '#DC2626';
+  const dangerBorder = isDarkMode ? 'rgba(239, 68, 68, 0.55)' : '#FCA5A5';
+
+  const checkboxStyle = {
+    width: '16px',
+    height: '16px',
+    accentColor: primaryBlue,
+    cursor: 'pointer',
+    flexShrink: 0
+  };
 
   const inputStyle = {
     width: '100%',
-    padding: '12px',
+    padding: '11px 12px',
     boxSizing: 'border-box',
     border: `1px solid ${theme.inputBorder}`,
-    borderRadius: '6px',
+    borderRadius: '8px',
     fontSize: '14px',
     backgroundColor: theme.inputBg,
     color: theme.textMain,
@@ -230,7 +246,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
     display: 'block',
     textAlign: 'left',
     fontSize: '12px',
-    fontWeight: 'bold',
+    fontWeight: 700,
     color: theme.textMuted,
     marginBottom: '6px',
     textTransform: 'uppercase'
@@ -241,7 +257,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
     borderBottom: `1px solid ${theme.border}`,
     paddingBottom: '8px',
     fontSize: '16px',
-    fontWeight: '600'
+    fontWeight: 700
   };
   const panelStyle = {
     background: theme.cardBg,
@@ -253,16 +269,32 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
     boxSizing: 'border-box'
   };
 
-  // Einheitlicher Button-Stil analog zu "Mandant aus Tresor löschen"
   const outlineDangerBtnStyle = {
-    background: 'transparent',
-    border: `1px solid ${theme.warningBorder}`,
-    color: theme.warningBorder,
-    padding: '10px 14px',
-    borderRadius: '6px',
+    background: theme.cardBg,
+    border: `1px solid ${dangerBorder}`,
+    color: dangerRed,
+    padding: '9px 14px',
+    borderRadius: '8px',
     cursor: 'pointer',
     fontSize: '12px',
-    fontWeight: 'bold',
+    fontWeight: 700,
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: '6px',
+    textAlign: 'center',
+    boxSizing: 'border-box'
+  };
+
+  const outlineOrangeBtnStyle = {
+    background: orangeSoftBg,
+    border: `1px solid ${orangeBorder}`,
+    color: orangeAccent,
+    padding: '9px 14px',
+    borderRadius: '8px',
+    cursor: 'pointer',
+    fontSize: '12px',
+    fontWeight: 700,
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
@@ -272,14 +304,14 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
   };
 
   const outlineAccentBtnStyle = {
-    background: 'transparent',
-    border: `1px solid ${theme.tresorAccent}`,
-    color: theme.tresorAccent,
-    padding: '10px 14px',
-    borderRadius: '6px',
+    background: theme.cardBg,
+    border: `1px solid ${accentBlue}`,
+    color: accentBlue,
+    padding: '9px 14px',
+    borderRadius: '8px',
     cursor: 'pointer',
     fontSize: '12px',
-    fontWeight: 'bold',
+    fontWeight: 700,
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
@@ -781,7 +813,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
       showToast('Neuer Mandant im Firmen-Tresor angelegt.', 'success');
     }
 
-    // Optional: Steuerberater-Kanzlei direkt gleichzeitig im Kontakte-/Gegner-CRM hinterlegen (Duplikat-sicher)
+    // Optional: Steuerberater-Kanzlei direkt gleichzeitig im Kontakte-CRM hinterlegen (Duplikat-sicher)
     if (m_has_tax_advisor && m_sync_tax_advisor_crm && m_tax_advisor_name.trim()) {
       try {
         const cleanStbName = m_tax_advisor_name.trim();
@@ -968,8 +1000,8 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
           display: grid;
           grid-template-columns: ${listGrid};
           gap: 15px;
-          padding: 15px 20px;
-          font-weight: bold;
+          padding: 14px 20px;
+          font-weight: 700;
           font-size: 12px;
           text-transform: uppercase;
           text-align: left;
@@ -1035,7 +1067,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
         }
       `}</style>
 
-      {/* --- KLICKBARE KOPFLEISTE: NEUES UNTERNEHMEN / BEARBEITUNGSMASKE (STANDARDMÄSSIG EINGEKLAPPT) --- */}
+      {/* --- KLICKBARE KOPFLEISTE: NEUES UNTERNEHMEN / BEARBEITUNGSMASKE --- */}
       <div
         onClick={() => {
           if (isFormOpen) {
@@ -1046,7 +1078,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
         }}
         style={{
           background: theme.cardBg,
-          border: `1px solid ${isFormOpen ? theme.tresorAccent : theme.border}`,
+          border: `1px solid ${isFormOpen ? accentBlue : theme.border}`,
           borderRadius: '12px',
           padding: '14px 20px',
           marginBottom: isFormOpen ? '14px' : '16px',
@@ -1057,11 +1089,11 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
           gap: '10px',
           cursor: 'pointer',
           userSelect: 'none',
-          transition: 'all 0.2s ease'
+          transition: 'border-color 0.15s ease'
         }}
       >
-        <h2 style={{ margin: 0, color: theme.textMain, textAlign: 'left', display: 'flex', alignItems: 'center', gap: '10px', fontSize: '17px', fontWeight: 800 }}>
-          <Icon name="building" size={20} style={{ color: theme.tresorAccent }} />
+        <h2 style={{ margin: 0, color: theme.textMain, textAlign: 'left', display: 'flex', alignItems: 'center', gap: '10px', fontSize: '16.5px', fontWeight: 800 }}>
+          <Icon name="building" size={20} style={{ color: accentBlue }} />
           <span>
             {editMandantId
               ? `Firma / Person im Tresor bearbeiten${m_firmenname ? `: ${m_firmenname}` : ''}`
@@ -1080,22 +1112,22 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
             }
           }}
           style={{
-            background: isFormOpen ? theme.tresorAccent : 'transparent',
-            color: isFormOpen ? btnTextColor : theme.tresorAccent,
-            border: `1px solid ${theme.tresorAccent}`,
-            borderRadius: '6px',
-            padding: '6px 12px',
-            fontSize: '12px',
-            fontWeight: 'bold',
+            background: isFormOpen ? primaryBlue : theme.cardBg,
+            color: isFormOpen ? '#FFFFFF' : accentBlue,
+            border: `1px solid ${isFormOpen ? primaryBlue : accentBlue}`,
+            borderRadius: '8px',
+            padding: '7px 13px',
+            fontSize: '12.5px',
+            fontWeight: 700,
             cursor: 'pointer',
             display: 'flex',
             alignItems: 'center',
             gap: '6px',
-            transition: 'all 0.2s ease'
+            transition: 'all 0.15s ease'
           }}
         >
           <span>{isFormOpen ? 'Zuklappen' : '+ Neu anlegen / Öffnen'}</span>
-          <Icon name={isFormOpen ? 'down' : 'right'} size={16} />
+          <Icon name={isFormOpen ? 'down' : 'right'} size={15} />
         </button>
       </div>
 
@@ -1107,8 +1139,8 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
               style={{
                 padding: '12px 16px',
                 borderRadius: '10px',
-                background: !editMandantId && m_rechtsform !== 'Privat' && !companySlotState.can_add_company ? theme.hintBg : theme.inputBg,
-                border: `1px solid ${!editMandantId && m_rechtsform !== 'Privat' && !companySlotState.can_add_company ? theme.hintBorder : theme.border}`,
+                background: !editMandantId && m_rechtsform !== 'Privat' && !companySlotState.can_add_company ? orangeSoftBg : theme.inputBg,
+                border: `1px solid ${!editMandantId && m_rechtsform !== 'Privat' && !companySlotState.can_add_company ? orangeBorder : theme.border}`,
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
@@ -1127,10 +1159,10 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                   disabled={slotRequestSending}
                   onClick={handleRequestExtraCompanySlot}
                   style={{
-                    background: theme.tresorAccent,
-                    color: btnTextColor,
-                    border: 'none',
-                    borderRadius: '6px',
+                    background: primaryBlue,
+                    color: '#FFFFFF',
+                    border: `1px solid ${primaryBlue}`,
+                    borderRadius: '8px',
                     padding: '8px 14px',
                     fontSize: '12px',
                     fontWeight: 800,
@@ -1142,14 +1174,14 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
               )}
             </div>
           )}
-          
+
           {/* 1. ALLGEMEINE KONTAKTDATEN & RECHTSFORM */}
           <div
             data-help="tresor_stammdaten_1"
             style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: '20px' }}
           >
             <div style={{ gridColumn: '1 / -1' }}>
-              <h4 style={h4StyleTresor}>1. Allgemeine Kontaktdaten & Rechtsform</h4>
+              <h4 style={h4StyleTresor}>1. Allgemeine Kontaktdaten &amp; Rechtsform</h4>
             </div>
 
             <div>
@@ -1204,7 +1236,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
 
             <div>
               <label style={labelStyle}>Faxnummer</label>
-              <input value={m_fax} onChange={(e) => setM_fax(e.target.value)} placeholder="z.B. 035185074535" style={inputStyle} />
+              <input value={m_fax} onChange={(e) => setM_fax(e.target.value)} placeholder="z. B. 035185074535" style={inputStyle} />
             </div>
 
             <div>
@@ -1240,7 +1272,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                   padding: '16px 18px',
                   borderRadius: '10px',
                   background: theme.inputBg,
-                  border: `1px solid ${m_has_tax_advisor ? theme.tresorAccent : theme.border}`,
+                  border: `1px solid ${m_has_tax_advisor ? accentBlue : theme.border}`,
                   display: 'flex',
                   flexDirection: 'column',
                   gap: '14px'
@@ -1256,7 +1288,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                     </div>
                   </div>
 
-                  <div style={{ display: 'inline-flex', borderRadius: '8px', overflow: 'hidden', border: `1px solid ${theme.tresorAccent}` }}>
+                  <div style={{ display: 'inline-flex', borderRadius: '8px', overflow: 'hidden', border: `1px solid ${accentBlue}` }}>
                     <button
                       type="button"
                       onClick={() => {
@@ -1268,9 +1300,9 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                         border: 'none',
                         cursor: 'pointer',
                         fontSize: '12.5px',
-                        fontWeight: 'bold',
-                        background: m_has_tax_advisor ? theme.tresorAccent : 'transparent',
-                        color: m_has_tax_advisor ? btnTextColor : theme.textMain
+                        fontWeight: 700,
+                        background: m_has_tax_advisor ? primaryBlue : theme.cardBg,
+                        color: m_has_tax_advisor ? '#FFFFFF' : theme.textMain
                       }}
                     >
                       Ja, Steuerberater vorhanden
@@ -1284,12 +1316,12 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                       style={{
                         padding: '8px 16px',
                         border: 'none',
-                        borderLeft: `1px solid ${theme.tresorAccent}`,
+                        borderLeft: `1px solid ${accentBlue}`,
                         cursor: 'pointer',
                         fontSize: '12.5px',
-                        fontWeight: 'bold',
-                        background: !m_has_tax_advisor ? theme.tresorAccent : 'transparent',
-                        color: !m_has_tax_advisor ? btnTextColor : theme.textMain
+                        fontWeight: 700,
+                        background: !m_has_tax_advisor ? primaryBlue : theme.cardBg,
+                        color: !m_has_tax_advisor ? '#FFFFFF' : theme.textMain
                       }}
                     >
                       Nein, wir machen das selbst
@@ -1306,7 +1338,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                           type="text"
                           value={m_tax_advisor_name}
                           onChange={(e) => setM_tax_advisor_name(e.target.value)}
-                          placeholder="z.B. Muster Steuerberatungsgesellschaft mbH"
+                          placeholder="z. B. Muster Steuerberatungsgesellschaft mbH"
                           style={inputStyle}
                         />
                       </div>
@@ -1316,7 +1348,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                           type="text"
                           value={m_tax_advisor_contact}
                           onChange={(e) => setM_tax_advisor_contact(e.target.value)}
-                          placeholder="z.B. StB Herr Mustermann"
+                          placeholder="z. B. StB Herr Mustermann"
                           style={inputStyle}
                         />
                       </div>
@@ -1326,7 +1358,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                           type="text"
                           value={m_tax_advisor_phone}
                           onChange={(e) => setM_tax_advisor_phone(e.target.value)}
-                          placeholder="z.B. 0351 / 123456"
+                          placeholder="z. B. 0351 / 123456"
                           style={inputStyle}
                         />
                       </div>
@@ -1356,37 +1388,38 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                       style={{
                         padding: '12px 14px',
                         borderRadius: '8px',
-                        background: theme.cardBg,
-                        border: `1px solid ${m_tax_advisor_prepares_annual ? theme.tresorAccent : theme.warningBorder}`,
+                        background: m_tax_advisor_prepares_annual ? softBlueBg : orangeSoftBg,
+                        border: `1px solid ${m_tax_advisor_prepares_annual ? accentBlue : orangeBorder}`,
                         display: 'flex',
                         flexDirection: 'column',
                         gap: '10px'
                       }}
                     >
-                      <label style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '13.5px', fontWeight: 800, color: theme.textMain, cursor: 'pointer' }}>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '13.5px', fontWeight: 700, color: theme.textMain, cursor: 'pointer' }}>
                         <input
                           type="checkbox"
                           checked={m_tax_advisor_prepares_annual}
                           onChange={(e) => setM_tax_advisor_prepares_annual(e.target.checked)}
-                          style={{ width: '17px', height: '17px', accentColor: theme.tresorAccent, cursor: 'pointer' }}
+                          style={checkboxStyle}
                         />
                         <span>Macht dieser Steuerberater auch Ihre Jahresabschlüsse &amp; betrieblichen Steuererklärungen?</span>
                       </label>
 
-                      <div style={{ fontSize: '12px', color: m_tax_advisor_prepares_annual ? theme.tresorAccent : theme.warningBorder, fontWeight: 'bold' }}>
+                      <div style={{ fontSize: '12px', color: m_tax_advisor_prepares_annual ? accentBlue : orangeAccent, fontWeight: 700 }}>
                         {m_tax_advisor_prepares_annual
-                          ? '✓ Gesetzliche Beratungsfrist aktiv (§ 149 Abs. 3 AO): Jahresabschluss & Steuererklärungen sind erst bis Ende Februar des übernächsten Jahres fällig (Wiedervorlage erscheint maximal 3 Monate vor Abgabe).'
-                          : '⚠ Ohne Jahresabschluss-Mandat beim Steuerberater gilt die verkürzte Eigenfrist: Steuererklärungen bis 31.07. des Folgejahres (§ 149 Abs. 2 AO) und Register-Einreichung bis 31.12. des Folgejahres (§ 325 HGB).'}
+                          ? 'Gesetzliche Beratungsfrist aktiv (§ 149 Abs. 3 AO): Jahresabschluss & Steuererklärungen sind erst bis Ende Februar des übernächsten Jahres fällig (Wiedervorlage erscheint maximal 3 Monate vor Abgabe).'
+                          : 'Ohne Jahresabschluss-Mandat beim Steuerberater gilt die verkürzte Eigenfrist: Steuererklärungen bis 31.07. des Folgejahres (§ 149 Abs. 2 AO) und Register-Einreichung bis 31.12. des Folgejahres (§ 325 HGB).'}
                       </div>
 
                       {m_tax_advisor_name.trim() !== '' && (
-                        <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', color: theme.textMuted, cursor: 'pointer', paddingTop: '4px', borderTop: `1px dashed ${theme.border}` }}>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', color: theme.textMuted, cursor: 'pointer', paddingTop: '6px', borderTop: `1px dashed ${theme.border}` }}>
                           <input
                             type="checkbox"
                             checked={m_sync_tax_advisor_crm}
                             onChange={(e) => setM_sync_tax_advisor_crm(e.target.checked)}
+                            style={checkboxStyle}
                           />
-                          <span>Steuerberater-Kanzlei beim Speichern gleichzeitig mit Kontaktdaten im Reiter GEGNER / Kontakte anlegen</span>
+                          <span>Steuerberater-Kanzlei beim Speichern gleichzeitig mit Kontaktdaten im Reiter KONTAKTE anlegen</span>
                         </label>
                       )}
                     </div>
@@ -1406,12 +1439,12 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
 
             <div>
               <label style={labelStyle}>Umsatzsteuer-IdNr. (§ 27a UStG)</label>
-              <input value={m_ust_id} onChange={(e) => setM_ust_id(e.target.value)} placeholder="z.B. DE123456789" style={inputStyle} />
+              <input value={m_ust_id} onChange={(e) => setM_ust_id(e.target.value)} placeholder="z. B. DE123456789" style={inputStyle} />
             </div>
 
             <div>
               <label style={labelStyle}>Wirtschafts-IdNr. (§ 139c AO)</label>
-              <input value={m_wirtschafts_id} onChange={(e) => setM_wirtschafts_id(e.target.value)} placeholder="z.B. DE123456789-00001" style={inputStyle} />
+              <input value={m_wirtschafts_id} onChange={(e) => setM_wirtschafts_id(e.target.value)} placeholder="z. B. DE123456789-00001" style={inputStyle} />
             </div>
 
             <div>
@@ -1433,7 +1466,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
 
             <div>
               <label style={labelStyle}>Handels-/Gesellschaftsregister</label>
-              <input value={m_handelsregister} onChange={(e) => setM_handelsregister(e.target.value)} placeholder="z.B. AG Dresden HRB 43220" style={inputStyle} />
+              <input value={m_handelsregister} onChange={(e) => setM_handelsregister(e.target.value)} placeholder="z. B. AG Dresden HRB 43220" style={inputStyle} />
             </div>
 
             <div>
@@ -1458,7 +1491,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
 
             <div>
               <label style={labelStyle}>LUCID-Verpackungsregister-Nr.</label>
-              <input value={m_lucid_nr} onChange={(e) => setM_lucid_nr(e.target.value)} placeholder="z.B. DE1234567890123" style={inputStyle} />
+              <input value={m_lucid_nr} onChange={(e) => setM_lucid_nr(e.target.value)} placeholder="z. B. DE1234567890123" style={inputStyle} />
             </div>
 
             {/* WZ-2008 BRANCHENKENNZAHL-AUSWAHL & SUCHHILFE */}
@@ -1477,12 +1510,12 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                       if (matches[0].isSchwarzArbG) setM_is_hazardous_branch(true);
                     }
                   }}
-                  placeholder="Stichwort tippen (z.B. Handwerk, Elektro, IT, Bau, Gastro)..."
+                  placeholder="Stichwort tippen (z. B. Handwerk, Elektro, IT, Bau, Gastro)..."
                   style={inputStyle}
                 />
               </div>
               <div>
-                <label style={labelStyle}>Amtliche Branchenkennzahl (für Fördermittel & BG-Pflichten)</label>
+                <label style={labelStyle}>Amtliche Branchenkennzahl (für Fördermittel &amp; BG-Pflichten)</label>
                 <select
                   value={m_wz_code}
                   onChange={(e) => {
@@ -1511,7 +1544,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
             style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: '20px' }}
           >
             <div style={{ gridColumn: '1 / -1', marginTop: '4px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', borderBottom: `1px solid ${theme.border}`, paddingBottom: '8px' }}>
-              <h4 style={{ margin: 0, color: theme.textMain, fontSize: '16px', fontWeight: '600' }}>
+              <h4 style={{ margin: 0, color: theme.textMain, fontSize: '16px', fontWeight: 700 }}>
                 3. Bankverbindungen (Geschäftskonten)
               </h4>
               <button type="button" onClick={handleAddBankAccount} style={outlineAccentBtnStyle}>
@@ -1521,7 +1554,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
 
             <div>
               <label style={labelStyle}>Hauptbank (Name des Kreditinstituts)</label>
-              <input value={m_bank_name} onChange={(e) => setM_bank_name(e.target.value)} placeholder="z.B. Commerzbank / Sparkasse" style={inputStyle} />
+              <input value={m_bank_name} onChange={(e) => setM_bank_name(e.target.value)} placeholder="z. B. Commerzbank / Sparkasse" style={inputStyle} />
             </div>
 
             <div>
@@ -1565,7 +1598,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                       <input
                         value={bankRow.note || ''}
                         onChange={(e) => handleUpdateBankAccount(idx, 'note', e.target.value)}
-                        placeholder="z.B. Tagesgeld / Steuerkonto"
+                        placeholder="z. B. Tagesgeld / Steuerkonto"
                         style={inputStyle}
                       />
                     </div>
@@ -1589,16 +1622,17 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
             style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: '20px' }}
           >
             <div style={{ gridColumn: '1 / -1', marginTop: '4px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', borderBottom: `1px solid ${theme.border}`, paddingBottom: '8px' }}>
-              <h4 style={{ margin: 0, color: theme.textMain, fontSize: '16px', fontWeight: '600' }}>
-                4. Mitarbeiter-Struktur & Compliance-Einstellungen
+              <h4 style={{ margin: 0, color: theme.textMain, fontSize: '16px', fontWeight: 700 }}>
+                4. Mitarbeiter-Struktur &amp; Compliance-Einstellungen
               </h4>
-              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', color: theme.textMain, cursor: 'pointer', fontWeight: 'bold' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', color: theme.textMain, cursor: 'pointer', fontWeight: 700 }}>
                 <input
                   type="checkbox"
                   checked={m_compliance_disabled}
                   onChange={(e) => setM_compliance_disabled(e.target.checked)}
+                  style={checkboxStyle}
                 />
-                <span>Compliance-Überwachung für diesen Eintrag deaktivieren (z.B. für Privat)</span>
+                <span>Compliance-Überwachung für diesen Eintrag deaktivieren (z. B. für Privat)</span>
               </label>
             </div>
 
@@ -1670,12 +1704,12 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                   <div
                     style={{
                       padding: '12px 14px',
-                      borderRadius: '6px',
-                      fontWeight: 'bold',
+                      borderRadius: '8px',
+                      fontWeight: 700,
                       fontSize: '13px',
-                      backgroundColor: theme.inputBg,
-                      border: `1px solid ${isFormKSchGTriggered ? theme.warningBorder : theme.tresorAccent}`,
-                      color: isFormKSchGTriggered ? theme.warningBorder : theme.tresorAccent,
+                      backgroundColor: isFormKSchGTriggered ? orangeSoftBg : softBlueBg,
+                      border: `1px solid ${isFormKSchGTriggered ? orangeBorder : accentBlue}`,
+                      color: isFormKSchGTriggered ? orangeAccent : accentBlue,
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
@@ -1704,20 +1738,20 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                     border: `1px solid ${theme.border}`
                   }}
                 >
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', color: theme.textMain, cursor: 'pointer' }}>
-                    <input type="checkbox" checked={m_befreit_181_bgb} onChange={(e) => setM_befreit_181_bgb(e.target.checked)} />
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', color: theme.textMain, cursor: 'pointer' }}>
+                    <input type="checkbox" checked={m_befreit_181_bgb} onChange={(e) => setM_befreit_181_bgb(e.target.checked)} style={checkboxStyle} />
                     <span>Befreiung vom Selbstkontrahierungsverbot (§ 181 BGB) liegt vor</span>
                   </label>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', color: theme.textMain, cursor: 'pointer' }}>
-                    <input type="checkbox" checked={m_uses_external_creatives} onChange={(e) => setM_uses_external_creatives(e.target.checked)} />
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', color: theme.textMain, cursor: 'pointer' }}>
+                    <input type="checkbox" checked={m_uses_external_creatives} onChange={(e) => setM_uses_external_creatives(e.target.checked)} style={checkboxStyle} />
                     <span>Beauftragt externe Kreative / Agenturen (KSK-Meldung 31.03.)</span>
                   </label>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', color: theme.textMain, cursor: 'pointer' }}>
-                    <input type="checkbox" checked={m_ships_physical_goods} onChange={(e) => setM_ships_physical_goods(e.target.checked)} />
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', color: theme.textMain, cursor: 'pointer' }}>
+                    <input type="checkbox" checked={m_ships_physical_goods} onChange={(e) => setM_ships_physical_goods(e.target.checked)} style={checkboxStyle} />
                     <span>Versendet physische Waren / Pakete (LUCID-Verpackungsregister)</span>
                   </label>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', color: theme.textMain, cursor: 'pointer' }}>
-                    <input type="checkbox" checked={m_is_hazardous_branch} onChange={(e) => setM_is_hazardous_branch(e.target.checked)} />
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', color: theme.textMain, cursor: 'pointer' }}>
+                    <input type="checkbox" checked={m_is_hazardous_branch} onChange={(e) => setM_is_hazardous_branch(e.target.checked)} style={checkboxStyle} />
                     <span>Branche nach § 2a SchwarzArbG (Bau, Handwerk, Gastro, Logistik)</span>
                   </label>
                 </div>
@@ -1734,7 +1768,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
               <div style={{ padding: '16px', borderRadius: '8px', border: `1px solid ${theme.border}`, background: theme.inputBg }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '12px' }}>
                   <div>
-                    <div style={{ fontSize: '14px', fontWeight: 'bold', color: theme.textMain }}>
+                    <div style={{ fontSize: '14px', fontWeight: 700, color: theme.textMain }}>
                       Fehlende Pflichtdokumente für „{m_rechtsform}“ ({currentFormVaultEval.missingList.length} offen)
                     </div>
                     <div style={{ fontSize: '12px', color: theme.textMuted, marginTop: '2px' }}>
@@ -1743,13 +1777,13 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                   </div>
                   <span
                     style={{
-                      padding: '6px 12px',
+                      padding: '5px 12px',
                       borderRadius: '6px',
                       fontSize: '12px',
-                      fontWeight: 'bold',
-                      backgroundColor: 'transparent',
-                      color: currentFormVaultEval.allComplete ? theme.tresorAccent : theme.warningBorder,
-                      border: `1px solid ${currentFormVaultEval.allComplete ? theme.tresorAccent : theme.warningBorder}`
+                      fontWeight: 700,
+                      backgroundColor: currentFormVaultEval.allComplete ? softBlueBg : orangeSoftBg,
+                      color: currentFormVaultEval.allComplete ? accentBlue : orangeAccent,
+                      border: `1px solid ${currentFormVaultEval.allComplete ? accentBlue : orangeBorder}`
                     }}
                   >
                     {currentFormVaultEval.presentCount} von {currentFormVaultEval.totalRequired} hinterlegt
@@ -1757,7 +1791,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                 </div>
 
                 {currentFormVaultEval.missingList.length === 0 ? (
-                  <div style={{ fontSize: '13px', color: theme.tresorAccent, fontWeight: 'bold' }}>
+                  <div style={{ fontSize: '13px', color: accentBlue, fontWeight: 700 }}>
                     Alle vorgesehenen Pflichtdokumente für diese Rechtsform sind vollständig im Tresor hinterlegt.
                   </div>
                 ) : (
@@ -1771,7 +1805,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                           type="button"
                           onClick={() => setSelectedMissingDocId(isSelected ? null : missingDoc.id)}
                           style={{
-                            ...outlineDangerBtnStyle,
+                            ...outlineOrangeBtnStyle,
                             width: '100%',
                             minHeight: '54px',
                             padding: '8px 12px',
@@ -1782,7 +1816,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                             borderWidth: isSelected ? '2px' : '1px'
                           }}
                         >
-                          <span style={{ display: 'block', fontWeight: 'bold', fontSize: '12px' }}>{lines[0]}</span>
+                          <span style={{ display: 'block', fontWeight: 700, fontSize: '12px' }}>{lines[0]}</span>
                           <span style={{ display: 'block', fontSize: '11px', opacity: 0.85 }}>{lines[1] || `#${missingDoc.labelHash}`}</span>
                         </button>
                       );
@@ -1797,7 +1831,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                       marginTop: '14px',
                       padding: '14px 16px',
                       borderRadius: '8px',
-                      border: `1px solid ${theme.warningBorder}`,
+                      border: `1px solid ${orangeBorder}`,
                       background: theme.cardBg,
                       display: 'flex',
                       justifyContent: 'space-between',
@@ -1807,7 +1841,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                     }}
                   >
                     <div style={{ flex: '1 1 min(100%, 320px)' }}>
-                      <div style={{ fontSize: '14px', fontWeight: 'bold', color: theme.textMain }}>
+                      <div style={{ fontSize: '14px', fontWeight: 700, color: theme.textMain }}>
                         {selectedMissingDocObj.title}
                       </div>
                       <div style={{ fontSize: '12px', color: theme.textMuted, marginTop: '4px' }}>
@@ -1820,7 +1854,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
 
                     <div>
                       {editMandantId ? (
-                        <label style={{ ...outlineDangerBtnStyle, cursor: uploadingMandantId === editMandantId ? 'wait' : 'pointer' }}>
+                        <label style={{ ...outlineAccentBtnStyle, cursor: uploadingMandantId === editMandantId ? 'wait' : 'pointer' }}>
                           <Icon name="paperclip" size={14} />
                           <span>
                             {uploadingMandantId === editMandantId
@@ -1855,19 +1889,19 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
 
             <div>
               <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Icon name="paperclip" size={16} /> Weitere Stammdokumente hochladen & verwalten
+                <Icon name="paperclip" size={16} /> Weitere Stammdokumente hochladen &amp; verwalten
               </label>
               <input
                 id="tresor-datei-upload"
                 type="file"
                 multiple
                 onChange={handleNeuerDateiUploadSelect}
-                style={{ ...inputStyle, border: `1px dashed ${theme.tresorAccent}`, cursor: 'pointer', padding: '10px' }}
+                style={{ ...inputStyle, border: `1px dashed ${accentBlue}`, cursor: 'pointer', padding: '10px' }}
               />
 
               {m_dateien.length > 0 && (
-                <div style={{ marginTop: '12px', padding: '12px', background: theme.inputBg, border: `1px solid ${theme.tresorAccent}`, borderRadius: '8px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                  <div style={{ fontSize: '12px', fontWeight: 'bold', color: theme.tresorAccent, textTransform: 'uppercase' }}>
+                <div style={{ marginTop: '12px', padding: '12px', background: theme.inputBg, border: `1px solid ${accentBlue}`, borderRadius: '8px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  <div style={{ fontSize: '12px', fontWeight: 700, color: accentBlue, textTransform: 'uppercase' }}>
                     Neue Datei(en) vor dem Speichern beschriften ({m_dateien.length}):
                   </div>
                   {m_dateien.map((fileObj, idx) => (
@@ -1900,7 +1934,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                             setM_dateien_labels((prev) => prev.map((lbl, i) => (i === idx ? val : lbl)));
                           }}
                           placeholder="Bezeichnung eingeben..."
-                          style={{ ...inputStyle, flex: '1 1 200px', padding: '8px 10px', fontSize: '13px', borderColor: theme.tresorAccent }}
+                          style={{ ...inputStyle, flex: '1 1 200px', padding: '8px 10px', fontSize: '13px', borderColor: accentBlue }}
                         />
                       </div>
                     </div>
@@ -1910,7 +1944,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
 
               {editMandantId && m_existing_docs.length > 0 && (
                 <div style={{ marginTop: '12px', padding: '12px', background: theme.inputBg, border: `1px solid ${theme.border}`, borderRadius: '8px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                  <div style={{ fontSize: '12px', fontWeight: 'bold', color: theme.textMain, textTransform: 'uppercase' }}>
+                  <div style={{ fontSize: '12px', fontWeight: 700, color: theme.textMain, textTransform: 'uppercase' }}>
                     Bereits hinterlegte Stammdokumente ({m_existing_docs.length}):
                   </div>
                   {m_existing_docs.map((docItem, idx) => {
@@ -1951,7 +1985,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                               borderRadius: '6px',
                               border: `1px solid ${theme.border}`,
                               color: theme.textMuted,
-                              fontWeight: 'bold'
+                              fontWeight: 700
                             }}
                             title={lockedRule.riskWarning}
                           >
@@ -1987,19 +2021,19 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
           </div>
         </div>
 
-        <div style={{ display: 'flex', gap: '10px', marginTop: '25px', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: '10px', marginTop: '24px', flexWrap: 'wrap' }}>
           <button
             type="submit"
             disabled={laedt}
             style={{
-              padding: '14px',
-              background: theme.tresorAccent,
-              color: btnTextColor,
-              border: 'none',
-              borderRadius: '6px',
-              cursor: 'pointer',
-              fontWeight: 'bold',
-              fontSize: '15px',
+              padding: '12px 18px',
+              background: primaryBlue,
+              color: '#FFFFFF',
+              border: `1px solid ${primaryBlue}`,
+              borderRadius: '8px',
+              cursor: laedt ? 'wait' : 'pointer',
+              fontWeight: 800,
+              fontSize: '14px',
               flex: '1 1 auto',
               display: 'flex',
               alignItems: 'center',
@@ -2013,13 +2047,14 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
             type="button"
             onClick={() => resetMandantForm(true)}
             style={{
-              padding: '14px',
-              background: 'transparent',
+              padding: '12px 18px',
+              background: theme.cardBg,
               color: theme.textMain,
               border: `1px solid ${theme.border}`,
-              borderRadius: '6px',
+              borderRadius: '8px',
               cursor: 'pointer',
-              fontWeight: 'bold',
+              fontWeight: 700,
+              fontSize: '14px',
               flex: '1 1 auto'
             }}
           >
@@ -2029,12 +2064,12 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
       </form>
       )}
 
-      {/* --- KLICKBARE KOPFLEISTE: GESPEICHERTE FIRMEN & EINTRÄGE (STANDARDMÄSSIG EINGEKLAPPT) --- */}
+      {/* --- KLICKBARE KOPFLEISTE: GESPEICHERTE FIRMEN & EINTRÄGE --- */}
       <div
         onClick={() => setIsListOpen(!isListOpen)}
         style={{
           background: theme.cardBg,
-          border: `1px solid ${isListOpen ? theme.tresorAccent : theme.border}`,
+          border: `1px solid ${isListOpen ? accentBlue : theme.border}`,
           borderRadius: '12px',
           padding: '14px 20px',
           marginBottom: isListOpen ? '14px' : '0',
@@ -2045,11 +2080,11 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
           gap: '10px',
           cursor: 'pointer',
           userSelect: 'none',
-          transition: 'all 0.2s ease'
+          transition: 'border-color 0.15s ease'
         }}
       >
-        <h3 style={{ margin: 0, color: theme.textMain, textAlign: 'left', display: 'flex', alignItems: 'center', gap: '10px', fontSize: '17px', fontWeight: 800 }}>
-          <Icon name="archive" size={20} style={{ color: theme.tresorAccent }} />
+        <h3 style={{ margin: 0, color: theme.textMain, textAlign: 'left', display: 'flex', alignItems: 'center', gap: '10px', fontSize: '16.5px', fontWeight: 800 }}>
+          <Icon name="archive" size={20} style={{ color: accentBlue }} />
           <span>Gespeicherte Firmen &amp; Einträge ({gefilterteMandanten.length})</span>
         </h3>
 
@@ -2060,22 +2095,22 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
             setIsListOpen(!isListOpen);
           }}
           style={{
-            background: isListOpen ? theme.tresorAccent : 'transparent',
-            color: isListOpen ? btnTextColor : theme.tresorAccent,
-            border: `1px solid ${theme.tresorAccent}`,
-            borderRadius: '6px',
-            padding: '6px 12px',
-            fontSize: '12px',
-            fontWeight: 'bold',
+            background: isListOpen ? primaryBlue : theme.cardBg,
+            color: isListOpen ? '#FFFFFF' : accentBlue,
+            border: `1px solid ${isListOpen ? primaryBlue : accentBlue}`,
+            borderRadius: '8px',
+            padding: '7px 13px',
+            fontSize: '12.5px',
+            fontWeight: 700,
             cursor: 'pointer',
             display: 'flex',
             alignItems: 'center',
             gap: '6px',
-            transition: 'all 0.2s ease'
+            transition: 'all 0.15s ease'
           }}
         >
           <span>{isListOpen ? 'Zuklappen' : 'Anzeigen'}</span>
-          <Icon name={isListOpen ? 'down' : 'right'} size={16} />
+          <Icon name={isListOpen ? 'down' : 'right'} size={15} />
         </button>
       </div>
 
@@ -2088,8 +2123,8 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
           <div className="tresor-desktop-header" style={{ background: theme.inputBg, borderBottom: `1px solid ${theme.border}`, color: theme.textMuted }}>
             <div>Firma / Mandant</div>
             <div>Kontakt</div>
-            <div>Steuern, Register & Bank</div>
-            <div>Dokumente & Pflicht-Status</div>
+            <div>Steuern, Register &amp; Bank</div>
+            <div>Dokumente &amp; Pflicht-Status</div>
             <div style={{ textAlign: 'center' }}>Aktion</div>
           </div>
 
@@ -2119,9 +2154,9 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                   padding: '15px 20px',
                   cursor: 'pointer',
                   borderBottom: `1px solid ${theme.border}`,
-                  borderLeft: isActive ? `4px solid ${theme.tresorAccent}` : '4px solid transparent',
-                  background: isActive ? theme.inputBg : 'transparent',
-                  transition: 'all 0.2s ease',
+                  borderLeft: (isExpanded || isActive) ? `4px solid ${accentBlue}` : '4px solid transparent',
+                  background: (isExpanded || isActive) ? softBlueBg : theme.cardBg,
+                  transition: 'background-color 0.15s ease, border-color 0.15s ease',
                   margin: 0,
                   textAlign: 'left',
                   width: '100%',
@@ -2137,18 +2172,18 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                   <div className="tresor-desktop-only" style={{ overflow: 'hidden' }}>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                        <strong style={{ color: theme.tresorAccent, fontSize: '14px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        <strong style={{ color: accentBlue, fontSize: '14px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                           {m.firmenname}
                         </strong>
                         <span
                           style={{
-                            fontSize: '10px',
+                            fontSize: '10.5px',
                             padding: '2px 6px',
-                            borderRadius: '4px',
+                            borderRadius: '5px',
                             background: theme.inputBg,
                             border: `1px solid ${theme.border}`,
                             color: theme.textMain,
-                            fontWeight: 'bold'
+                            fontWeight: 700
                           }}
                         >
                           {cp.rechtsform}
@@ -2157,21 +2192,25 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                         {(cleanVal(m.signatur_url) || isOwnerUser) && (
                           <span
                             style={{
-                              fontSize: '10px',
+                              fontSize: '10.5px',
                               padding: '2px 6px',
-                              borderRadius: '4px',
-                              background: 'rgba(16, 185, 129, 0.12)',
-                              border: '1px solid #10b981',
-                              color: '#10b981',
-                              fontWeight: 'bold'
+                              borderRadius: '5px',
+                              background: softBlueBg,
+                              border: `1px solid ${accentBlue}`,
+                              color: accentBlue,
+                              fontWeight: 700,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '3px'
                             }}
                           >
-                            {cleanVal(m.signatur_url) ? '✓ Signatur' : '✓ Standard-Signatur'}
+                            <Icon name="check" size={10} />
+                            <span>{cleanVal(m.signatur_url) ? 'Signatur' : 'Standard-Signatur'}</span>
                           </span>
                         )}
                       </div>
-                      <span style={{ fontSize: '11px', color: theme.textMuted, display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <Icon name="user" size={10} /> {cleanVal(m.ansprechpartner) || '-'}
+                      <span style={{ fontSize: '11.5px', color: theme.textMuted, display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <Icon name="user" size={11} /> {cleanVal(m.ansprechpartner) || '-'}
                       </span>
                     </div>
                   </div>
@@ -2179,14 +2218,14 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                   {/* SPALTE 1 MOBIL */}
                   <div className="tresor-mobile-only tresor-mobile-top">
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                      <strong style={{ color: theme.tresorAccent, fontSize: '14px' }}>
+                      <strong style={{ color: accentBlue, fontSize: '14px' }}>
                         {formatMobileMandantTitle(m.firmenname, cp.rechtsform)}
                       </strong>
-                      <span style={{ fontSize: '11px', color: theme.textMuted, display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <Icon name="user" size={10} /> {cleanVal(m.ansprechpartner) || '-'}
+                      <span style={{ fontSize: '11.5px', color: theme.textMuted, display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <Icon name="user" size={11} /> {cleanVal(m.ansprechpartner) || '-'}
                       </span>
                     </div>
-                    <div style={{ color: isActive ? theme.tresorAccent : theme.textMuted, paddingLeft: '8px' }}>
+                    <div style={{ color: (isExpanded || isActive) ? accentBlue : theme.textMuted, paddingLeft: '8px' }}>
                       <Icon name={isExpanded ? 'down' : 'right'} size={20} />
                     </div>
                   </div>
@@ -2194,7 +2233,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                   {/* SPALTE 2: KONTAKT */}
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', overflow: 'hidden' }}>
                     <span style={{ fontSize: '12px', color: theme.textMain, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <Icon name="phone" size={12} /> {cleanVal(m.telefon) || '-'}
+                      <Icon name="phone" size={12} style={{ color: theme.textMuted, flexShrink: 0 }} /> {cleanVal(m.telefon) || '-'}
                     </span>
                     {displayFax && (
                       <span style={{ fontSize: '12px', color: theme.textMain, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -2202,7 +2241,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                       </span>
                     )}
                     <span style={{ fontSize: '12px', color: theme.textMain, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <Icon name="mail" size={12} /> {cleanVal(m.email) || '-'}
+                      <Icon name="mail" size={12} style={{ color: theme.textMuted, flexShrink: 0 }} /> {cleanVal(m.email) || '-'}
                     </span>
                   </div>
 
@@ -2211,10 +2250,10 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                     <span style={{ fontSize: '12px', color: theme.textMain, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                       St-Nr: {cleanVal(m.steuernummer) || '-'} | USt-Id: {cleanVal(m.ust_id) || '-'}
                     </span>
-                    <span style={{ fontSize: '11px', color: theme.textMuted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    <span style={{ fontSize: '11.5px', color: theme.textMuted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                       HR: {cleanVal(m.handelsregister) || '-'} | WZ: {cp.wz_code || '-'}
                     </span>
-                    <span style={{ fontSize: '11px', color: theme.textMain, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    <span style={{ fontSize: '11.5px', color: theme.textMain, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                       IBAN: {cleanVal(m.iban) || '-'}
                       {cp.additional_banks.length > 0 ? ` (+${cp.additional_banks.length} weitere)` : ''}
                     </span>
@@ -2224,19 +2263,19 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                   <div style={{ fontSize: '12px', color: theme.textMuted, overflow: 'hidden', textOverflow: 'ellipsis' }}>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                        <span style={{ color: theme.tresorAccent, fontWeight: 'bold' }}>
+                        <span style={{ color: accentBlue, fontWeight: 700 }}>
                           {numDocs} {numDocs === 1 ? 'Dokument' : 'Dokumente'}
                         </span>
                         {!cp.compliance_disabled && cp.rechtsform !== 'Privat' && (
                           <span
                             style={{
-                              fontSize: '10px',
+                              fontSize: '10.5px',
                               padding: '1px 6px',
-                              borderRadius: '4px',
-                              fontWeight: 'bold',
-                              background: 'transparent',
-                              border: `1px solid ${vaultEval.allComplete ? theme.tresorAccent : theme.warningBorder}`,
-                              color: vaultEval.allComplete ? theme.tresorAccent : theme.warningBorder
+                              borderRadius: '5px',
+                              fontWeight: 700,
+                              background: vaultEval.allComplete ? softBlueBg : orangeSoftBg,
+                              border: `1px solid ${vaultEval.allComplete ? accentBlue : orangeBorder}`,
+                              color: vaultEval.allComplete ? accentBlue : orangeAccent
                             }}
                           >
                             {vaultEval.allComplete
@@ -2246,7 +2285,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                         )}
                       </div>
                       {numDocs > 0 && (
-                        <span style={{ fontSize: '11px', color: theme.textMain, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        <span style={{ fontSize: '11.5px', color: theme.textMain, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                           {parsedDocs.map((d) => d.label).join(', ')}
                         </span>
                       )}
@@ -2254,7 +2293,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                   </div>
 
                   {/* SPALTE 5 DESKTOP */}
-                  <div className="tresor-desktop-only" style={{ color: isActive ? theme.tresorAccent : theme.textMuted, textAlign: 'center' }}>
+                  <div className="tresor-desktop-only" style={{ color: (isExpanded || isActive) ? accentBlue : theme.textMuted, textAlign: 'center' }}>
                     <Icon name={isExpanded ? 'down' : 'right'} size={20} />
                   </div>
                 </div>
@@ -2270,11 +2309,11 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                         <span style={{ fontSize: '12px', color: theme.textMain }}>{cleanVal(m.adresse) || '-'}</span>
                         {displayFax && <span style={{ fontSize: '12px', color: theme.textMain }}>Fax: {displayFax}</span>}
-                        <div style={{ marginTop: '4px', fontSize: '11px', color: theme.textMain, fontWeight: 'bold' }}>
-                          USt-Turnus: <span style={{ color: theme.tresorAccent }}>{m.ust_intervall || 'Vierteljährlich'} {m.dauerfrist ? '(DFV)' : ''}</span>
+                        <div style={{ marginTop: '4px', fontSize: '11.5px', color: theme.textMain, fontWeight: 700 }}>
+                          USt-Turnus: <span style={{ color: accentBlue }}>{m.ust_intervall || 'Vierteljährlich'} {m.dauerfrist ? '(DFV)' : ''}</span>
                         </div>
                         {cp.rechtsform !== 'Privat' && (
-                          <div style={{ fontSize: '11px', color: theme.textMain }}>
+                          <div style={{ fontSize: '11.5px', color: theme.textMain }}>
                             <span style={{ color: theme.textMuted }}>Steuerberater:</span>{' '}
                             <strong>
                               {cp.has_tax_advisor
@@ -2284,14 +2323,14 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                           </div>
                         )}
                         {!cp.compliance_disabled && cp.rechtsform !== 'Privat' && (
-                          <div style={{ fontSize: '11px', color: rowRichtwert > 10 ? theme.warningBorder : theme.tresorAccent, fontWeight: 'bold' }}>
+                          <div style={{ fontSize: '11.5px', color: rowRichtwert > 10 ? orangeAccent : accentBlue, fontWeight: 700 }}>
                             Kündigungsschutz-Richtwert (§ 23 KSchG): {rowRichtwert.toFixed(2)} / 10,00
                           </div>
                         )}
                       </div>
 
                       {/* SPALTE 2: ALLE NUMMERN & WEITERE BANKVERBINDUNGEN */}
-                      <div style={{ fontSize: '11px', color: theme.textMain, display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      <div style={{ fontSize: '11.5px', color: theme.textMain, display: 'flex', flexDirection: 'column', gap: '8px' }}>
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '6px' }}>
                           <div><span style={{ color: theme.textMuted }}>Steuernr.:</span> {cleanVal(m.steuernummer) || '-'}</div>
                           <div><span style={{ color: theme.textMuted }}>USt-IdNr.:</span> {cleanVal(m.ust_id) || '-'}</div>
@@ -2327,8 +2366,8 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                               style={{
                                 display: 'inline-flex',
                                 alignItems: 'stretch',
-                                background: theme.inputBg,
-                                borderRadius: '4px',
+                                background: theme.cardBg,
+                                borderRadius: '6px',
                                 overflow: 'hidden',
                                 border: `1px solid ${theme.border}`,
                                 width: 'fit-content',
@@ -2345,8 +2384,8 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                                   alignItems: 'center',
                                   gap: '6px',
                                   padding: '5px 8px',
-                                  fontSize: '11px',
-                                  fontWeight: 'bold',
+                                  fontSize: '11.5px',
+                                  fontWeight: 700,
                                   color: theme.textMain,
                                   whiteSpace: 'nowrap',
                                   overflow: 'hidden',
@@ -2354,9 +2393,10 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                                 }}
                                 title={`${docObj.label} (${extractFilename(docObj.cleanUrl)})`}
                               >
-                                <Icon name="file" size={12} /> {docObj.label}
+                                <Icon name="file" size={12} style={{ color: accentBlue }} /> {docObj.label}
                               </a>
                               <button
+                                type="button"
                                 onClick={() => loescheDateiAusMandant(m.id, m.dokument_url, docObj.cleanUrl)}
                                 style={{
                                   background: 'transparent',
@@ -2374,19 +2414,19 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                           );
                         })}
                         {uploadingMandantId === m.id ? (
-                          <span style={{ fontSize: '11px', color: theme.tresorAccent }}>Upload läuft...</span>
+                          <span style={{ fontSize: '11.5px', color: accentBlue }}>Upload läuft...</span>
                         ) : (
                           <label
                             style={{
                               cursor: 'pointer',
-                              fontSize: '11px',
-                              background: 'transparent',
+                              fontSize: '11.5px',
+                              background: theme.cardBg,
                               padding: '5px 10px',
-                              borderRadius: '4px',
-                              border: `1px dashed ${theme.tresorAccent}`,
+                              borderRadius: '6px',
+                              border: `1px dashed ${accentBlue}`,
                               display: 'inline-block',
-                              color: theme.tresorAccent,
-                              fontWeight: 'bold',
+                              color: accentBlue,
+                              fontWeight: 700,
                               width: 'fit-content'
                             }}
                           >
@@ -2399,6 +2439,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                       {/* SPALTE 4: LÖSCHEN-BUTTON */}
                       <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                         <button
+                          type="button"
                           className="tresor-delete-btn"
                           onClick={() => loescheMandant(m.id)}
                           style={outlineDangerBtnStyle}
@@ -2412,8 +2453,8 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                     {/* FEHLENDE PFLICHTDOKUMENTE UNTEN IM AUFGEKLAPPTEN BEREICH */}
                     {!cp.compliance_disabled && cp.rechtsform !== 'Privat' && !vaultEval.allComplete && (
                       <div style={{ marginTop: '14px', paddingTop: '12px', borderTop: `1px solid ${theme.border}` }}>
-                        <div style={{ fontSize: '12px', fontWeight: 'bold', color: theme.textMain, marginBottom: '10px' }}>
-                          Fehlende Pflichtdokumente ({vaultEval.missingList.length}) – Klick auf Button öffnet Details & Direkt-Upload:
+                        <div style={{ fontSize: '12px', fontWeight: 700, color: theme.textMain, marginBottom: '10px' }}>
+                          Fehlende Pflichtdokumente ({vaultEval.missingList.length}) – Klick auf Button öffnet Details &amp; Direkt-Upload:
                         </div>
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 210px), 1fr))', gap: '8px' }}>
                           {vaultEval.missingList.map((missingDoc) => {
@@ -2430,7 +2471,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                                   }))
                                 }
                                 style={{
-                                  ...outlineDangerBtnStyle,
+                                  ...outlineOrangeBtnStyle,
                                   width: '100%',
                                   minHeight: '50px',
                                   padding: '7px 10px',
@@ -2441,7 +2482,7 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                                   borderWidth: isSelected ? '2px' : '1px'
                                 }}
                               >
-                                <span style={{ display: 'block', fontWeight: 'bold', fontSize: '11.5px' }}>{lines[0]}</span>
+                                <span style={{ display: 'block', fontWeight: 700, fontSize: '11.5px' }}>{lines[0]}</span>
                                 <span style={{ display: 'block', fontSize: '10.5px', opacity: 0.85 }}>{lines[1] || `#${missingDoc.labelHash}`}</span>
                               </button>
                             );
@@ -2453,9 +2494,9 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                             style={{
                               marginTop: '10px',
                               padding: '12px 14px',
-                              borderRadius: '6px',
-                              border: `1px solid ${theme.warningBorder}`,
-                              background: theme.inputBg,
+                              borderRadius: '8px',
+                              border: `1px solid ${orangeBorder}`,
+                              background: theme.cardBg,
                               display: 'flex',
                               justifyContent: 'space-between',
                               alignItems: 'center',
@@ -2464,14 +2505,14 @@ export default function FirmenTresor({ session, theme, mandanten, ladeDaten, sho
                             }}
                           >
                             <div style={{ flex: '1 1 min(100%, 300px)' }}>
-                              <div style={{ fontSize: '13px', fontWeight: 'bold', color: theme.textMain }}>
+                              <div style={{ fontSize: '13px', fontWeight: 700, color: theme.textMain }}>
                                 {activeRowMissingObj.title} ({activeRowMissingObj.legalBasis})
                               </div>
                               <div style={{ fontSize: '11.5px', color: theme.textMuted, marginTop: '4px' }}>
                                 {activeRowMissingObj.riskWarning}
                               </div>
                             </div>
-                            <label style={{ ...outlineDangerBtnStyle, cursor: uploadingMandantId === m.id ? 'wait' : 'pointer' }}>
+                            <label style={{ ...outlineAccentBtnStyle, cursor: uploadingMandantId === m.id ? 'wait' : 'pointer' }}>
                               <Icon name="paperclip" size={14} />
                               <span>
                                 {uploadingMandantId === m.id
