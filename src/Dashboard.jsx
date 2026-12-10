@@ -439,11 +439,15 @@ export default function Dashboard({ session }) {
   // Einheitliche ruhige Markenfarbe über alle Reiter (keine wechselnden Regenbogen-Farben mehr)
   const activeColor = theme.accent;
 
-  // Primäre Firma für dezentes Kunden-Branding im Header (Logo oder blauer Initialen-Kasten)
+  // Primäre Firma für dezentes Kunden-Branding im Header:
+  // Bevorzugt explizit per Logo markierte Firma; ohne Logo nur bei genau 1 echter Nicht-Privat-Firma anzeigen
+  const nonPrivateMandanten = (Array.isArray(mandanten) ? mandanten : []).filter((m) => {
+    const rf = String(m?.compliance_profile?.rechtsform || '').trim().toLowerCase();
+    return rf !== 'privat';
+  });
   const primaryMandant =
-    Array.isArray(mandanten) && mandanten.length > 0
-      ? mandanten.find((m) => m?.logo_url) || mandanten[0]
-      : null;
+    (Array.isArray(mandanten) ? mandanten : []).find((m) => Boolean(String(m?.logo_url || '').trim())) ||
+    (nonPrivateMandanten.length === 1 ? nonPrivateMandanten[0] : null);
   const headerCompanyName = String(primaryMandant?.firmenname || '').trim();
   const headerCompanyLogoUrl = String(primaryMandant?.logo_url || '').trim();
   const headerCompanyInitials = buildCompanyInitials(headerCompanyName);
@@ -1658,20 +1662,7 @@ export default function Dashboard({ session }) {
               {legalOperator.footerCopyrightLine}
             </div>
 
-            <nav aria-label="Rechtliche Informationen, Wissensdatenbank und Barrierefreiheit" style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', alignItems: 'center' }}>
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveTab('wissen');
-                  if (typeof window !== 'undefined') {
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }
-                }}
-                style={footerLinkStyle}
-              >
-                Wissensdatenbank
-              </button>
-
+            <nav aria-label="Rechtliche Informationen, Barrierefreiheit und Wissensdatenbank" style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', alignItems: 'center' }}>
               <button
                 type="button"
                 onClick={() => setLegalModalTab('impressum')}
@@ -1702,6 +1693,19 @@ export default function Dashboard({ session }) {
                 style={footerLinkStyle}
               >
                 Barrierefreiheit (BFSG / WCAG 2.1 AA)
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('wissen');
+                  if (typeof window !== 'undefined') {
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }
+                }}
+                style={footerLinkStyle}
+              >
+                Wissensdatenbank
               </button>
             </nav>
           </div>
