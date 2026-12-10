@@ -1,10 +1,10 @@
 // src/OnboardingConversionModal.jsx
 // DEMO-CONVERSION-BANNER (AB 5 AKTEN), 10-AKTEN-WEICHE, 1-KLICK-PRIORITÄTS-RÜCKRUF &
-// KOMBI-ONBOARDING-FORMULAR (PAKET 1: MANAGED SAAS BRONZE/SILBER/GOLD vs. PAKET 2: ENTERPRISE / BYOK)
+// KOMBI-ONBOARDING-FORMULAR (DATENTECHNISCH + TECHNISCH GEBÜNDELT: TARIF, E-MAIL, CLOUD-FAX, BÜRO-SCANNER & BYOK)
 // Speichert zentral in public.customer_onboarding (für das Management-Cockpit),
 // erzeugt sofort ein Prioritäts-Ticket im Support-Center und versendet E-Mail-Alarm via sonar-send-email.
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from './supabaseClient';
 import Icon from './Icon';
 import { getActiveLegalOperator } from './config/sonarLegalConfig';
@@ -64,6 +64,13 @@ const DEFAULT_SAAS_TIERS = {
   }
 };
 
+const SCANNER_MODE_LABELS = {
+  scan_to_email: 'Büro-Scanner / MFP via Scan-to-Email an SONAR-Annahmeadresse',
+  cockpit_upload: 'Direkter PDF-/Foto-Upload im Cockpit (inkl. Vorab-Schwärzung)',
+  both: 'Kombiniert (Büro-Scanner via Scan-to-Email + direkter Upload)',
+  none: 'Kein Papier-Scanner nötig (rein digitaler Workflow)'
+};
+
 export default function OnboardingConversionModal({
   session,
   theme,
@@ -88,6 +95,8 @@ export default function OnboardingConversionModal({
   const [activeMode, setActiveMode] = useState('callback');
   const [submitting, setSubmitting] = useState(false);
   const [desktopHelpSplit, setDesktopHelpSplit] = useState(false);
+  const [pendingFocusSection, setPendingFocusSection] = useState(null);
+  const techSetupSectionRef = useRef(null);
 
   // --- TAB 1: 1-KLICK-BERATUNGSTERMIN / RÜCKRUF (PRIORITÄTS-LEAD) ---
   const [cbName, setCbName] = useState('');
@@ -125,20 +134,23 @@ export default function OnboardingConversionModal({
   ]);
   const [showEmailExplainBox, setShowEmailExplainBox] = useState(true);
 
-  // Fax-Wünsche
+  // Fax- & Büro-Scanner-Wünsche (Technisches Onboarding)
   const [desiredFaxSenderName, setDesiredFaxSenderName] = useState('');
   const [existingFaxNumber, setExistingFaxNumber] = useState('');
   const [needsNewFaxNumber, setNeedsNewFaxNumber] = useState(false);
+  const [scannerMode, setScannerMode] = useState('scan_to_email'); // 'scan_to_email' | 'cockpit_upload' | 'both' | 'none'
+  const [scannerDeviceHint, setScannerDeviceHint] = useState('');
 
-  // Paket 2: Enterprise / BYOK Felder
-  const [byokTransferMode, setByokTransferMode] = useState('in_onboarding_call'); // 'in_onboarding_call' | 'direct_entry'
+  // Paket 2: Enterprise / BYOK Felder (Security-by-Design: keine Klartext-API-Keys in der DB)
+  const [byokTransferMode, setByokTransferMode] = useState('in_onboarding_call'); // 'in_onboarding_call' | 'encrypted_transfer'
   const [byokAiProvider, setByokAiProvider] = useState('gemini_and_claude');
-  const [byokGeminiKey, setByokGeminiKey] = useState('');
-  const [byokClaudeKey, setByokClaudeKey] = useState('');
   const [byokSupabaseUrl, setByokSupabaseUrl] = useState('');
   const [byokMailProvider, setByokMailProvider] = useState('Resend / Eigener SMTP');
-  const [byokMailApiOrHost, setByokMailApiOrHost] = useState('');
   const [byokFaxProvider, setByokFaxProvider] = useState('Simple-Fax / Sipgate');
+  const [byokReadyGemini, setByokReadyGemini] = useState(false);
+  const [byokReadyClaude, setByokReadyClaude] = useState(false);
+  const [byokReadyMail, setByokReadyMail] = useState(false);
+  const [byokReadyFax, setByokReadyFax] = useState(false);
 
   // Bestätigungen & Hinweise
   const [avvRequested, setAvvRequested] = useState(true);
@@ -331,12 +343,29 @@ export default function OnboardingConversionModal({
 
       if (existingRow?.byok_config && typeof existingRow.byok_config === 'object') {
         const bc = existingRow.byok_config;
-        if (bc.transfer_mode) setByokTransferMode(bc.transfer_mode);
+        if (bc.scanner_setup && typeof bc.scanner_setup === 'object') {
+          if (bc.scanner_setup.mode && SCANNER_MODE_LABELS[bc.scanner_setup.mode]) {
+            setScannerMode(bc.scanner_setup.mode);
+          }
+          if (typeof bc.scanner_setup.device_hint === 'string') {
+            setScannerDeviceHint(bc.scanner_setup.device_hint);
+          }
+        }
+        if (bc.transfer_mode) {
+          setByokTransferMode(
+            bc.transfer_mode === 'direct_entry' ? 'encrypted_transfer' : bc.transfer_mode
+          );
+        }
         if (bc.ai_provider) setByokAiProvider(bc.ai_provider);
         if (bc.supabase_url) setByokSupabaseUrl(bc.supabase_url);
         if (bc.mail_provider) setByokMailProvider(bc.mail_provider);
-        if (bc.mail_api_or_host) setByokMailApiOrHost(bc.mail_api_or_host);
         if (bc.fax_provider) setByokFaxProvider(bc.fax_provider);
+        if (bc.readiness && typeof bc.readiness === 'object') {
+          setByokReadyGemini(Boolean(bc.readiness.gemini_ready));
+          setByokReadyClaude(Boolean(bc.readiness.claude_ready));
+          setByokReadyMail(Boolean(bc.readiness.mail_ready));
+          setByokReadyFax(Boolean(bc.readiness.fax_ready));
+        }
       }
 
       if (typeof existingRow?.avv_requested === 'boolean') setAvvRequested(existingRow.avv_requested);
@@ -405,7 +434,7 @@ export default function OnboardingConversionModal({
     };
   }, [userId, hasFullAccess]);
 
-  // Globaler Event-Listener (ermöglicht Öffnen bei 10/10 Demo-Limit oder späterem Tarif-Upgrade)
+  // Globaler Event-Listener (ermöglicht Öffnen bei 10/10 Demo-Limit, Tarif-Upgrade oder direktem Technik-Sprung aus SaasSetupAssistantBar)
   useEffect(() => {
     if (typeof window === 'undefined' || hasFullAccess) return;
     const handleOpenEvent = (ev) => {
@@ -414,12 +443,30 @@ export default function OnboardingConversionModal({
         setSelectedPackage('saas_managed');
         setSelectedSaasTier(ev.detail.tier);
       }
-      setActiveMode(requestedMode);
+      if (ev?.detail?.focusSection === 'tech_setup') {
+        setActiveMode('onboarding');
+        setPendingFocusSection('tech_setup');
+      } else {
+        setActiveMode(requestedMode);
+        setPendingFocusSection(null);
+      }
       setIsModalOpen(true);
     };
     window.addEventListener('sonar:open-upgrade-modal', handleOpenEvent);
     return () => window.removeEventListener('sonar:open-upgrade-modal', handleOpenEvent);
   }, [hasFullAccess]);
+
+  // Sanftes Scrollen zum Technik-Block (Fax / Büro-Scanner / BYOK), wenn gezielt aus dem Assistenten geöffnet
+  useEffect(() => {
+    if (!isModalOpen || activeMode !== 'onboarding' || pendingFocusSection !== 'tech_setup') return;
+    const timer = window.setTimeout(() => {
+      if (techSetupSectionRef.current) {
+        techSetupSectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      setPendingFocusSection(null);
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [isModalOpen, activeMode, pendingFocusSection]);
 
   // Einmalige sanfte Öffnung der Gesprächs-/Upgrade-Weiche beim erstmaligen Erreichen von 10/10 Akten
   useEffect(() => {
@@ -646,18 +693,33 @@ export default function OnboardingConversionModal({
       const tierObj = tierCatalog[selectedSaasTier] || tierCatalog.bronze;
       const bindingMonths = isEnterprise ? 12 : promo50Pct6m ? 12 : 1;
 
+      // Scanner-/Papierpost-Setup wird zentral für SaaS & Enterprise in byok_config.scanner_setup gesichert (keine DB-Migration nötig)
+      const scannerSetupObj = {
+        mode: scannerMode,
+        device_hint: scannerDeviceHint.trim() || null,
+        updated_at: nowIso
+      };
+
+      // Security-by-Design: keinerlei Klartext-API-Keys oder Passwörter in der Datenbank
       const byokPayload = isEnterprise
         ? {
             transfer_mode: byokTransferMode,
             ai_provider: byokAiProvider,
-            gemini_key_hint: byokTransferMode === 'direct_entry' ? byokGeminiKey.trim() : null,
-            claude_key_hint: byokTransferMode === 'direct_entry' ? byokClaudeKey.trim() : null,
             supabase_url: byokSupabaseUrl.trim() || null,
             mail_provider: byokMailProvider.trim() || null,
-            mail_api_or_host: byokMailApiOrHost.trim() || null,
-            fax_provider: byokFaxProvider.trim() || null
+            fax_provider: byokFaxProvider.trim() || null,
+            readiness: {
+              gemini_ready: Boolean(byokReadyGemini),
+              claude_ready: Boolean(byokReadyClaude),
+              mail_ready: Boolean(byokReadyMail),
+              fax_ready: Boolean(byokReadyFax)
+            },
+            vault_handoff_required: true,
+            scanner_setup: scannerSetupObj
           }
-        : {};
+        : {
+            scanner_setup: scannerSetupObj
+          };
 
       const combinedCustomerNotes = [
         `Testdaten-Wunsch: ${keepDemoDataWish === 'behalten' ? 'Bisherige Akten & Stammdaten übernehmen' : 'Sauber bei 0 starten'}`,
@@ -696,12 +758,18 @@ export default function OnboardingConversionModal({
           ? true
           : Boolean(needsNewFaxNumber);
 
+      // Bereits live geschaltete Kunden behalten ihren Produktiv-Status bei nachträglichen Technik-Anpassungen
+      const preservedLeadStatus =
+        onboardingRow?.lead_status === 'aktiv' || onboardingRow?.lead_status === 'eingerichtet'
+          ? onboardingRow.lead_status
+          : 'onboarding_eingereicht';
+
       const upsertPayload = {
         user_id: userId,
         account_email: userEmail,
         onboarding_completed: true,
         request_type: onboardingRow?.callback_requested ? 'both' : 'onboarding',
-        lead_status: 'onboarding_eingereicht',
+        lead_status: preservedLeadStatus,
         demo_akten_count_at_request: effectiveDemoCount,
         selected_package: selectedPackage,
         saas_tier: effectiveSaasTier,
@@ -750,8 +818,15 @@ export default function OnboardingConversionModal({
           : `MANAGED SAAS – ${tierObj.name.toUpperCase()} (${tierObj.regularPrice} €/Mo. ab Tag 1 • 0 € Einrichtung • monatlich flexibel)`
         : 'PAKET 2: ENTERPRISE / EIGENBETRIEB (BYOK – Eigene Infrastruktur / Keys)';
 
+      const byokReadyList = [
+        byokReadyGemini ? 'Gemini' : null,
+        byokReadyClaude ? 'Claude' : null,
+        byokReadyMail ? 'Mail-Gateway' : null,
+        byokReadyFax ? 'Fax-Gateway' : null
+      ].filter(Boolean);
+
       const onboardingSummary = [
-        '🚀 VOLLVERSION-ONBOARDING EINGEREICHT (BEREIT FÜR MANAGEMENT-TOOL & FREISCHALTUNG)',
+        '🚀 VOLLVERSION-ONBOARDING EINGEREICHT (DATEN + TECHNIK GEBÜNDELT)',
         '==================================================================================',
         `Gewählter Tarif:   ${pkgLabel}`,
         !isEnterprise
@@ -770,12 +845,14 @@ export default function OnboardingConversionModal({
         `Versand-Modus:     ${emailOutboundMode === 'custom_domain_dns' ? 'Eigene Domain via SPF/DKIM' : 'Sofort-Start (Name + Reply-To)'}`,
         `Postfächer (${cleanedMailboxes.length}):   ${cleanedMailboxes.map((m) => `${m.person_or_dept}: ${m.email}`).join(' | ') || '-'}`,
         '',
-        '--- CLOUD-FAX-EINRICHTUNG ---',
+        '--- CLOUD-FAX & BÜRO-SCANNER (TECHNISCHES ONBOARDING) ---',
         `Fax-Kopfzeile:     ${desiredFaxSenderName.trim() || companyName.trim()}`,
         `Bestehendes Fax:   ${existingFaxNumber.trim() || '-'}`,
         `Neue Faxnummer:    ${effectiveNeedsNewFax ? 'JA, gewünscht / im Tarif enthalten' : 'Nein'}`,
+        `Scanner-Weg:       ${SCANNER_MODE_LABELS[scannerMode] || scannerMode}`,
+        scannerDeviceHint.trim() ? `Scanner / IT-Notiz:${scannerDeviceHint.trim()}` : null,
         isEnterprise
-          ? `\n--- ENTERPRISE / BYOK ---\nÜbergabe-Modus: ${byokTransferMode} | KI: ${byokAiProvider} | Mail: ${byokMailProvider} | Fax: ${byokFaxProvider}`
+          ? `\n--- ENTERPRISE / BYOK (OHNE KLARTEXT-KEYS) ---\nÜbergabe-Modus:    ${byokTransferMode === 'encrypted_transfer' ? 'Verschlüsselter Einmal-Transfer' : 'Live im Technik-Onboarding (Vault)'}\nKI-Engines:        ${byokAiProvider}\nMail / Fax:        ${byokMailProvider} | ${byokFaxProvider}\nSupabase-URL:      ${byokSupabaseUrl.trim() || '-'}\nBereitliegend:     ${byokReadyList.length > 0 ? byokReadyList.join(', ') : 'Wird im Termin eingerichtet'}`
           : null,
         `\nAVV gewünscht:     ${avvRequested ? 'Ja' : 'Nein'}`,
         `Hinweise:          ${combinedCustomerNotes}`
@@ -792,7 +869,7 @@ export default function OnboardingConversionModal({
 
       setIsModalOpen(false);
       showToast(
-        `Onboarding (${!isEnterprise ? tierObj.name : 'Enterprise / BYOK'}) erfolgreich übermittelt! Wir schalten Ihre Vollversion inkl. Kontingenten, E-Mail & Cloud-Fax kurzfristig frei.`,
+        `Onboarding (${!isEnterprise ? tierObj.name : 'Enterprise / BYOK'}) inkl. Technik-Angaben gespeichert! Wir richten Ihre Umgebung kurzfristig ein.`,
         'success'
       );
     } catch (err) {
@@ -816,7 +893,7 @@ export default function OnboardingConversionModal({
   const isCallbackDone = Boolean(onboardingRow?.callback_requested);
   const isLimitReached = effectiveDemoCount >= DEMO_HARD_LIMIT;
 
-  // Bei bereits produktiv freigeschalteten Kunden wird kein Demo-Banner mehr gezeigt (Modal bleibt aber für spätere Tarif-Upgrades per Event erreichbar)
+  // Bei bereits produktiv freigeschalteten Kunden wird kein Demo-Banner mehr gezeigt (Modal bleibt aber für Tarif-Upgrades & Technik-Updates per Event erreichbar)
   const showConversionBanner =
     !isAlreadyLiveAccount &&
     (isMandatoryGate ||
@@ -893,7 +970,7 @@ export default function OnboardingConversionModal({
                       : ''}
                     :
                   </strong>{' '}
-                  Ihre Vertrags- und Einrichtungsdaten liegen unserem Team vor. Wir schalten Ihre Produktivumgebung (inkl. E-Mail-Postfächern, Cloud-Fax &amp; vollem Claude-Sonnet-War-Room) kurzfristig frei.
+                  Ihre Vertrags- und Technikdaten (E-Mail, Cloud-Fax, Büro-Scanner &amp; KI-Modus) liegen unserem Team vor. Wir schalten Ihre Produktivumgebung kurzfristig frei.
                 </div>
               </div>
               <button
@@ -914,7 +991,7 @@ export default function OnboardingConversionModal({
                   whiteSpace: 'nowrap'
                 }}
               >
-                Tarif / Angaben anpassen
+                Tarif / Technik anpassen
               </button>
             </div>
           ) : (
@@ -972,7 +1049,7 @@ export default function OnboardingConversionModal({
                 {isLimitReached ? (
                   <>
                     <strong>Ihr Testkontingent von 10 Vorgängen ist ausgeschöpft – Ihre bisherigen Akten bleiben selbstverständlich einsehbar.</strong>{' '}
-                    Wechseln Sie jetzt ohne Einrichtungsgebühr (0 € Setup) in den Echtbetrieb: volle Claude-Sonnet-Dual-KI im War-Room, eigene Mitarbeiter-E-Mail-Adressen &amp; Cloud-Fax – <strong>jetzt mit 50 % Start-Vorteil in den ersten 6 Monaten (ab 125 €/Monat)</strong>.
+                    Wechseln Sie jetzt ohne Einrichtungsgebühr (0 € Setup) in den Echtbetrieb: volle Claude-Sonnet-Dual-KI im War-Room, eigene Mitarbeiter-E-Mail-Adressen, Büro-Scanner &amp; Cloud-Fax – <strong>jetzt mit 50 % Start-Vorteil in den ersten 6 Monaten (ab 125 €/Monat)</strong>.
                   </>
                 ) : (
                   <>
@@ -1037,7 +1114,7 @@ export default function OnboardingConversionModal({
         </div>
       )}
 
-      {/* --- 2. MODAL: 1-KLICK-RÜCKRUF & KOMBI-ONBOARDING (BRONZE / SILBER / GOLD / ENTERPRISE) --- */}
+      {/* --- 2. MODAL: 1-KLICK-RÜCKRUF & KOMBI-ONBOARDING (DATENTECHNISCH + TECHNISCH GEBÜNDELT) --- */}
       {(isModalOpen || isMandatoryGate) && (
         <div
           data-sonar-modal-root="true"
@@ -1090,12 +1167,14 @@ export default function OnboardingConversionModal({
                   <span>
                     {isMandatoryGate
                       ? 'Jetzt geht’s los: Tarifwahl & Einrichtungs-Onboarding'
-                      : 'SONAR COCKPIT – Beratung, Tarifwahl & Vollversion'}
+                      : isAlreadyLiveAccount
+                        ? 'SONAR COCKPIT – Tarif, Fax, Scanner & Technik-Setup'
+                        : 'SONAR COCKPIT – Beratung, Tarifwahl & Vollversion'}
                   </span>
                 </div>
                 <div style={{ fontSize: '12px', color: theme.textMuted, marginTop: '2px' }}>
                   {isMandatoryGate
-                    ? 'Bitte wählen Sie Ihren Tarif und vervollständigen Sie Ihre Angaben für E-Mail- & Cloud-Fax-Einrichtung.'
+                    ? 'Bitte wählen Sie Ihren Tarif und vervollständigen Sie Ihre Angaben für E-Mail-, Cloud-Fax- & Scanner-Einrichtung.'
                     : '0 € Einrichtungsgebühr • Volle Claude-Sonnet-Dual-KI in allen Tarifen • 50 % Rabatt in Monat 1–6'}
                 </div>
               </div>
@@ -1173,7 +1252,7 @@ export default function OnboardingConversionModal({
                   }}
                 >
                   <Icon name="check" size={15} />
-                  <span>2. Tarif wählen (Bronze / Silber / Gold) &amp; starten</span>
+                  <span>2. Tarif, Fax, Scanner &amp; Technik-Onboarding</span>
                 </button>
               </div>
             )}
@@ -1196,7 +1275,7 @@ export default function OnboardingConversionModal({
                     }}
                   >
                     <strong style={{ color: '#10b981' }}>Persönliche Kurzberatung ohne Warteschleife:</strong>{' '}
-                    Prüfen Sie kurz Ihre vorausgefüllten Kontaktdaten und klicken Sie auf Absenden. Ihre Anfrage geht sofort als Prioritäts-Lead an uns (inkl. Empfehlung zum passenden Bronze-/Silber-/Gold-Tarif, Mitarbeiter-E-Mail-Einbindung &amp; 50-%-Startvorteil).
+                    Prüfen Sie kurz Ihre vorausgefüllten Kontaktdaten und klicken Sie auf Absenden. Ihre Anfrage geht sofort als Prioritäts-Lead an uns (inkl. Empfehlung zum passenden Bronze-/Silber-/Gold-Tarif, Mitarbeiter-E-Mail-, Scanner- &amp; Fax-Einbindung sowie 50-%-Startvorteil).
                   </div>
 
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
@@ -1277,12 +1356,12 @@ export default function OnboardingConversionModal({
                   </div>
 
                   <div>
-                    <label style={modalLabelStyle}>Optionale Frage / Schwerpunkt (z. B. Anzahl Firmen oder Mitarbeiter)</label>
+                    <label style={modalLabelStyle}>Optionale Frage / Schwerpunkt (z. B. Anzahl Firmen, Scanner oder Mitarbeiter)</label>
                     <textarea
                       rows={3}
                       value={cbNote}
                       onChange={(e) => setCbNote(e.target.value)}
-                      placeholder="Optional: z. B. Einbindung von 3 Mitarbeiter-E-Mail-Adressen, Übernahme bisheriger Test-Akten..."
+                      placeholder="Optional: z. B. Einbindung von 3 Mitarbeiter-E-Mail-Adressen, Büro-Scanner (Scan-to-Email), Übernahme bisheriger Test-Akten..."
                       style={{ ...modalInputStyle, resize: 'vertical' }}
                     />
                   </div>
@@ -1379,7 +1458,7 @@ export default function OnboardingConversionModal({
                           </span>
                         </div>
                         <div style={{ fontSize: '12px', color: theme.textMuted, lineHeight: 1.4 }}>
-                          Komplett betreut auf unserer Infrastruktur inkl. Claude-Sonnet-War-Room, E-Mail &amp; Cloud-Fax – ohne eigene API-Keys und mit 0 € Setup.
+                          Komplett betreut auf unserer Infrastruktur inkl. Claude-Sonnet-War-Room, E-Mail, Büro-Scanner &amp; Cloud-Fax – ohne eigene API-Keys und mit 0 € Setup.
                         </div>
                       </div>
 
@@ -1804,11 +1883,23 @@ export default function OnboardingConversionModal({
                     </div>
                   </div>
 
-                  {/* SEKTION 4: CLOUD-FAX-EINRICHTUNG */}
-                  <div style={{ padding: '16px', borderRadius: '12px', background: theme.inputBg, border: `1px solid ${theme.border}`, display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  {/* SEKTION 4: CLOUD-FAX & BÜRO-SCANNER / PAPIERPOST (TECHNISCHES ONBOARDING) */}
+                  <div
+                    ref={techSetupSectionRef}
+                    style={{
+                      padding: '16px',
+                      borderRadius: '12px',
+                      background: theme.inputBg,
+                      border: `1px solid ${theme.border}`,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '12px'
+                    }}
+                  >
                     <div style={{ fontSize: '13px', fontWeight: 900, color: theme.accent, textTransform: 'uppercase' }}>
-                      4. Cloud-Fax-Kennung ({selectedPackage === 'saas_managed' ? `${activeTierSpec.faxPagesLimit} Seiten/Monat inkl. Sendebericht` : 'Direktversand mit qualifiziertem Sendebericht'})
+                      4. Cloud-Fax &amp; Büro-Scanner / Papierpost ({selectedPackage === 'saas_managed' ? `${activeTierSpec.faxPagesLimit} Fax-Seiten/Monat inkl.` : 'Direktversand & Scan-Workflow'})
                     </div>
+
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
                       <div>
                         <label style={modalLabelStyle}>Gewünschte Fax-Kopfzeile (Absendername)</label>
@@ -1831,6 +1922,7 @@ export default function OnboardingConversionModal({
                         />
                       </div>
                     </div>
+
                     {selectedPackage === 'saas_managed' && activeTierSpec.dedicatedFaxIncluded ? (
                       <div style={{ fontSize: '12.5px', color: '#10b981', fontWeight: 700 }}>
                         ✓ Im gewählten Tarif Gold ist auf Wunsch bereits eine eigene dedizierte Cloud-Faxnummer inklusive.
@@ -1846,9 +1938,63 @@ export default function OnboardingConversionModal({
                         <span>Wir haben noch keine eigene Faxnummer – bitte optional eine eigene Cloud-Faxnummer anbieten (im Tarif Gold bereits inklusive).</span>
                       </label>
                     )}
+
+                    {/* BÜRO-SCANNER / PAPIERPOST-ANBINDUNG */}
+                    <div
+                      style={{
+                        marginTop: '4px',
+                        paddingTop: '12px',
+                        borderTop: `1px dashed ${theme.border}`,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '10px'
+                      }}
+                    >
+                      <div
+                        style={{
+                          padding: '10px 12px',
+                          borderRadius: '8px',
+                          background: isDarkMode ? 'rgba(16, 185, 129, 0.09)' : '#ecfdf5',
+                          border: '1px dashed #10b981',
+                          fontSize: '12px',
+                          lineHeight: 1.5,
+                          color: theme.textMain
+                        }}
+                      >
+                        <strong>Papierpost direkt vom Büro-Scanner ins Cockpit (ohne Treiber oder Zusatz-Software):</strong>{' '}
+                        Hinterlegen Sie auf Ihrem Multifunktionsdrucker (Brother, Kyocera, Canon, HP etc.) einfach Ihre persönliche SONAR-Empfangsadresse als <strong>Scan-to-Email-Ziel</strong> – jeder Scan landet als durchsuchbares PDF direkt in Ihrer Eingangs-Prüfung.
+                      </div>
+
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '10px' }}>
+                        <div>
+                          <label style={modalLabelStyle}>Wie möchten Sie Papierpost ins Cockpit bringen?</label>
+                          <select
+                            value={scannerMode}
+                            onChange={(e) => setScannerMode(e.target.value)}
+                            style={modalInputStyle}
+                          >
+                            <option value="scan_to_email">Büro-Scanner / MFP via Scan-to-Email an SONAR-Postfach (Empfohlen)</option>
+                            <option value="both">Beides kombiniert (Büro-Scanner via Scan-to-Email + direkter Upload)</option>
+                            <option value="cockpit_upload">Direkter PDF-/Foto-Upload im Cockpit (ohne Büro-Scanner-Kopplung)</option>
+                            <option value="none">Kein Papier-Scanner nötig (rein digitaler Workflow)</option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <label style={modalLabelStyle}>Scanner-Modell / IT-Hinweis (optional)</label>
+                          <input
+                            type="text"
+                            value={scannerDeviceHint}
+                            onChange={(e) => setScannerDeviceHint(e.target.value)}
+                            placeholder="z. B. Kyocera TASKalfa / Einrichtung macht unser IT-Admin"
+                            style={modalInputStyle}
+                          />
+                        </div>
+                      </div>
+                    </div>
                   </div>
 
-                  {/* SEKTION 5 (EXKLUSIV BEI PAKET 2: ENTERPRISE / BYOK) */}
+                  {/* SEKTION 5 (EXKLUSIV BEI PAKET 2: ENTERPRISE / BYOK – GEHÄRTET OHNE KLARTEXT-KEYS) */}
                   {selectedPackage === 'enterprise_byok' && (
                     <div
                       style={{
@@ -1862,19 +2008,47 @@ export default function OnboardingConversionModal({
                       }}
                     >
                       <div style={{ fontSize: '13px', fontWeight: 900, color: theme.accent, textTransform: 'uppercase' }}>
-                        5. Enterprise / BYOK – Technische Infrastruktur &amp; API-Anbindung
+                        5. Enterprise / BYOK – Technische Infrastruktur &amp; Token-Bereitschaft
                       </div>
 
-                      <div>
-                        <label style={modalLabelStyle}>Wie möchten Sie Ihre API-Schlüssel übergeben?</label>
-                        <select
-                          value={byokTransferMode}
-                          onChange={(e) => setByokTransferMode(e.target.value)}
-                          style={modalInputStyle}
-                        >
-                          <option value="in_onboarding_call">Sicher im gemeinsamen Technik-Onboarding direkt in unseren Vault eintragen (Empfohlen)</option>
-                          <option value="direct_entry">Bereits vorhandene Eckdaten / Tokens direkt hier hinterlegen</option>
-                        </select>
+                      <div
+                        style={{
+                          padding: '10px 12px',
+                          borderRadius: '8px',
+                          background: isDarkMode ? 'rgba(16, 185, 129, 0.10)' : '#ecfdf5',
+                          border: '1px solid rgba(16, 185, 129, 0.45)',
+                          fontSize: '12px',
+                          lineHeight: 1.5,
+                          color: theme.textMain
+                        }}
+                      >
+                        <strong style={{ color: '#10b981' }}>Security-by-Design (keine Klartext-Keys im Formular):</strong>{' '}
+                        API-Schlüssel und Zugangsdaten werden niemals in normalen Datenbank-Feldern abgelegt. Sie wählen hier lediglich Ihre Ziel-Provider und den gewünschten Übergabeweg – die eigentliche Hinterlegung erfolgt verschlüsselt direkt im Supabase-Vault bzw. im gemeinsamen Technik-Termin.
+                      </div>
+
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
+                        <div>
+                          <label style={modalLabelStyle}>Übergabeweg für API-Keys &amp; Tokens</label>
+                          <select
+                            value={byokTransferMode}
+                            onChange={(e) => setByokTransferMode(e.target.value)}
+                            style={modalInputStyle}
+                          >
+                            <option value="in_onboarding_call">Live im gemeinsamen Technik-Termin direkt in den Vault (Empfohlen)</option>
+                            <option value="encrypted_transfer">Verschlüsselter Einmal-Transfer / Kunden-Passworttresor vorab</option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <label style={modalLabelStyle}>Eigene Supabase-Projekt-URL (optional, unkritisch)</label>
+                          <input
+                            type="text"
+                            value={byokSupabaseUrl}
+                            onChange={(e) => setByokSupabaseUrl(e.target.value)}
+                            placeholder="https://xyz.supabase.co"
+                            style={modalInputStyle}
+                          />
+                        </div>
                       </div>
 
                       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '10px' }}>
@@ -1896,26 +2070,40 @@ export default function OnboardingConversionModal({
                         </div>
                       </div>
 
-                      {byokTransferMode === 'direct_entry' && (
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
-                          <div>
-                            <label style={modalLabelStyle}>Eigene Supabase-Projekt-URL (falls schon angelegt)</label>
-                            <input type="text" value={byokSupabaseUrl} onChange={(e) => setByokSupabaseUrl(e.target.value)} placeholder="https://xyz.supabase.co" style={modalInputStyle} />
-                          </div>
-                          <div>
-                            <label style={modalLabelStyle}>Resend API-Key / SMTP-Host (optional)</label>
-                            <input type="password" value={byokMailApiOrHost} onChange={(e) => setByokMailApiOrHost(e.target.value)} placeholder="re_... oder smtp.firma.de" style={modalInputStyle} />
-                          </div>
-                          <div>
-                            <label style={modalLabelStyle}>Google Gemini API-Key (optional)</label>
-                            <input type="password" value={byokGeminiKey} onChange={(e) => setByokGeminiKey(e.target.value)} placeholder="AIza..." style={modalInputStyle} />
-                          </div>
-                          <div>
-                            <label style={modalLabelStyle}>Anthropic Claude API-Key (optional)</label>
-                            <input type="password" value={byokClaudeKey} onChange={(e) => setByokClaudeKey(e.target.value)} placeholder="sk-ant-..." style={modalInputStyle} />
-                          </div>
+                      <div>
+                        <label style={modalLabelStyle}>Welche eigenen Zugänge / API-Konten liegen bereits vor?</label>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '8px' }}>
+                          {[
+                            { checked: byokReadyGemini, setter: setByokReadyGemini, label: 'Google Gemini API-Konto bereit' },
+                            { checked: byokReadyClaude, setter: setByokReadyClaude, label: 'Anthropic Claude API-Konto bereit' },
+                            { checked: byokReadyMail, setter: setByokReadyMail, label: 'E-Mail-Gateway (Resend / SMTP) bereit' },
+                            { checked: byokReadyFax, setter: setByokReadyFax, label: 'Fax-Gateway (Simple-Fax / Sipgate) bereit' }
+                          ].map((item) => (
+                            <label
+                              key={item.label}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '8px',
+                                padding: '8px 10px',
+                                borderRadius: '8px',
+                                border: `1px solid ${item.checked ? '#10b981' : theme.border}`,
+                                background: item.checked ? 'rgba(16, 185, 129, 0.10)' : 'transparent',
+                                fontSize: '12px',
+                                cursor: 'pointer'
+                              }}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={item.checked}
+                                onChange={(e) => item.setter(e.target.checked)}
+                                style={{ width: '15px', height: '15px', accentColor: '#10b981' }}
+                              />
+                              <span>{item.label}</span>
+                            </label>
+                          ))}
                         </div>
-                      )}
+                      </div>
                     </div>
                   )}
 
@@ -2018,10 +2206,12 @@ export default function OnboardingConversionModal({
                       }}
                     >
                       {submitting
-                        ? 'Übermittle Tarif & Onboarding...'
-                        : selectedPackage === 'saas_managed'
-                          ? `${activeTierSpec.name} verbindlich buchen & Einrichtung starten`
-                          : 'Enterprise-Onboarding verbindlich absenden'}
+                        ? 'Übermittle Tarif & Technik-Onboarding...'
+                        : isAlreadyLiveAccount
+                          ? 'Tarif- & Technik-Angaben speichern'
+                          : selectedPackage === 'saas_managed'
+                            ? `${activeTierSpec.name} verbindlich buchen & Einrichtung starten`
+                            : 'Enterprise-Onboarding verbindlich absenden'}
                     </button>
                   </div>
                 </form>
