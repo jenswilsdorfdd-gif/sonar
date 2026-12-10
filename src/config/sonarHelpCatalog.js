@@ -25,11 +25,11 @@ export const SONAR_HELP_CATALOG = {
   nav_tabs: {
     id: 'nav_tabs',
     module: 'Hauptnavigation',
-    title: 'Die 5 Kern-Abteilungen des Cockpits',
+    title: 'Die 6 Kern-Abteilungen des Cockpits',
     whatIsIt:
-      'Die zentrale Umschaltleiste zwischen AKTEN (Tagesgeschäft & Versand), WIR (Firmen-Tresor), GEGNER (Behörden-CRM), COMPLIANCE (Schwellenwerte & Beschlüsse) und WISSEN (Gerichts-Streams & Volltexte).',
+      'Die zentrale Umschaltleiste zwischen START (Tages-Übersicht, Posteingang, Scanner & Fristen), AKTEN (reine Aktenverwaltung & Fallbearbeitung), WIR (Firmen-Tresor), GEGNER (Behörden-CRM), COMPLIANCE (Schwellenwerte & Beschlüsse) und WISSEN (Gerichts-Streams & Volltexte).',
     whatHappens:
-      'Ein Klick wechselt sofort den Arbeitsbereich, ohne dass Ihre Sitzung oder laufende Hintergrunddaten verloren gehen.',
+      'Ein Klick wechselt sofort den Arbeitsbereich, ohne dass Ihre Sitzung, ein aktiver Scanner-Ordner-Watcher oder laufende Hintergrunddaten verloren gehen.',
     watchOut:
       'Pflegen Sie eigene Firmen und Privatprofile einmal sauber unter „WIR“, damit alle Briefköpfe, Steuernummern und USt-Fristen im gesamten System automatisch sitzen.'
   },
@@ -41,7 +41,7 @@ export const SONAR_HELP_CATALOG = {
     whatIsIt:
       'Ein kombiniertes Suchfeld für Akten, Mandanten, Behörden und Urteile – gleichzeitig ein Live-Webseiten-Leser.',
     whatHappens:
-      'Normale Suchbegriffe filtern sofort die Liste des jeweils aktiven Reiters. Fügen Sie eine komplette Webadresse (https://...) ein, liest das System den Text der Webseite aus und legt ihn direkt in Ihr Schreibfenster.',
+      'Normale Suchbegriffe filtern sofort die Liste des jeweils aktiven Reiters (auf „START“ erscheint zusätzlich ein Direkt-Sprung zu den Treffern unter „AKTEN“). Fügen Sie eine komplette Webadresse (https://...) ein, liest das System den Text der Webseite aus und legt ihn direkt in Ihr Schreibfenster unter „AKTEN“.',
     watchOut:
       'Falls in einer Liste plötzlich Einträge fehlen, prüfen Sie kurz, ob hier oben noch ein Suchwort steht (Klick auf „✕“ leert den Filter).'
   },
@@ -83,42 +83,42 @@ export const SONAR_HELP_CATALOG = {
   },
 
   // =========================================================================
-  // 2. AKTEN-COCKPIT: RADAR, SCANNER & MAGIC IMPORT (AktenCockpit.jsx)
+  // 2. TAGES-STARTSEITE: ÜBERSICHT, POSTEINGANG, SCANNER & FRISTEN (START)
   // =========================================================================
-  akten_alarme_panel: {
-    id: 'akten_alarme_panel',
-    module: 'Frühwarnsystem',
-    title: 'Fristen-, Wiedervorlage- & USt-Radar',
+  start_tagesuebersicht: {
+    id: 'start_tagesuebersicht',
+    module: 'START – Tages-Startseite',
+    title: 'Tages-Übersicht, Fristen-Status & Schnellstart',
     whatIsIt:
-      'Ihre tägliche Kommandozentrale oben im Akten-Cockpit: Zeigt fällige Wiedervorlagen, kritische Behördenfristen (<= 7 Tage), anstehende USt-Voranmeldungen und gesetzliche Compliance-Termine.',
+      'Ihr vorgeschalteter Tages-Einstieg vor der eigentlichen Aktenverwaltung: Zeigt auf einen Blick fällige Fristen/Alarme, die Zahl offener Akten sowie die Schnell-Buttons „+ Neuer Vorgang“ und „Zur Aktenverwaltung →“.',
     whatHappens:
-      'Klicken Sie auf den Namen eines Alarms, klappt unten sofort die passende Akte auf. Über das Aktionsmenü am Eintrag können Sie den Vorgang direkt in die Maske laden, nachhaken oder Termine verschieben.',
+      'Ein Klick auf den Fristen-Chip scrollt direkt zum Fristen-Radar weiter unten; ein Klick auf „+ Neuer Vorgang“ oder „Zur Aktenverwaltung →“ wechselt ohne Datenverlust direkt in den Reiter „AKTEN“. Sobald noch ein angefangener Vorgang offen ist, erscheint zusätzlich ein grüner Weiterbearbeiten-Chip.',
     watchOut:
-      'Behördliche Notfristen niemals kommentarlos verschieben – nutzen Sie lieber den War-Room für einen fristwahrenden Verlängerungs- oder Aussetzungsantrag.'
+      'Alle täglichen Eingangs-Werkzeuge (E-Mail-Posteingang, Dokumenten-Upload, lokaler Scanner-Watcher und Fristen-Radar) bleiben hier auf „START“ gebündelt, damit der Reiter „AKTEN“ für die ruhige Fallbearbeitung frei bleibt.'
   },
 
   akten_inbound_posteingang: {
     id: 'akten_inbound_posteingang',
-    module: 'E-Mail-Posteingang (Inbound)',
+    module: 'START – E-Mail-Posteingang (Inbound)',
     title: 'Weitergeleitete E-Mails, Fax-Rückläufe & Datenschutz-Triage',
     whatIsIt:
-      'Ihr mandantenfähiger E-Mail-Posteingang für eigene Annahmeadressen (*@in.sonar-hub.de) – empfängt weitergeleitete Behörden- und Geschäftsmails samt PDF-Anhängen sowie eingehende Telefaxe und Übertragungsberichte in Echtzeit.',
+      'Ihr mandantenfähiger E-Mail-Posteingang auf der Tages-Startseite für eigene Annahmeadressen (*@in.sonar-hub.de) – empfängt weitergeleitete Behörden- und Geschäftsmails samt PDF-Anhängen sowie eingehende Telefaxe und Übertragungsberichte in Echtzeit.',
     whatHappens:
-      'Mit „Jetzt prüfen & in Maske laden“ schwärzt Ihr Browser vorab vertrauliche Stammdaten lokal (SONAR_PRIV_...), liest E-Mail und PDF-Anhänge per KI aus, legt den .md-Zwilling an und füllt das Aktenformular fertig aus. Alternativ übernimmt „Ohne KI laden“ (0 Scans Verbrauch) die E-Mail direkt 1:1 samt automatischer Bestandsakten- und Vorversand-Erkennung ([FX-...]).',
+      'Mit „Jetzt prüfen & in Maske laden“ schwärzt Ihr Browser vorab vertrauliche Stammdaten lokal (SONAR_PRIV_...), liest E-Mail und PDF-Anhänge per KI aus, legt den .md-Zwilling an und wechselt mit fertig befülltem Formular direkt in den Reiter „AKTEN“. Alternativ übernimmt „Ohne KI laden“ (0 Scans Verbrauch) die E-Mail direkt 1:1 samt automatischer Bestandsakten- und Vorversand-Erkennung ([FX-...]).',
     watchOut:
       'Über „Empfangsadressen“ kopieren Sie Ihre Weiterleitungsadresse mit einem Klick; Werbung oder Unwichtiges sortieren Sie über „Verwerfen“ ohne jeglichen KI-Kontingentverbrauch aus.'
   },
 
   akten_web_scanner: {
     id: 'akten_web_scanner',
-    module: 'KI-Posteingang (Twin-Storage)',
-    title: 'KI-Web-Scanner & Automatische Dokumenten-Triage',
+    module: 'START – Dokumenten-Upload & Scanner-Heimat',
+    title: 'KI-Web-Scanner & 1-Knopf lokaler Scan-Ordner-Watcher',
     whatIsIt:
-      'Der vollautomatische PDF-/Dokumentenscanner direkt im Browser (inklusive Vision-OCR-Fallback für reine Bild-Scans ohne Textschicht).',
+      'Die zentrale Dokumenten- und Scanner-Heimat auf der Tages-Startseite: Vereint den direkten PDF-/MD-Upload im Browser (inkl. Vision-OCR-Fallback) mit dem 1-Knopf-Ordner-Watcher für lokale Büro- und Dokumentenscanner samt Einrichtungs-Leitfaden.',
     whatHappens:
-      'Wählen Sie ein Bescheid- oder Vertrags-PDF aus und starten Sie den KI-Web-Scan: Das System extrahiert den Volltext, legt synchron PDF + .md-Textzwilling im Cloud-Bucket an, erkennt Bestandsakten und füllt unten sämtliche Felder samt Ersteinschätzung automatisch aus.',
+      'Wählen Sie eine Datei manuell aus oder verbinden Sie einmalig Ihren lokalen Scan-Ordner: Jedes neue PDF wird automatisch erkannt, lokal vorab geschwärzt, als PDF + `.md`-Zwilling abgelegt, per KI ausgelesen und mit komplett befüllter Bearbeitungsmaske direkt im Reiter „AKTEN“ geöffnet.',
     watchOut:
-      'Nach dem Scan sind die Felder bereits fertig befüllt – prüfen Sie kurz Mandant, Gegner und Fristdatum und klicken Sie unten auf „+ In Akte abheften“.'
+      'Der lokale Ordner-Watcher läuft im Hintergrund weiter, auch wenn Sie zwischen „START“ und „AKTEN“ wechseln. Prüfen Sie nach dem automatischen Wechsel in „AKTEN“ kurz Mandant, Gegner und Fristdatum und klicken Sie auf „+ In Akte abheften“.'
   },
 
   akten_magic_import: {
@@ -126,16 +126,40 @@ export const SONAR_HELP_CATALOG = {
     module: 'Schnittstelle & Schnell-Import',
     title: 'Magic Import (JSON / ScanSuite / Rechtskanzlei-Übergabe)',
     whatIsIt:
-      'Die Hochgeschwindigkeits-Datenschleuse für strukturierte JSON-Pakete aus Ihrer lokalen Python-ScanSuite (Prüftisch), externen KI-Vorprüfungen oder Bulk-Behördenlisten.',
+      'Die Hochgeschwindigkeits-Datenschleuse für strukturierte JSON-Pakete aus Ihrer lokalen Python-ScanSuite (Prüftisch), externen KI-Vorprüfungen oder Bulk-Behördenlisten (auf Abruf für Vollzugänge).',
     whatHappens:
-      'Sobald Sie ein gültiges SONAR-JSON in dieses Feld einfügen, zerlegt das Cockpit in Millisekunden alle Felder (Unser Zeichen, Aktenzeichen, Gegner, Frist, Volltext, Entwurf), ordnet passende Bestandsakten samt Vorläufer-Bezug zu und gleicht Tresor & Gegner-CRM ab.',
+      'Sobald Sie ein gültiges SONAR-JSON in dieses Feld einfügen, zerlegt das Cockpit in Millisekunden alle Felder (Unser Zeichen, Aktenzeichen, Gegner, Frist, Volltext, Entwurf), wechselt direkt nach „AKTEN“, ordnet passende Bestandsakten samt Vorläufer-Bezug zu und gleicht Tresor & Gegner-CRM ab.',
     watchOut:
       'Auch Sammel-Importe für das Behörden-CRM (`typ: "Bulk-Gegner"`) können direkt hier hineinkopiert werden und legen fehlende Ämter automatisch an.'
   },
 
+  akten_alarme_panel: {
+    id: 'akten_alarme_panel',
+    module: 'START – Frühwarnsystem',
+    title: 'Fristen-, Wiedervorlage- & USt-Radar',
+    whatIsIt:
+      'Ihre tägliche Termin-Kommandozentrale auf der Tages-Startseite: Zeigt fällige Wiedervorlagen, kritische Behördenfristen (<= 7 Tage), anstehende USt-Voranmeldungen und gesetzliche Compliance-Termine.',
+    whatHappens:
+      'Klicken Sie auf den Namen eines Alarms, wechselt das Cockpit automatisch in den Reiter „AKTEN“ und klappt dort sofort die passende Akte auf. Über das Aktionsmenü am Eintrag können Sie den Vorgang direkt in die Maske laden, nachhaken oder Termine verschieben.',
+    watchOut:
+      'Behördliche Notfristen niemals kommentarlos verschieben – nutzen Sie lieber den War-Room für einen fristwahrenden Verlängerungs- oder Aussetzungsantrag.'
+  },
+
   // =========================================================================
-  // 3. AKTEN-FORMULAR & VERSAND (AktenFormular.jsx)
+  // 3. AKTENVERWALTUNG, FORMULAR & VERSAND (AKTEN)
   // =========================================================================
+  akten_verwaltung_header: {
+    id: 'akten_verwaltung_header',
+    module: 'AKTEN – Reine Aktenverwaltung',
+    title: 'Akten-Steuerleiste, Fristen-Rücksprung & Manuelle Maske',
+    whatIsIt:
+      'Die aufgeräumte Kopfzeile der entschlackten Aktenverwaltung: Zeigt die Anzahl offener Akten und bietet Direkt-Buttons zu fälligen Fristen, zum Dokumenten-Eingang/Scanner auf „START“ sowie zum manuellen Öffnen der Akten-Maske.',
+    whatHappens:
+      'Über „+ Vorgang / Akte manuell öffnen“ klappen Sie die Bearbeitungs- und Versandmaske direkt über der Aktenliste auf. Mit „Eingang & Scanner“ oder dem Fristen-Badge springen Sie jederzeit mit einem Klick zurück auf die Tages-Startseite.',
+    watchOut:
+      'Wenn Sie auf „START“ ein Dokument per KI/Scanner auslesen oder eine E-Mail übernehmen, landen Sie automatisch genau hier mit bereits geöffneter und vorausgefüllter Bearbeitungsmaske.'
+  },
+
   akten_modus_wahl: {
     id: 'akten_modus_wahl',
     module: 'Akten-Zuordnung & Schnellöffner',
@@ -201,7 +225,7 @@ export const SONAR_HELP_CATALOG = {
     module: 'Fristen-Kontrolle',
     title: 'Frist (Behörde) vs. Wiedervorlage (Intern)',
     whatIsIt:
-      'Steuert die Terminüberwachung im Fristen-Radar: Links harte gesetzliche/behördliche Fristen, rechts Ihre eigene Wiedervorlage inklusive Schnellwahltasten (+3T, +1W, +2W, +1M).',
+      'Steuert die Terminüberwachung im Fristen-Radar auf „START“: Links harte gesetzliche/behördliche Fristen, rechts Ihre eigene Wiedervorlage inklusive Schnellwahltasten (+3T, +1W, +2W, +1M).',
     whatHappens:
       'Beide Felder schließen sich gegenseitig sauber aus, damit pro Vorgang ein eindeutiger Kontrolltermin im Alarm-Radar aktiv ist. Der grüne Haken darunter erledigt bei Folgeeinträgen veraltete Alarme derselben Akte.',
     watchOut:
@@ -408,7 +432,7 @@ export const SONAR_HELP_CATALOG = {
   // =========================================================================
   akten_liste_overview: {
     id: 'akten_liste_overview',
-    module: 'Akten-Register',
+    module: 'AKTEN – Akten-Register',
     title: 'Akten-Übersicht, Fallakte, Verlaufshistorie & Musterakten',
     whatIsIt:
       'Ihre gesamte Kanzlei- und Unternehmensregistratur – inklusive 1-Klick-Fallakte, Inline-Bearbeitung, Akten-Schloss, Akten-Zusammenführung (Merge), Druckauszug und den 3 Demo-Musterakten.',
@@ -449,7 +473,7 @@ export const SONAR_HELP_CATALOG = {
     whatIsIt:
       'Die untere Kommandozeile des War-Rooms für nachträgliche Änderungswünsche, fehlende PDF-Anlagen (Büroklammer) und den finalen Export.',
     whatHappens:
-      'Jede Nachanweisung durchläuft erneut die Qualitätskontrolle von Spiegel-Kanzlei Omega. „Ins Cockpit übergeben“ trägt den sauberen Brieftext samt +14-Tage-Wiedervorlage direkt in Ihr Versandformular ein.',
+      'Jede Nachanweisung durchläuft erneut die Qualitätskontrolle von Spiegel-Kanzlei Omega. „Ins Cockpit übergeben“ trägt den sauberen Brieftext samt +14-Tage-Wiedervorlage direkt in Ihr Versandformular unter „AKTEN“ ein.',
     watchOut:
       'Wenn Sie auf „Schließen“ klicken, geht nichts verloren: Der abgenommene Schriftsatz bleibt dauerhaft an der Akte gespeichert.'
   },
@@ -500,7 +524,7 @@ export const SONAR_HELP_CATALOG = {
     whatIsIt:
       'Bündelt Steuernummer, USt-IdNr., Wirtschafts-IdNr. (§ 139c AO), HRB, Transparenzregister, Betriebsnummer, BG-Nummer, IHK/HWK, LUCID sowie die amtliche WZ-2008-Branchenkennzahl.',
     whatHappens:
-      'USt-Intervall und Dauerfristverlängerung (DFV) berechnen im Akten-Cockpit vollautomatisch Ihre monatlichen bzw. vierteljährlichen USt-Alarme zum 10. des Monats. Die Stichwortsuche findet sofort den passenden WZ-2008-Code.',
+      'USt-Intervall und Dauerfristverlängerung (DFV) berechnen im Fristen-Radar auf „START“ vollautomatisch Ihre monatlichen bzw. vierteljährlichen USt-Alarme zum 10. des Monats. Die Stichwortsuche findet sofort den passenden WZ-2008-Code.',
     watchOut:
       'Branchen nach § 2a SchwarzArbG (z. B. Bau, Handwerk, Gastronomie, Logistik) aktivieren automatisch die passenden Sofortmelde- und Prüfhinweise im Compliance-Radar.'
   },
@@ -743,37 +767,37 @@ export const SONAR_HELP_CATALOG = {
   }
 };
 
-// Geführte 8-Stationen-Schnelltour quer durch das gesamte System
+// Geführte 8-Stationen-Schnelltour quer durch das gesamte System (abgestimmt auf START + AKTEN aus Stufe 6.4a)
 export const SONAR_GUIDED_TOUR = [
   {
     step: 1,
-    tab: 'akten',
+    tab: 'start',
     helpId: 'nav_tabs',
-    label: '1. Hauptmodule & Navigation'
+    label: '1. Hauptmodule & Navigation (6 Bereiche)'
   },
   {
     step: 2,
-    tab: 'akten',
-    helpId: 'akten_alarme_panel',
-    label: '2. Fristen- & USt-Radar'
+    tab: 'start',
+    helpId: 'start_tagesuebersicht',
+    label: '2. Tages-Startseite & Schnellstart'
   },
   {
     step: 3,
-    tab: 'akten',
+    tab: 'start',
     helpId: 'akten_web_scanner',
-    label: '3. KI-Web-Scanner (Posteingang)'
+    label: '3. Dokumenten-Upload & lokaler Scanner'
   },
   {
     step: 4,
-    tab: 'akten',
-    helpId: 'akten_liste_overview',
-    label: '4. Akten-Register & Durchgängige Fallakte'
+    tab: 'start',
+    helpId: 'akten_alarme_panel',
+    label: '4. Fristen-, Wiedervorlage- & USt-Radar'
   },
   {
     step: 5,
     tab: 'akten',
-    helpId: 'akten_btn_warroom',
-    label: '5. Strategischer Kanzlei-War-Room'
+    helpId: 'akten_liste_overview',
+    label: '5. Aktenverwaltung & Durchgängige Fallakte'
   },
   {
     step: 6,
