@@ -1,8 +1,8 @@
 // src/InteractiveHelpDock.jsx
 // ADAPTIVE FELD-FÜR-FELD LIVE-BEDIENHILFE FÜR SONAR COCKPIT (INKL. OVERLAY-POP-UP-UNTERSTÜTZUNG)
-// - Desktop & großes Tablet (> 1024px): Feststehendes (position: fixed) 1/3-Kontext-Dock rechts (zIndex: 10090), das auch bei geöffneten Modals (Fallakte, Versandhistorie, War-Room) immer sichtbar bleibt
+// - Desktop & großes Tablet (> 1024px): Feststehendes (position: fixed) 1/3-Kontext-Dock rechts (zIndex: 10090), das auch bei geöffneten Modals (Fallakte, Versandhistorie, Analyse) immer sichtbar bleibt
 // - Smartphone & kompakte Screens (<= 1024px): 100 % Cockpit-Breite + antippbare "i"-Badges + kompaktes Top-Layer-Pop-up (zIndex: 10120)
-// - Intelligente Modal-Priorisierung: Ist ein Pop-up (z. B. Fallakte oder Versandhistorie) geöffnet, fokussiert die Hilfe automatisch die Felder im offenen Pop-up statt des verdeckten Hintergrunds!
+// - Stufe 6.4b: Striktes 3-Farben-SONAR-Design (Dunkelblau, Hellblau, Orange – kein Gelb, kein Grün, kein Schwarz) für Light Mode & Dark Mode
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { SONAR_HELP_CATALOG, SONAR_GUIDED_TOUR } from './config/sonarHelpCatalog';
@@ -210,7 +210,7 @@ export default function InteractiveHelpDock({
     }
   }, []);
 
-  // ESC-Taste schließt auf Mobilgeräten zuerst das Hilfe-Pop-up (ohne darunterliegende Fallakte / War-Room zu schließen!)
+  // ESC-Taste schließt auf Mobilgeräten zuerst das Hilfe-Pop-up (ohne darunterliegende Fallakte / Analyse zu schließen!)
   useEffect(() => {
     if (!isOpen || !mobilePopupHelpId) return;
     const handleKeyDown = (e) => {
@@ -364,7 +364,7 @@ export default function InteractiveHelpDock({
     });
   }, [isOpen, removeAllHelpBadges, scrollDockToTop]);
 
-  // Markiert das aktuell aktive "i"-Badge optisch (Gold-Amber)
+  // Markiert das aktuell aktive "i"-Badge optisch (SONAR-Orange)
   useEffect(() => {
     if (!isOpen || typeof document === 'undefined') return;
     const currentKey = isCompactViewport
@@ -446,32 +446,31 @@ export default function InteractiveHelpDock({
     }, 150);
   };
 
-  const getFloatingAccentColor = () => {
-    if (!theme) return '#06b6d4';
-    switch (activeTab) {
-      case 'tresor':
-        return theme.tresorAccent || '#2dd4bf';
-      case 'compliance':
-        return theme.complianceAccent || '#f59e0b';
-      case 'wissen':
-        return theme.wissenAccent || '#a855f7';
-      case 'handbuch':
-        return theme.handbuchAccent || '#10b981';
-      case 'gegner':
-        return isDarkMode ? '#94a3b8' : '#64748b';
-      default:
-        return theme.accent || '#06b6d4';
-    }
-  };
+  // =========================================================================
+  // STRIKTES 3-FARBEN-SONAR-DESIGN (DUNKELBLAU, HELLBLAU, ORANGE – KEIN GELB/GRÜN/SCHWARZ)
+  // =========================================================================
+  const primaryBlue = isDarkMode ? '#1E4F8A' : '#0F3D6E';
+  const primaryBlueHover = isDarkMode ? '#2563EB' : '#0B2B4E';
+  const accentBlue = isDarkMode ? '#38BDF8' : '#0F3D6E';
+  const softBlueBg = isDarkMode ? 'rgba(56, 189, 248, 0.12)' : '#EBF4FC';
+  const orangeAccent = isDarkMode ? '#F97316' : '#C2410C';
+  const orangeSoftBg = isDarkMode ? 'rgba(249, 115, 22, 0.14)' : '#FFF7ED';
+  const orangeBorder = isDarkMode ? 'rgba(249, 115, 22, 0.55)' : '#FDBA74';
+
+  const dockBg = isDarkMode ? '#151D2C' : '#EBF4FC';
+  const dockCardBg = isDarkMode ? '#1C2638' : '#FDFCF9';
+  const dockInnerBg = isDarkMode ? '#172030' : '#F4F9FE';
+  const dockBorder = isDarkMode ? '#2A3B54' : '#B8D4EE';
+  const dockOuterBorder = isDarkMode ? '#38BDF8' : '#0F3D6E';
+  const textMain = theme?.textMain || (isDarkMode ? '#E8ECF2' : '#0B1329');
+  const textMuted = theme?.textMuted || (isDarkMode ? '#94A3B8' : '#475569');
+  const badgeBorderColor = isDarkMode ? '#151D2C' : '#FDFCF9';
 
   // =========================================================================
   // WENN LIVE-HILFE AUS IST: MITLAUFENDER SCHNELLSTART-BUTTON (AUCH IN POP-UPS!)
   // =========================================================================
   if (!isOpen) {
     if (!isScrolledDown && !hasOpenOverlayModal) return null;
-
-    const floatColor = getFloatingAccentColor();
-    const floatBg = isDarkMode ? 'rgba(15, 23, 42, 0.96)' : 'rgba(255, 255, 255, 0.98)';
 
     return (
       <button
@@ -485,9 +484,9 @@ export default function InteractiveHelpDock({
           bottom: isCompactViewport ? '18px' : '24px',
           right: isCompactViewport ? '16px' : '24px',
           zIndex: 10085,
-          background: floatBg,
-          color: floatColor,
-          border: `1.5px solid ${floatColor}`,
+          background: dockBg,
+          color: accentBlue,
+          border: `1.5px solid ${dockOuterBorder}`,
           borderRadius: '9999px',
           padding: isCompactViewport ? '9px 14px' : '10px 18px',
           fontSize: '13px',
@@ -497,9 +496,8 @@ export default function InteractiveHelpDock({
           alignItems: 'center',
           gap: '8px',
           boxShadow: isDarkMode
-            ? '0 8px 24px rgba(0, 0, 0, 0.65)'
-            : '0 8px 24px rgba(15, 23, 42, 0.22)',
-          backdropFilter: 'blur(8px)',
+            ? '0 8px 24px rgba(11, 19, 41, 0.55)'
+            : '0 8px 22px rgba(15, 61, 110, 0.16)',
           transition: 'transform 0.18s ease, box-shadow 0.18s ease'
         }}
       >
@@ -508,8 +506,8 @@ export default function InteractiveHelpDock({
             width: '20px',
             height: '20px',
             borderRadius: '9999px',
-            background: floatColor,
-            color: isDarkMode ? '#020617' : '#ffffff',
+            background: primaryBlue,
+            color: '#FFFFFF',
             display: 'inline-flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -528,14 +526,6 @@ export default function InteractiveHelpDock({
     );
   }
 
-  const helpAccent = '#06b6d4';
-  const dockBg = isDarkMode ? '#081226' : '#f0f9ff';
-  const dockCardBg = isDarkMode ? '#0f1d36' : '#ffffff';
-  const dockBorder = isDarkMode ? '#1e3a5f' : '#bae6fd';
-  const textMain = theme?.textMain || (isDarkMode ? '#f8fafc' : '#0f172a');
-  const textMuted = theme?.textMuted || (isDarkMode ? '#94a3b8' : '#475569');
-  const badgeBorderColor = isDarkMode ? '#020617' : '#ffffff';
-
   const displayedKey = isCompactViewport
     ? (mobilePopupHelpId || 'default_welcome')
     : (pinnedHelpId || activeHelpId || 'default_welcome');
@@ -552,15 +542,15 @@ export default function InteractiveHelpDock({
         @media (min-width: 1025px) {
           body.sonar-live-help-desktop [data-help]:hover,
           body.sonar-live-help-desktop [data-help]:focus-within {
-            outline: 1.5px dashed rgba(6, 182, 212, 0.75);
+            outline: 1.5px dashed ${accentBlue};
             outline-offset: 3px;
             border-radius: 8px;
           }
         }
         .sonar-help-pulse-target {
-          outline: 2.5px solid #06b6d4 !important;
+          outline: 2.5px solid ${accentBlue} !important;
           outline-offset: 4px !important;
-          box-shadow: 0 0 0 6px rgba(6, 182, 212, 0.24) !important;
+          box-shadow: 0 0 0 6px ${isDarkMode ? 'rgba(56, 189, 248, 0.24)' : 'rgba(15, 61, 110, 0.18)'} !important;
           border-radius: 8px;
         }
         .sonar-help-corner-badge {
@@ -570,12 +560,11 @@ export default function InteractiveHelpDock({
           width: 21px;
           height: 21px;
           border-radius: 9999px;
-          background: #06b6d4;
-          color: #020617;
+          background: ${primaryBlue};
+          color: #FFFFFF;
           border: 2px solid ${badgeBorderColor};
           font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
           font-size: 12px;
-          fontWeight: 900;
           font-weight: 900;
           font-style: italic;
           line-height: 1;
@@ -584,7 +573,7 @@ export default function InteractiveHelpDock({
           justify-content: center;
           cursor: pointer;
           z-index: 65;
-          box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+          box-shadow: 0 2px 8px rgba(11, 19, 41, 0.28);
           padding: 0;
           user-select: none;
           transition: transform 0.15s ease, background-color 0.15s ease;
@@ -595,13 +584,13 @@ export default function InteractiveHelpDock({
         }
         .sonar-help-corner-badge:hover {
           transform: scale(1.12);
-          background: #22d3ee;
+          background: ${primaryBlueHover};
         }
         .sonar-help-corner-badge.sonar-help-badge-active {
-          background: #fbbf24;
-          color: #020617;
+          background: ${orangeAccent};
+          color: #FFFFFF;
           transform: scale(1.14);
-          box-shadow: 0 0 0 3px rgba(251, 191, 36, 0.35), 0 2px 8px rgba(0, 0, 0, 0.4);
+          box-shadow: 0 0 0 3px ${isDarkMode ? 'rgba(249, 115, 22, 0.35)' : 'rgba(194, 65, 12, 0.28)'}, 0 2px 8px rgba(11, 19, 41, 0.3);
         }
       `}</style>
 
@@ -632,7 +621,7 @@ export default function InteractiveHelpDock({
               minWidth: '320px',
               height: '100vh',
               backgroundColor: dockBg,
-              borderLeft: `2px solid ${helpAccent}`,
+              borderLeft: `2px solid ${dockOuterBorder}`,
               color: textMain,
               overflowY: 'auto',
               boxSizing: 'border-box',
@@ -642,7 +631,7 @@ export default function InteractiveHelpDock({
               gap: '14px',
               textAlign: 'left',
               zIndex: 10090,
-              boxShadow: isDarkMode ? '-8px 0 28px rgba(0, 0, 0, 0.55)' : '-8px 0 24px rgba(15, 23, 42, 0.12)'
+              boxShadow: isDarkMode ? '-8px 0 28px rgba(11, 19, 41, 0.5)' : '-6px 0 20px rgba(15, 61, 110, 0.10)'
             }}
           >
             {/* Dock-Kopfzeile */}
@@ -653,7 +642,7 @@ export default function InteractiveHelpDock({
                 justifyContent: 'space-between',
                 gap: '8px',
                 paddingBottom: '12px',
-                borderBottom: `1px solid ${dockBorder}`
+                borderBottom: `1px solid ${dockOuterBorder}`
               }}
             >
               <div>
@@ -663,10 +652,10 @@ export default function InteractiveHelpDock({
                     fontWeight: 800,
                     letterSpacing: '0.8px',
                     textTransform: 'uppercase',
-                    color: helpAccent
+                    color: accentBlue
                   }}
                 >
-                  LIVE-HILFE (SCROLLT & POP-UPS AKTIV)
+                  LIVE-HILFE (SCROLLT &amp; POP-UPS AKTIV)
                 </div>
                 <div style={{ fontSize: '13px', fontWeight: 700, color: textMuted, marginTop: '2px' }}>
                   Ins Feld klicken oder kleines „i“ wählen
@@ -678,12 +667,12 @@ export default function InteractiveHelpDock({
                   type="button"
                   onClick={() => setPinnedHelpId(isPinned ? null : entry.id)}
                   style={{
-                    background: isPinned ? '#fbbf24' : 'transparent',
-                    color: isPinned ? '#020617' : helpAccent,
-                    border: `1px solid ${isPinned ? '#fbbf24' : helpAccent}`,
+                    background: isPinned ? orangeAccent : primaryBlue,
+                    color: '#FFFFFF',
+                    border: `1px solid ${isPinned ? orangeAccent : primaryBlue}`,
                     borderRadius: '6px',
-                    padding: '5px 9px',
-                    fontSize: '11px',
+                    padding: '5px 10px',
+                    fontSize: '11.5px',
                     fontWeight: 800,
                     cursor: 'pointer'
                   }}
@@ -696,9 +685,9 @@ export default function InteractiveHelpDock({
                   type="button"
                   onClick={onClose}
                   style={{
-                    background: 'transparent',
-                    color: textMuted,
-                    border: `1px solid ${dockBorder}`,
+                    background: dockCardBg,
+                    color: accentBlue,
+                    border: `1px solid ${dockOuterBorder}`,
                     borderRadius: '6px',
                     padding: '5px 9px',
                     fontSize: '12px',
@@ -716,7 +705,7 @@ export default function InteractiveHelpDock({
             <div
               style={{
                 backgroundColor: dockCardBg,
-                border: `1px solid ${isPinned ? '#fbbf24' : dockBorder}`,
+                border: `1.5px solid ${isPinned ? orangeAccent : dockOuterBorder}`,
                 borderRadius: '10px',
                 padding: '14px',
                 display: 'flex',
@@ -728,13 +717,14 @@ export default function InteractiveHelpDock({
                 <span
                   style={{
                     display: 'inline-block',
-                    padding: '3px 8px',
-                    borderRadius: '4px',
-                    fontSize: '10px',
+                    padding: '3px 9px',
+                    borderRadius: '5px',
+                    fontSize: '10.5px',
                     fontWeight: 800,
                     textTransform: 'uppercase',
-                    backgroundColor: 'rgba(6, 182, 212, 0.15)',
-                    color: helpAccent,
+                    backgroundColor: softBlueBg,
+                    border: `1px solid ${dockBorder}`,
+                    color: accentBlue,
                     marginBottom: '6px'
                   }}
                 >
@@ -750,11 +740,11 @@ export default function InteractiveHelpDock({
                 style={{
                   padding: '10px 12px',
                   borderRadius: '8px',
-                  backgroundColor: isDarkMode ? 'rgba(15, 23, 42, 0.65)' : '#f8fafc',
+                  backgroundColor: dockInnerBg,
                   border: `1px solid ${dockBorder}`
                 }}
               >
-                <div style={{ fontSize: '11px', fontWeight: 800, textTransform: 'uppercase', color: helpAccent, marginBottom: '4px' }}>
+                <div style={{ fontSize: '11px', fontWeight: 800, textTransform: 'uppercase', color: accentBlue, marginBottom: '4px' }}>
                   1. Was ist das?
                 </div>
                 <div style={{ fontSize: '13px', lineHeight: 1.5, color: textMain }}>
@@ -767,11 +757,11 @@ export default function InteractiveHelpDock({
                 style={{
                   padding: '10px 12px',
                   borderRadius: '8px',
-                  backgroundColor: isDarkMode ? 'rgba(15, 23, 42, 0.65)' : '#f8fafc',
+                  backgroundColor: dockInnerBg,
                   border: `1px solid ${dockBorder}`
                 }}
               >
-                <div style={{ fontSize: '11px', fontWeight: 800, textTransform: 'uppercase', color: '#10b981', marginBottom: '4px' }}>
+                <div style={{ fontSize: '11px', fontWeight: 800, textTransform: 'uppercase', color: accentBlue, marginBottom: '4px' }}>
                   2. Was passiert hier?
                 </div>
                 <div style={{ fontSize: '13px', lineHeight: 1.5, color: textMain }}>
@@ -779,16 +769,16 @@ export default function InteractiveHelpDock({
                 </div>
               </div>
 
-              {/* Sektion 3: Worauf muss ich achten? */}
+              {/* Sektion 3: Praxis-Hinweis (SONAR-Orange) */}
               <div
                 style={{
                   padding: '10px 12px',
                   borderRadius: '8px',
-                  backgroundColor: isDarkMode ? 'rgba(245, 158, 11, 0.08)' : '#fffbeb',
-                  border: '1px solid rgba(245, 158, 11, 0.4)'
+                  backgroundColor: orangeSoftBg,
+                  border: `1px solid ${orangeBorder}`
                 }}
               >
-                <div style={{ fontSize: '11px', fontWeight: 800, textTransform: 'uppercase', color: '#f59e0b', marginBottom: '4px' }}>
+                <div style={{ fontSize: '11px', fontWeight: 800, textTransform: 'uppercase', color: orangeAccent, marginBottom: '4px' }}>
                   3. Praxis-Hinweis
                 </div>
                 <div style={{ fontSize: '13px', lineHeight: 1.5, color: textMain }}>
@@ -801,7 +791,7 @@ export default function InteractiveHelpDock({
             <div
               style={{
                 backgroundColor: dockCardBg,
-                border: `1px solid ${dockBorder}`,
+                border: `1.5px solid ${dockOuterBorder}`,
                 borderRadius: '10px',
                 padding: '14px',
                 display: 'flex',
@@ -810,7 +800,7 @@ export default function InteractiveHelpDock({
               }}
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: '11px', fontWeight: 800, textTransform: 'uppercase', color: textMuted }}>
+                <span style={{ fontSize: '11px', fontWeight: 800, textTransform: 'uppercase', color: accentBlue }}>
                   Schnelltour durch die wichtigsten Felder
                 </span>
                 {tourIndex !== null && (
@@ -823,9 +813,9 @@ export default function InteractiveHelpDock({
                     style={{
                       background: 'transparent',
                       border: 'none',
-                      color: helpAccent,
-                      fontSize: '11px',
-                      fontWeight: 700,
+                      color: orangeAccent,
+                      fontSize: '11.5px',
+                      fontWeight: 800,
                       cursor: 'pointer',
                       padding: 0
                     }}
@@ -849,9 +839,9 @@ export default function InteractiveHelpDock({
                         borderRadius: '6px',
                         fontSize: '12px',
                         fontWeight: activeStep ? 800 : 600,
-                        border: `1px solid ${activeStep ? helpAccent : dockBorder}`,
-                        backgroundColor: activeStep ? 'rgba(6, 182, 212, 0.16)' : 'transparent',
-                        color: activeStep ? helpAccent : textMain,
+                        border: `1px solid ${activeStep ? dockOuterBorder : dockBorder}`,
+                        backgroundColor: activeStep ? softBlueBg : dockCardBg,
+                        color: activeStep ? accentBlue : textMain,
                         cursor: 'pointer'
                       }}
                     >
@@ -870,11 +860,11 @@ export default function InteractiveHelpDock({
                     flex: 1,
                     padding: '8px',
                     borderRadius: '6px',
-                    border: `1px solid ${dockBorder}`,
-                    background: 'transparent',
-                    color: textMain,
+                    border: `1px solid ${dockOuterBorder}`,
+                    background: dockCardBg,
+                    color: accentBlue,
                     fontSize: '12px',
-                    fontWeight: 700,
+                    fontWeight: 800,
                     cursor: tourIndex === null || tourIndex === 0 ? 'not-allowed' : 'pointer',
                     opacity: tourIndex === null || tourIndex === 0 ? 0.45 : 1
                   }}
@@ -888,9 +878,9 @@ export default function InteractiveHelpDock({
                     flex: 1,
                     padding: '8px',
                     borderRadius: '6px',
-                    border: `1px solid ${helpAccent}`,
-                    background: helpAccent,
-                    color: '#020617',
+                    border: `1px solid ${primaryBlue}`,
+                    background: primaryBlue,
+                    color: '#FFFFFF',
                     fontSize: '12px',
                     fontWeight: 800,
                     cursor: 'pointer'
@@ -914,7 +904,7 @@ export default function InteractiveHelpDock({
           style={{
             position: 'fixed',
             inset: 0,
-            backgroundColor: 'rgba(2, 6, 23, 0.76)',
+            backgroundColor: 'rgba(11, 19, 41, 0.68)',
             zIndex: 10120,
             display: 'flex',
             alignItems: 'center',
@@ -930,14 +920,14 @@ export default function InteractiveHelpDock({
               maxWidth: '420px',
               maxHeight: '82vh',
               overflowY: 'auto',
-              backgroundColor: dockCardBg,
-              border: `2px solid ${helpAccent}`,
+              backgroundColor: dockBg,
+              border: `2px solid ${dockOuterBorder}`,
               borderRadius: '12px',
               padding: '16px',
               boxSizing: 'border-box',
               color: textMain,
               textAlign: 'left',
-              boxShadow: '0 20px 40px rgba(0, 0, 0, 0.65)',
+              boxShadow: '0 20px 40px rgba(11, 19, 41, 0.35)',
               display: 'flex',
               flexDirection: 'column',
               gap: '10px'
@@ -948,13 +938,14 @@ export default function InteractiveHelpDock({
                 <span
                   style={{
                     display: 'inline-block',
-                    padding: '2px 7px',
-                    borderRadius: '4px',
+                    padding: '2px 8px',
+                    borderRadius: '5px',
                     fontSize: '10px',
                     fontWeight: 800,
                     textTransform: 'uppercase',
-                    backgroundColor: 'rgba(6, 182, 212, 0.16)',
-                    color: helpAccent,
+                    backgroundColor: dockCardBg,
+                    border: `1px solid ${dockBorder}`,
+                    color: accentBlue,
                     marginBottom: '4px'
                   }}
                 >
@@ -969,9 +960,9 @@ export default function InteractiveHelpDock({
                 type="button"
                 onClick={() => setMobilePopupHelpId(null)}
                 style={{
-                  background: 'transparent',
-                  border: `1px solid ${dockBorder}`,
-                  color: textMain,
+                  background: dockCardBg,
+                  border: `1px solid ${dockOuterBorder}`,
+                  color: accentBlue,
                   borderRadius: '6px',
                   width: '30px',
                   height: '30px',
@@ -986,15 +977,33 @@ export default function InteractiveHelpDock({
               </button>
             </div>
 
-            <div style={{ fontSize: '12.5px', lineHeight: 1.45 }}>
-              <strong style={{ color: helpAccent, display: 'block', fontSize: '11px', textTransform: 'uppercase', marginBottom: '2px' }}>
+            <div
+              style={{
+                fontSize: '12.5px',
+                lineHeight: 1.45,
+                padding: '9px 11px',
+                borderRadius: '8px',
+                backgroundColor: dockCardBg,
+                border: `1px solid ${dockBorder}`
+              }}
+            >
+              <strong style={{ color: accentBlue, display: 'block', fontSize: '11px', textTransform: 'uppercase', marginBottom: '2px' }}>
                 Was ist das?
               </strong>
               {entry.whatIsIt}
             </div>
 
-            <div style={{ fontSize: '12.5px', lineHeight: 1.45 }}>
-              <strong style={{ color: '#10b981', display: 'block', fontSize: '11px', textTransform: 'uppercase', marginBottom: '2px' }}>
+            <div
+              style={{
+                fontSize: '12.5px',
+                lineHeight: 1.45,
+                padding: '9px 11px',
+                borderRadius: '8px',
+                backgroundColor: dockCardBg,
+                border: `1px solid ${dockBorder}`
+              }}
+            >
+              <strong style={{ color: accentBlue, display: 'block', fontSize: '11px', textTransform: 'uppercase', marginBottom: '2px' }}>
                 Was passiert hier?
               </strong>
               {entry.whatHappens}
@@ -1004,14 +1013,14 @@ export default function InteractiveHelpDock({
               style={{
                 fontSize: '12px',
                 lineHeight: 1.45,
-                padding: '9px 10px',
+                padding: '9px 11px',
                 borderRadius: '8px',
-                backgroundColor: isDarkMode ? 'rgba(245, 158, 11, 0.1)' : '#fffbeb',
-                border: '1px solid rgba(245, 158, 11, 0.4)'
+                backgroundColor: orangeSoftBg,
+                border: `1px solid ${orangeBorder}`
               }}
             >
-              <strong style={{ color: '#f59e0b', display: 'block', fontSize: '10.5px', textTransform: 'uppercase', marginBottom: '2px' }}>
-                Worauf achten?
+              <strong style={{ color: orangeAccent, display: 'block', fontSize: '10.5px', textTransform: 'uppercase', marginBottom: '2px' }}>
+                Praxis-Hinweis
               </strong>
               {entry.watchOut}
             </div>
@@ -1024,9 +1033,9 @@ export default function InteractiveHelpDock({
                 marginTop: '4px',
                 padding: '10px',
                 borderRadius: '8px',
-                border: 'none',
-                backgroundColor: helpAccent,
-                color: '#020617',
+                border: `1px solid ${primaryBlue}`,
+                backgroundColor: primaryBlue,
+                color: '#FFFFFF',
                 fontSize: '13px',
                 fontWeight: 800,
                 cursor: 'pointer'
