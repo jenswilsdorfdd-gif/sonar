@@ -121,21 +121,21 @@ export function useCockpitSecurityGate(session) {
 // Vollbild-Sperrwand bei aktivem DEFCON-Lockdown oder Einzel-Mandanten-Quarantäne
 export function CockpitLockdownScreen({ gateState, onLogout }) {
   return (
-    <div style={{ minHeight: '100vh', background: '#020617', color: '#ffffff', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px', fontFamily: 'system-ui, -apple-system, sans-serif' }}>
-      <div style={{ maxWidth: '520px', width: '100%', background: '#0f172a', border: '2px solid #ef4444', borderRadius: '16px', padding: '28px', textAlign: 'center', boxShadow: '0 24px 60px rgba(0,0,0,0.75)' }}>
-        <div style={{ display: 'inline-flex', padding: '12px', borderRadius: '50%', background: 'rgba(239,68,68,0.16)', color: '#f87171', marginBottom: '14px' }}>
-          <Icon name="shield" size={30} />
+    <div style={{ minHeight: '100vh', background: '#F4F3EE', color: '#0B1329', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px', fontFamily: "'Plus Jakarta Sans', system-ui, -apple-system, sans-serif" }}>
+      <div style={{ maxWidth: '520px', width: '100%', background: '#FDFCF9', border: '2px solid #DC2626', borderRadius: '14px', padding: '28px', textAlign: 'center', boxShadow: '0 16px 40px rgba(11, 19, 41, 0.14)' }}>
+        <div style={{ display: 'inline-flex', padding: '12px', borderRadius: '50%', background: '#FEF2F2', color: '#DC2626', border: '1px solid #FCA5A5', marginBottom: '14px' }}>
+          <Icon name="shield" size={28} />
         </div>
-        <h2 style={{ margin: '0 0 10px 0', color: '#fca5a5', fontSize: '20px' }}>
+        <h2 style={{ margin: '0 0 10px 0', color: '#DC2626', fontSize: '20px', fontWeight: 800 }}>
           {gateState.tenantQuarantined ? 'Zugang vorübergehend gesperrt' : 'Sicherheitswartung aktiv'}
         </h2>
-        <p style={{ margin: '0 0 20px 0', fontSize: '14px', color: '#cbd5e1', lineHeight: 1.6 }}>
+        <p style={{ margin: '0 0 20px 0', fontSize: '14px', color: '#475569', lineHeight: 1.6 }}>
           {gateState.userMessage || 'Das SONAR-System befindet sich in einer kurzfristigen Sicherheitswartung. Eingehende Nachrichten werden im Hintergrund sicher gespeichert.'}
         </p>
         <button
           type="button"
           onClick={onLogout}
-          style={{ background: '#1e293b', color: '#ffffff', border: '1px solid #475569', padding: '10px 20px', borderRadius: '8px', fontWeight: 'bold', cursor: 'pointer', fontSize: '13.5px' }}
+          style={{ background: '#0F3D6E', color: '#FFFFFF', border: '1px solid #0F3D6E', padding: '10px 20px', borderRadius: '8px', fontWeight: 700, cursor: 'pointer', fontSize: '13.5px' }}
         >
           Abmelden
         </button>
@@ -184,13 +184,13 @@ export function CockpitMfaChallengeScreen({ factorId, onVerified, onLogout }) {
   };
 
   return (
-    <div style={{ minHeight: '100vh', background: '#020617', color: '#ffffff', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px', fontFamily: 'system-ui, -apple-system, sans-serif' }}>
-      <form onSubmit={handleSubmit} style={{ maxWidth: '430px', width: '100%', background: '#0f172a', border: '1.5px solid #00e5ff', borderRadius: '16px', padding: '26px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', color: '#00e5ff', fontWeight: 800, fontSize: '16px' }}>
+    <div style={{ minHeight: '100vh', background: '#F4F3EE', color: '#0B1329', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px', fontFamily: "'Plus Jakarta Sans', system-ui, -apple-system, sans-serif" }}>
+      <form onSubmit={handleSubmit} style={{ maxWidth: '430px', width: '100%', background: '#FDFCF9', border: '1.5px solid #0F3D6E', borderRadius: '14px', padding: '26px', display: 'flex', flexDirection: 'column', gap: '14px', boxShadow: '0 16px 40px rgba(11, 19, 41, 0.12)' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', color: '#0F3D6E', fontWeight: 800, fontSize: '16px' }}>
           <Icon name="shield" size={22} />
           <span>2-Faktor-Bestätigung (Neues Gerät)</span>
         </div>
-        <p style={{ margin: 0, fontSize: '13.5px', color: '#cbd5e1', lineHeight: 1.5 }}>
+        <p style={{ margin: 0, fontSize: '13.5px', color: '#475569', lineHeight: 1.5 }}>
           Bitte gib den aktuellen 6-stelligen Code aus deiner Authenticator-App ein.
         </p>
         <input
@@ -202,18 +202,18 @@ export function CockpitMfaChallengeScreen({ factorId, onVerified, onLogout }) {
           value={code}
           onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
           placeholder="000000"
-          style={{ padding: '12px', borderRadius: '8px', background: '#020617', border: '1px solid #334155', color: '#ffffff', fontSize: '20px', letterSpacing: '0.35em', textAlign: 'center', fontWeight: 'bold' }}
+          style={{ padding: '12px', borderRadius: '8px', background: '#F9F8F4', border: '1px solid #CBD5E1', color: '#0B1329', fontSize: '20px', letterSpacing: '0.35em', textAlign: 'center', fontWeight: 800 }}
         />
-        <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', color: '#cbd5e1', cursor: 'pointer' }}>
-          <input type="checkbox" checked={trust30Days} onChange={(e) => setTrust30Days(e.target.checked)} style={{ accentColor: '#00e5ff' }} />
+        <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', color: '#475569', cursor: 'pointer' }}>
+          <input type="checkbox" checked={trust30Days} onChange={(e) => setTrust30Days(e.target.checked)} style={{ accentColor: '#0F3D6E' }} />
           <span>Diesem Gerät für 30 Tage vertrauen (kein erneuter Code)</span>
         </label>
-        {errMsg && <div style={{ fontSize: '12.5px', color: '#fda4af', fontWeight: 'bold' }}>{errMsg}</div>}
+        {errMsg && <div style={{ fontSize: '12.5px', color: '#DC2626', fontWeight: 700 }}>{errMsg}</div>}
         <div style={{ display: 'flex', justifyContent: 'space-between', gap: '10px', marginTop: '4px' }}>
-          <button type="button" onClick={onLogout} style={{ background: 'transparent', border: '1px solid #334155', color: '#94a3b8', padding: '10px 14px', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold' }}>
+          <button type="button" onClick={onLogout} style={{ background: '#FDFCF9', border: '1px solid #CBD5E1', color: '#475569', padding: '10px 14px', borderRadius: '8px', cursor: 'pointer', fontWeight: 700 }}>
             Abmelden
           </button>
-          <button type="submit" disabled={busy || code.length < 6} style={{ background: '#00e5ff', color: '#020617', border: 'none', padding: '10px 18px', borderRadius: '8px', cursor: 'pointer', fontWeight: 900 }}>
+          <button type="submit" disabled={busy || code.length < 6} style={{ background: '#0F3D6E', color: '#FFFFFF', border: 'none', padding: '10px 18px', borderRadius: '8px', cursor: busy || code.length < 6 ? 'not-allowed' : 'pointer', fontWeight: 800, opacity: busy || code.length < 6 ? 0.6 : 1 }}>
             {busy ? 'Prüfe...' : 'Bestätigen & öffnen'}
           </button>
         </div>
@@ -223,6 +223,7 @@ export function CockpitMfaChallengeScreen({ factorId, onVerified, onLogout }) {
 }
 
 // Modal: 60-Min.-Support-Freigabe (Zero-Standing-Access), 2FA & EU-Data-Act-1-Klick-ZIP-Export
+// Stufe 6.4b: Striktes SONAR-3-Farben-System (Dunkelblau, Hellblau, Orange; Rot nur für Widerruf/Sperre; keine Emojis)
 export default function CockpitSecurityCenterModal({
   session,
   theme,
@@ -305,6 +306,16 @@ export default function CockpitSecurityCenterModal({
   }, [loadSecurityProfile, isOpen]);
 
   if (!isOpen) return null;
+
+  // Strikte SONAR-3-Farben-Palette für Light Mode & Dark Mode
+  const primaryBlue = isDarkMode ? '#1E4F8A' : '#0F3D6E';
+  const accentBlue = isDarkMode ? '#38BDF8' : '#0F3D6E';
+  const softBlueBg = isDarkMode ? 'rgba(56, 189, 248, 0.12)' : '#EBF4FC';
+  const orangeAccent = isDarkMode ? '#F97316' : '#C2410C';
+  const orangeSoftBg = isDarkMode ? 'rgba(249, 115, 22, 0.14)' : '#FFF7ED';
+  const orangeBorder = isDarkMode ? 'rgba(249, 115, 22, 0.55)' : '#FDBA74';
+  const dangerRed = isDarkMode ? '#EF4444' : '#DC2626';
+  const dangerBorder = isDarkMode ? 'rgba(239, 68, 68, 0.55)' : '#FCA5A5';
 
   const handleToggleSupportGrant = async (enable) => {
     setBusy(true);
@@ -457,15 +468,16 @@ export default function CockpitSecurityCenterModal({
 
   return (
     <div
+      data-sonar-modal-root="true"
       role="dialog"
       aria-modal="true"
       aria-label="Sicherheit, 2FA, Support-Freigabe und EU-Data-Act-Datenexport"
-      style={{ position: 'fixed', inset: 0, zIndex: 10090, background: 'rgba(2, 6, 23, 0.78)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}
+      style={{ position: 'fixed', inset: 0, zIndex: 10090, background: 'rgba(11, 19, 41, 0.68)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}
       onClick={(e) => { if (e.target === e.currentTarget && !exportRunning) onClose(); }}
     >
-      <div style={{ width: '100%', maxWidth: '660px', maxHeight: '90vh', overflowY: 'auto', background: theme.cardBg, color: theme.textMain, border: `1.5px solid ${theme.accent}`, borderRadius: '14px', padding: '22px', display: 'flex', flexDirection: 'column', gap: '16px', textAlign: 'left' }}>
+      <div style={{ width: '100%', maxWidth: '660px', maxHeight: '90vh', overflowY: 'auto', background: theme.cardBg, color: theme.textMain, border: `1.5px solid ${accentBlue}`, borderRadius: '14px', padding: '22px', display: 'flex', flexDirection: 'column', gap: '16px', textAlign: 'left', boxShadow: isDarkMode ? '0 24px 60px rgba(0,0,0,0.55)' : '0 20px 50px rgba(11,19,41,0.22)' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', borderBottom: `1px solid ${theme.border}`, paddingBottom: '12px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '17px', fontWeight: 800, color: theme.accent }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '16.5px', fontWeight: 800, color: accentBlue }}>
             <Icon name="shield" size={20} />
             <span>Konto-Sicherheit, 2FA, Support &amp; Datenexport</span>
           </div>
@@ -474,9 +486,10 @@ export default function CockpitSecurityCenterModal({
             disabled={exportRunning}
             onClick={onClose}
             aria-label="Schließen"
-            style={{ background: 'transparent', border: 'none', color: theme.textMuted, cursor: exportRunning ? 'not-allowed' : 'pointer', padding: '4px' }}
+            style={{ background: theme.cardBg, border: `1px solid ${theme.border}`, borderRadius: '8px', color: theme.textMain, cursor: exportRunning ? 'not-allowed' : 'pointer', padding: '6px 10px', fontWeight: 700, fontSize: '12.5px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
           >
-            <Icon name="x" size={20} />
+            <Icon name="x" size={16} />
+            <span>Schließen</span>
           </button>
         </div>
 
@@ -485,11 +498,14 @@ export default function CockpitSecurityCenterModal({
         ) : (
           <>
             {/* BLOCK 1: 60-MINUTEN-SUPPORT-FREIGABE (ZERO-STANDING-ACCESS) */}
-            <div style={{ padding: '14px 16px', borderRadius: '10px', background: isDarkMode ? 'rgba(15,23,42,0.85)' : '#f8fafc', border: `1.5px solid ${activeGrant ? '#f59e0b' : theme.border}`, display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div style={{ padding: '14px 16px', borderRadius: '10px', background: theme.inputBg, border: `1px solid ${activeGrant ? orangeBorder : theme.border}`, borderLeft: activeGrant ? `4px solid ${orangeAccent}` : `4px solid ${accentBlue}`, display: 'flex', flexDirection: 'column', gap: '10px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                <strong style={{ fontSize: '14.5px' }}>🔑 60-Minuten-Support-Freigabe (Zero-Standing-Access)</strong>
-                <span style={{ padding: '3px 9px', borderRadius: '999px', fontSize: '11.5px', fontWeight: 800, background: activeGrant ? 'rgba(245,158,11,0.18)' : 'rgba(16,185,129,0.16)', color: activeGrant ? '#f59e0b' : '#10b981' }}>
-                  {activeGrant ? `OFFEN bis ${new Date(activeGrant.expires_at).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} Uhr` : '🔒 Gesperrt (Privat)'}
+                <strong style={{ fontSize: '14px', color: theme.textMain, display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
+                  <Icon name="shield" size={16} style={{ color: activeGrant ? orangeAccent : accentBlue, flexShrink: 0 }} />
+                  <span>60-Minuten-Support-Freigabe (Zero-Standing-Access)</span>
+                </strong>
+                <span style={{ padding: '3px 10px', borderRadius: '999px', fontSize: '11.5px', fontWeight: 800, background: activeGrant ? orangeSoftBg : softBlueBg, border: `1px solid ${activeGrant ? orangeBorder : theme.border}`, color: activeGrant ? orangeAccent : accentBlue }}>
+                  {activeGrant ? `OFFEN bis ${new Date(activeGrant.expires_at).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} Uhr` : 'Gesperrt (Privat)'}
                 </span>
               </div>
               <div style={{ fontSize: '12.5px', color: theme.textMuted, lineHeight: 1.5 }}>
@@ -500,9 +516,10 @@ export default function CockpitSecurityCenterModal({
                   type="button"
                   disabled={busy}
                   onClick={() => handleToggleSupportGrant(false)}
-                  style={{ alignSelf: 'flex-start', background: '#ef4444', color: '#ffffff', border: 'none', padding: '8px 14px', borderRadius: '8px', fontWeight: 'bold', fontSize: '12.5px', cursor: 'pointer' }}
+                  style={{ alignSelf: 'flex-start', background: dangerRed, color: '#FFFFFF', border: 'none', padding: '8px 14px', borderRadius: '8px', fontWeight: 800, fontSize: '12.5px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                 >
-                  🔒 Support-Freigabe sofort schließen
+                  <Icon name="x" size={14} />
+                  <span>Support-Freigabe sofort schließen</span>
                 </button>
               ) : (
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -511,52 +528,60 @@ export default function CockpitSecurityCenterModal({
                     value={grantReason}
                     onChange={(e) => setGrantReason(e.target.value)}
                     placeholder="Optionaler Hinweis (z. B. Rückfrage zu Akte #12)..."
-                    style={{ flex: '1 1 210px', padding: '8px 10px', borderRadius: '8px', background: theme.inputBg, border: `1px solid ${theme.inputBorder}`, color: theme.textMain, fontSize: '12.5px' }}
+                    style={{ flex: '1 1 210px', padding: '8px 10px', borderRadius: '8px', background: theme.cardBg, border: `1px solid ${theme.inputBorder}`, color: theme.textMain, fontSize: '12.5px' }}
                   />
                   <button
                     type="button"
                     disabled={busy}
                     onClick={() => handleToggleSupportGrant(true)}
-                    style={{ background: '#f59e0b', color: '#020617', border: 'none', padding: '8px 14px', borderRadius: '8px', fontWeight: 800, fontSize: '12.5px', cursor: 'pointer' }}
+                    style={{ background: orangeAccent, color: '#FFFFFF', border: 'none', padding: '8px 14px', borderRadius: '8px', fontWeight: 800, fontSize: '12.5px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                   >
-                    🔑 Für 60 Min. öffnen
+                    <Icon name="shield" size={14} />
+                    <span>Für 60 Min. öffnen</span>
                   </button>
                 </div>
               )}
             </div>
 
             {/* BLOCK 2: NERVFREIE 2-FAKTOR-AUTHENTIFIZIERUNG + 30-TAGE-GERÄTEVERTRAUEN */}
-            <div style={{ padding: '14px 16px', borderRadius: '10px', background: isDarkMode ? 'rgba(15,23,42,0.85)' : '#f8fafc', border: `1px solid ${theme.border}`, display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div style={{ padding: '14px 16px', borderRadius: '10px', background: theme.inputBg, border: `1px solid ${theme.border}`, borderLeft: `4px solid ${accentBlue}`, display: 'flex', flexDirection: 'column', gap: '10px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                <strong style={{ fontSize: '14.5px' }}>🔐 2-Faktor-Schutz (Authenticator-App &amp; 30-Tage-Gerät)</strong>
-                <span style={{ fontSize: '12px', fontWeight: 800, color: mfaFactors.length > 0 ? '#10b981' : theme.textMuted }}>
-                  {mfaFactors.length > 0 ? '✓ Aktiv' : 'Optional / Nicht eingerichtet'}
+                <strong style={{ fontSize: '14px', color: theme.textMain, display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
+                  <Icon name="settings" size={16} style={{ color: accentBlue, flexShrink: 0 }} />
+                  <span>2-Faktor-Schutz (Authenticator-App &amp; 30-Tage-Gerät)</span>
+                </strong>
+                <span style={{ fontSize: '11.5px', fontWeight: 800, padding: '3px 10px', borderRadius: '999px', background: mfaFactors.length > 0 ? softBlueBg : 'transparent', border: `1px solid ${mfaFactors.length > 0 ? accentBlue : theme.border}`, color: mfaFactors.length > 0 ? accentBlue : theme.textMuted }}>
+                  {mfaFactors.length > 0 ? 'Aktiv' : 'Optional / Nicht eingerichtet'}
                 </span>
               </div>
               <div style={{ fontSize: '12.5px', color: theme.textMuted, lineHeight: 1.5 }}>
                 Schützt deinen Account gegen Phishing und gestohlene Passwörter. Auf deinem vertrauenswürdigen Büro-PC wird der Code nur alle 30 Tage abgefragt.
                 {deviceTrustedUntil && (
-                  <span style={{ display: 'block', marginTop: '4px', color: '#10b981', fontWeight: 'bold' }}>
-                    ✓ Dieses Gerät ist vertrauenswürdig bis {new Date(deviceTrustedUntil).toLocaleDateString('de-DE')}.
+                  <span style={{ display: 'flex', alignItems: 'center', gap: '5px', marginTop: '5px', color: accentBlue, fontWeight: 700 }}>
+                    <Icon name="check" size={13} />
+                    <span>Dieses Gerät ist vertrauenswürdig bis {new Date(deviceTrustedUntil).toLocaleDateString('de-DE')}.</span>
                   </span>
                 )}
               </div>
 
               {mfaFactors.map((f) => (
-                <div key={f.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 10px', borderRadius: '8px', background: theme.inputBg, border: `1px solid ${theme.border}`, fontSize: '12.5px' }}>
-                  <span>✓ {f.friendly_name || 'Authenticator-App'}</span>
-                  <button type="button" disabled={busy} onClick={() => handleRemoveTotp(f.id)} style={{ background: 'transparent', border: 'none', color: '#f43f5e', fontWeight: 'bold', cursor: 'pointer', fontSize: '12px' }}>
+                <div key={f.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 10px', borderRadius: '8px', background: theme.cardBg, border: `1px solid ${theme.border}`, fontSize: '12.5px' }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 600 }}>
+                    <Icon name="check" size={13} style={{ color: accentBlue }} />
+                    <span>{f.friendly_name || 'Authenticator-App'}</span>
+                  </span>
+                  <button type="button" disabled={busy} onClick={() => handleRemoveTotp(f.id)} style={{ background: 'transparent', border: 'none', color: dangerRed, fontWeight: 700, cursor: 'pointer', fontSize: '12px' }}>
                     Entfernen
                   </button>
                 </div>
               ))}
 
               {enrollData ? (
-                <form onSubmit={handleVerifyTotpEnroll} style={{ display: 'flex', flexDirection: 'column', gap: '10px', padding: '12px', borderRadius: '8px', background: theme.inputBg, border: `1px solid ${theme.accent}` }}>
-                  <div style={{ fontSize: '12.5px', fontWeight: 'bold' }}>1. QR-Code in Google/Microsoft Authenticator scannen:</div>
+                <form onSubmit={handleVerifyTotpEnroll} style={{ display: 'flex', flexDirection: 'column', gap: '10px', padding: '12px', borderRadius: '8px', background: theme.cardBg, border: `1px solid ${accentBlue}` }}>
+                  <div style={{ fontSize: '12.5px', fontWeight: 700 }}>1. QR-Code in Google/Microsoft Authenticator scannen:</div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-                    <img src={enrollData.qrSrc} alt="2FA QR-Code" style={{ width: '128px', height: '128px', background: '#ffffff', padding: '6px', borderRadius: '8px' }} />
-                    {enrollData.secret && <code style={{ fontSize: '11.5px', wordBreak: 'break-all', flex: '1 1 150px', color: theme.accent }}>{enrollData.secret}</code>}
+                    <img src={enrollData.qrSrc} alt="2FA QR-Code" style={{ width: '128px', height: '128px', background: '#FFFFFF', padding: '6px', borderRadius: '8px', border: `1px solid ${theme.border}` }} />
+                    {enrollData.secret && <code style={{ fontSize: '11.5px', wordBreak: 'break-all', flex: '1 1 150px', color: accentBlue }}>{enrollData.secret}</code>}
                   </div>
                   <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                     <input
@@ -567,25 +592,26 @@ export default function CockpitSecurityCenterModal({
                       value={totpCode}
                       onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, ''))}
                       placeholder="6-stelliger Code"
-                      style={{ flex: '1 1 140px', padding: '8px 10px', borderRadius: '8px', background: theme.cardBg, border: `1px solid ${theme.inputBorder}`, color: theme.textMain, letterSpacing: '0.2em', fontWeight: 'bold' }}
+                      style={{ flex: '1 1 140px', padding: '8px 10px', borderRadius: '8px', background: theme.inputBg, border: `1px solid ${theme.inputBorder}`, color: theme.textMain, letterSpacing: '0.2em', fontWeight: 700 }}
                     />
-                    <button type="submit" disabled={busy} style={{ background: theme.accent, color: isDarkMode ? '#020617' : '#ffffff', border: 'none', padding: '8px 14px', borderRadius: '8px', fontWeight: 800, cursor: 'pointer' }}>
+                    <button type="submit" disabled={busy} style={{ background: primaryBlue, color: '#FFFFFF', border: 'none', padding: '8px 14px', borderRadius: '8px', fontWeight: 800, cursor: 'pointer' }}>
                       Aktivieren
                     </button>
-                    <button type="button" onClick={() => setEnrollData(null)} style={{ background: 'transparent', border: `1px solid ${theme.border}`, color: theme.textMuted, padding: '8px 12px', borderRadius: '8px', cursor: 'pointer' }}>
+                    <button type="button" onClick={() => setEnrollData(null)} style={{ background: theme.cardBg, border: `1px solid ${theme.border}`, color: theme.textMain, padding: '8px 12px', borderRadius: '8px', fontWeight: 700, cursor: 'pointer' }}>
                       Abbrechen
                     </button>
                   </div>
                 </form>
               ) : (
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                  <button type="button" disabled={busy} onClick={handleStartTotpEnroll} style={{ background: theme.accent, color: isDarkMode ? '#020617' : '#ffffff', border: 'none', padding: '8px 14px', borderRadius: '8px', fontWeight: 800, fontSize: '12.5px', cursor: 'pointer' }}>
+                  <button type="button" disabled={busy} onClick={handleStartTotpEnroll} style={{ background: primaryBlue, color: '#FFFFFF', border: `1px solid ${primaryBlue}`, padding: '8px 14px', borderRadius: '8px', fontWeight: 800, fontSize: '12.5px', cursor: 'pointer' }}>
                     + Authenticator-App einrichten
                   </button>
-                  <button type="button" disabled={busy} onClick={handleTrustDevice} style={{ background: 'transparent', border: `1px solid ${theme.border}`, color: theme.textMain, padding: '8px 12px', borderRadius: '8px', fontWeight: 'bold', fontSize: '12px', cursor: 'pointer' }}>
-                    💻 Gerät 30 Tage vertrauen
+                  <button type="button" disabled={busy} onClick={handleTrustDevice} style={{ background: theme.cardBg, border: `1px solid ${theme.border}`, color: theme.textMain, padding: '8px 12px', borderRadius: '8px', fontWeight: 700, fontSize: '12px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                    <Icon name="check" size={13} style={{ color: accentBlue }} />
+                    <span>Gerät 30 Tage vertrauen</span>
                   </button>
-                  <button type="button" disabled={busy} onClick={handleRevokeDevices} style={{ background: 'transparent', border: '1px solid rgba(244,63,94,0.45)', color: '#f43f5e', padding: '8px 12px', borderRadius: '8px', fontWeight: 'bold', fontSize: '12px', cursor: 'pointer' }}>
+                  <button type="button" disabled={busy} onClick={handleRevokeDevices} style={{ background: theme.cardBg, border: `1px solid ${dangerBorder}`, color: dangerRed, padding: '8px 12px', borderRadius: '8px', fontWeight: 700, fontSize: '12px', cursor: 'pointer' }}>
                     Alle Geräte widerrufen
                   </button>
                 </div>
@@ -593,9 +619,12 @@ export default function CockpitSecurityCenterModal({
             </div>
 
             {/* BLOCK 3: EU DATA ACT 1-KLICK-DATENEXPORT (.ZIP – STUFE 6.1d) */}
-            <div style={{ padding: '14px 16px', borderRadius: '10px', background: isDarkMode ? 'rgba(15,23,42,0.85)' : '#f8fafc', border: `1.5px solid ${isDarkMode ? 'rgba(45,212,191,0.45)' : '#0f766e'}`, display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div style={{ padding: '14px 16px', borderRadius: '10px', background: theme.inputBg, border: `1px solid ${theme.border}`, borderLeft: `4px solid ${accentBlue}`, display: 'flex', flexDirection: 'column', gap: '10px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                <strong style={{ fontSize: '14.5px', color: theme.tresorAccent }}>📦 EU Data Act 1-Klick-Datenexport (.zip)</strong>
+                <strong style={{ fontSize: '14px', color: theme.textMain, display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
+                  <Icon name="folder" size={16} style={{ color: accentBlue, flexShrink: 0 }} />
+                  <span>EU Data Act 1-Klick-Datenexport (.zip)</span>
+                </strong>
                 <span style={{ fontSize: '11.5px', fontWeight: 700, color: theme.textMuted }}>
                   Verordnung (EU) 2023/2854 &amp; Art. 20 DSGVO
                 </span>
@@ -611,7 +640,7 @@ export default function CockpitSecurityCenterModal({
                     disabled={exportRunning}
                     value={exportCompanyFilter}
                     onChange={(e) => setExportCompanyFilter(e.target.value)}
-                    style={{ flex: '1 1 200px', padding: '8px 10px', borderRadius: '8px', background: theme.inputBg, border: `1px solid ${theme.inputBorder}`, color: theme.textMain, fontSize: '12.5px' }}
+                    style={{ flex: '1 1 200px', padding: '8px 10px', borderRadius: '8px', background: theme.cardBg, border: `1px solid ${theme.inputBorder}`, color: theme.textMain, fontSize: '12.5px' }}
                   >
                     <option value="">Alle eigenen Firmen &amp; Akten</option>
                     {ownCompanies.map((name) => (
@@ -628,24 +657,24 @@ export default function CockpitSecurityCenterModal({
                     disabled={exportRunning}
                     checked={exportIncludeInbound}
                     onChange={(e) => setExportIncludeInbound(e.target.checked)}
-                    style={{ accentColor: theme.tresorAccent }}
+                    style={{ accentColor: primaryBlue }}
                   />
                   <span>E-Mail-Posteingang &amp; Anhänge einbeziehen</span>
                 </label>
               </div>
 
               {exportProgress && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', padding: '10px 12px', borderRadius: '8px', background: theme.inputBg, border: `1px solid ${theme.border}` }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', padding: '10px 12px', borderRadius: '8px', background: theme.cardBg, border: `1px solid ${theme.border}` }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', fontWeight: 700 }}>
                     <span>{exportProgress.detail}</span>
-                    <span style={{ color: theme.tresorAccent }}>{exportProgress.percent}%</span>
+                    <span style={{ color: accentBlue }}>{exportProgress.percent}%</span>
                   </div>
-                  <div style={{ width: '100%', height: '8px', borderRadius: '999px', background: isDarkMode ? '#1e293b' : '#e2e8f0', overflow: 'hidden' }}>
+                  <div style={{ width: '100%', height: '8px', borderRadius: '999px', background: isDarkMode ? '#2D3748' : '#E2E8F0', overflow: 'hidden' }}>
                     <div
                       style={{
                         width: `${Math.min(100, Math.max(0, Number(exportProgress.percent || 0)))}%`,
                         height: '100%',
-                        background: theme.tresorAccent,
+                        background: accentBlue,
                         transition: 'width 0.2s ease'
                       }}
                     />
@@ -654,10 +683,10 @@ export default function CockpitSecurityCenterModal({
               )}
 
               {exportResult && !exportRunning && (
-                <div style={{ padding: '10px 12px', borderRadius: '8px', background: 'rgba(16,185,129,0.12)', border: '1px solid rgba(16,185,129,0.45)', fontSize: '12px', color: isDarkMode ? '#a7f3d0' : '#065f46', lineHeight: 1.5 }}>
-                  <strong>✓ Download gestartet:</strong> <code>{exportResult.zipFileName}</code> ({exportResult.totalEntries} Einträge • {exportResult.binary_size_mb} MB Dokumente).
+                <div style={{ padding: '10px 12px', borderRadius: '8px', background: softBlueBg, border: `1px solid ${accentBlue}`, fontSize: '12px', color: theme.textMain, lineHeight: 1.5 }}>
+                  <strong style={{ color: accentBlue }}>Download gestartet:</strong> <code>{exportResult.zipFileName}</code> ({exportResult.totalEntries} Einträge • {exportResult.binary_size_mb} MB Dokumente).
                   {exportResult.files_skipped_ram_limit > 0 && (
-                    <span style={{ display: 'block', marginTop: '4px', color: '#f59e0b', fontWeight: 700 }}>
+                    <span style={{ display: 'block', marginTop: '4px', color: orangeAccent, fontWeight: 700 }}>
                       Hinweis: {exportResult.files_skipped_ram_limit} Datei(en) wurden wegen des 350-MB-Browser-RAM-Schutzes ausgelassen – nutze oben den Firmenfilter für Teil-Exporte.
                     </span>
                   )}
@@ -670,17 +699,21 @@ export default function CockpitSecurityCenterModal({
                   disabled={exportRunning || busy}
                   onClick={handleRunEuDataActExport}
                   style={{
-                    background: theme.tresorAccent,
-                    color: isDarkMode ? '#020617' : '#ffffff',
-                    border: 'none',
+                    background: primaryBlue,
+                    color: '#FFFFFF',
+                    border: `1px solid ${primaryBlue}`,
                     padding: '9px 16px',
                     borderRadius: '8px',
                     fontWeight: 800,
                     fontSize: '12.5px',
-                    cursor: exportRunning || busy ? 'wait' : 'pointer'
+                    cursor: exportRunning || busy ? 'wait' : 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '7px'
                   }}
                 >
-                  {exportRunning ? '⏳ Packe ZIP-Archiv...' : '📦 Komplettexport (.zip) jetzt herunterladen'}
+                  <Icon name={exportRunning ? 'signal' : 'folder'} size={14} />
+                  <span>{exportRunning ? 'Packe ZIP-Archiv...' : 'Komplettexport (.zip) jetzt herunterladen'}</span>
                 </button>
               </div>
             </div>
