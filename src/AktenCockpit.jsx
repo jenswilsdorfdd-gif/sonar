@@ -37,11 +37,27 @@ export default function AktenCockpit({
   showToast,
   suchbegriff,
   globalUrlText,
-  setGlobalUrlText
+  setGlobalUrlText,
+  viewMode = 'akten',
+  setActiveTab
 }) {
   const OWNER_USER_ID = PRIMARY_OWNER_USER_ID;
   const isPrimaryOwner = isPrimaryOwnerSession(session);
   const hasFullAccess = isFullAccessSession(session);
+  const isStartView = viewMode === 'start';
+  const isAktenView = !isStartView;
+
+  const goToAktenTab = () => {
+    if (typeof setActiveTab === 'function') {
+      setActiveTab('akten');
+    }
+  };
+
+  const goToStartTab = () => {
+    if (typeof setActiveTab === 'function') {
+      setActiveTab('start');
+    }
+  };
 
   // PERSÖNLICHE STANDARD-SIGNATUR STRIKT EXKLUSIV FÜR JENS WILSDORF (NIEMALS FÜR NICO ODER DRITTE!)
   const OWNER_DEFAULT_SIGNATUR_URL =
@@ -105,8 +121,9 @@ export default function AktenCockpit({
   const [fokussierterHistId, setFokussierterHistId] = useState(null);
 
   const [openMenuId, setOpenMenuId] = useState(null);
-  const [isAlarmsOpen, setIsAlarmsOpen] = useState(false);
-  const [isAktenListeOpen, setIsAktenListeOpen] = useState(false);
+  // Stufe 6.4a: Auf der Tages-Startseite sind auflaufende Fristen direkt sichtbar; in der entschlackten Aktenverwaltung ist die Aktenliste direkt geöffnet
+  const [isAlarmsOpen, setIsAlarmsOpen] = useState(true);
+  const [isAktenListeOpen, setIsAktenListeOpen] = useState(true);
 
   const [isWarRoomOpen, setIsWarRoomOpen] = useState(false);
   const [activeWarRoomDossier, setActiveWarRoomDossier] = useState(null);
@@ -119,7 +136,9 @@ export default function AktenCockpit({
   const [activeInboundEmailId, setActiveInboundEmailId] = useState(null);
   const pendingInboundSaveRef = useRef(null);
   const formWrapperRef = useRef(null);
+  const alarmsWrapperRef = useRef(null);
   const prevLaedtRef = useRef(false);
+  const prevHasPayloadRef = useRef(false);
 
   const autoGenRef = useRef('');
 
@@ -207,8 +226,10 @@ export default function AktenCockpit({
     if (globalUrlText) {
       setBriefEntwurf(globalUrlText);
       setIsFormOpen(true);
+      goToAktenTab();
       setGlobalUrlText(null);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [globalUrlText, setGlobalUrlText]);
 
   // Öffnet die Akten-Maske automatisch, sobald Daten per KI-Scanner, Python-Import-Queue, Klick in der Liste, Alarm oder Prüf-Center geladen werden
@@ -227,8 +248,14 @@ export default function AktenCockpit({
   useEffect(() => {
     if (hasActiveFormPayload) {
       setIsFormOpen(true);
+      // Nur beim Übergang false -> true (frisch geladenes Dokument / Import) automatisch von START nach AKTEN wechseln
+      if (!prevHasPayloadRef.current && isStartView) {
+        goToAktenTab();
+      }
     }
-  }, [hasActiveFormPayload]);
+    prevHasPayloadRef.current = hasActiveFormPayload;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasActiveFormPayload, isStartView]);
 
   // Schließt die Akten-Maske nach erfolgreichem Abheften automatisch wieder & hakt übernommene Inbound-Mail ab
   useEffect(() => {
@@ -505,32 +532,36 @@ export default function AktenCockpit({
     autoGenRef
   });
 
-  // Stellt sicher, dass Klicks auf "Laden", "Nachhaken" oder aus der Fallakte das Formular sofort öffnen & direkt zum Kopfbereich scrollen
+  // Stellt sicher, dass Klicks auf "Laden", "Nachhaken" oder aus der Fallakte in AKTEN wechseln, das Formular öffnen & nach oben scrollen
   const openMaskeWithVorgang = (...args) => {
     setFallakteModalAkteId(null);
     setIsFormOpen(true);
+    goToAktenTab();
     ladeVorgangInMaske(...args);
     setTimeout(() => {
       formWrapperRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }, 90);
+    }, 110);
   };
 
   const openMaskeWithNachhaken = (...args) => {
     setFallakteModalAkteId(null);
     setIsFormOpen(true);
+    goToAktenTab();
     handleNachhaken(...args);
     setTimeout(() => {
       formWrapperRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }, 90);
+    }, 110);
   };
 
   const openMaskeWithAlarm = (...args) => {
     setIsAktenListeOpen(true);
+    goToAktenTab();
     handleAlarmKlick(...args);
   };
 
   const handleSpringeZuAkteAusgang = (...args) => {
     setIsAktenListeOpen(true);
+    goToAktenTab();
     springeZuAkteAusgang(...args);
   };
 
@@ -567,10 +598,11 @@ export default function AktenCockpit({
     pendingInboundSaveRef.current = null;
   };
 
-  // Übernimmt eine geprüfte E-Mail aus dem Inbound-Posteingang samt Bestandsakten-Abgleich & Anhängen in die Maske
+  // Übernimmt eine geprüfte E-Mail aus dem Inbound-Posteingang samt Bestandsakten-Abgleich & Anhängen in die Maske & wechselt zu AKTEN
   const handleImportInboundPayload = (parsedPayload, emailRow, extraFiles = []) => {
     if (!parsedPayload) return;
     setIsFormOpen(true);
+    goToAktenTab();
     if (emailRow?.id) {
       setActiveInboundEmailId(emailRow.id);
       pendingInboundSaveRef.current = emailRow.id;
@@ -580,8 +612,8 @@ export default function AktenCockpit({
       setDateien(extraFiles);
     }
     setTimeout(() => {
-      formWrapperRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }, 80);
+      formWrapperRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 110);
   };
 
   // Öffnet den War-Room direkt aus einer bestehenden Akte / Fallakte heraus (inkl. Mandanten-Fax & Snapshots)
@@ -671,6 +703,8 @@ export default function AktenCockpit({
     return (a.unser_zeichen || '').localeCompare(b.unser_zeichen || '', 'de', { numeric: true, sensitivity: 'base' });
   };
 
+  const offeneAktenCount = akten.filter((a) => a.status !== 'Erledigt').length;
+
   const gefilterteAkten = akten
     .filter((akte) => {
       if (duplikatNummerFilter) {
@@ -759,7 +793,7 @@ export default function AktenCockpit({
     return gruppe.some((g) => sichtbareAktenIds.has(g.id) && aufgeklappteAkten.includes(g.id));
   });
 
-  // Kompakte Alarm-Zählung für den kleinen "Dringende Termine"-Hinweis in der offenen Akten-Maske
+  // Kompakte Alarm-Zählung für die Tages-Startseite und den "Dringende Termine"-Hinweis in AKTEN
   const alarmHeaderStats = (() => {
     const berechneTageBis = (datumStr) => {
       if (!datumStr) return null;
@@ -915,6 +949,13 @@ export default function AktenCockpit({
     return { total, acute };
   })();
 
+  const todayFormatted = new Intl.DateTimeFormat('de-DE', {
+    weekday: 'long',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric'
+  }).format(new Date());
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', minWidth: 0 }}>
       <AktenModals
@@ -956,73 +997,141 @@ export default function AktenCockpit({
         showToast={showToast}
       />
 
-      {/* --- MANDANTENFÄHIGER E-MAIL-POSTEINGANG (STÜCK-FÜR-STÜCK-PRÜFUNG MIT LOKALER KI-SCHWÄRZUNG) --- */}
-      <InboundPosteingang
-        session={session}
-        theme={theme}
-        btnTextColor={btnTextColor}
-        mandanten={mandanten}
-        gegnerListe={gegnerListe}
-        showToast={showToast}
-        activeInboundEmailId={activeInboundEmailId}
-        onImportInboundPayload={handleImportInboundPayload}
-      />
-
-      {/* --- KOMPAKTE DOKUMENTEN-ERFASSUNGSLEISTE (SAAS-CLEAN OHNE JSON-BOX FÜR TESTER/MANDANTEN) --- */}
+      {/* ========================================================================
+          STUFE 6.4a: VORGESCHALTETE TAGES-STARTSEITE ('start')
+          Bleibt per display:none gemountet, damit der aktive Scanner-Ordner-Watcher
+          (LocalScannerBridge) beim Wechsel nach AKTEN niemals seine Verbindung verliert.
+         ======================================================================== */}
       <div
-        data-help="akten_web_scanner"
         style={{
-          ...panelStyle,
-          margin: 0,
-          padding: '16px 20px',
-          display: 'flex',
+          display: isStartView ? 'flex' : 'none',
           flexDirection: 'column',
-          gap: '12px',
-          border: `1px solid ${theme.border}`
+          gap: '20px',
+          minWidth: 0
         }}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-          <label style={{ ...labelStyle, color: theme.accent, display: 'flex', alignItems: 'center', gap: '8px', margin: 0, fontSize: '13px' }}>
-            <Icon name="file" size={16} /> DOKUMENT HOCHLADEN &amp; AUTOMATISCH ERFASSEN (PDF / MD)
-          </label>
+        {/* --- KOMPAKTE TAGES-KOPFZEILE --- */}
+        <section
+          aria-label="Tages-Startseite Übersicht"
+          data-help="start_tagesuebersicht"
+          style={{
+            ...panelStyle,
+            padding: '18px 20px',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '14px',
+            border: `1px solid ${theme.border}`
+          }}
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', textAlign: 'left', minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <Icon name="signal" size={18} style={{ color: theme.accent, flexShrink: 0 }} />
+              <h2 style={{ margin: 0, fontSize: '17px', fontWeight: 800, color: theme.textMain }}>
+                Tages-Startseite &amp; Dokumenten-Eingang
+              </h2>
+              <span style={{ fontSize: '12px', color: theme.textMuted, fontWeight: 600 }}>
+                {todayFormatted}
+              </span>
+            </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            {hasFullAccess && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
               <button
                 type="button"
-                onClick={() => setShowOwnerJsonBox((prev) => !prev)}
-                style={{
-                  background: 'transparent',
-                  color: theme.textMuted,
-                  border: `1px dashed ${theme.border}`,
-                  borderRadius: '6px',
-                  padding: '6px 10px',
-                  fontSize: '11.5px',
-                  fontWeight: 'bold',
-                  cursor: 'pointer'
+                onClick={() => {
+                  setIsAlarmsOpen(true);
+                  setTimeout(() => {
+                    alarmsWrapperRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }, 60);
                 }}
-                title="Externen JSON-Import ein-/ausblenden (exklusiv für Vollzugänge)"
+                style={{
+                  background: alarmHeaderStats.acute > 0 ? 'rgba(220, 38, 38, 0.16)' : theme.inputBg,
+                  color: alarmHeaderStats.acute > 0 ? '#fca5a5' : (alarmHeaderStats.total > 0 ? theme.complianceAccent : theme.textMuted),
+                  border: `1px solid ${alarmHeaderStats.acute > 0 ? '#ef4444' : (alarmHeaderStats.total > 0 ? theme.complianceAccent : theme.border)}`,
+                  borderRadius: '999px',
+                  padding: '4px 11px',
+                  fontSize: '12px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}
               >
-                {showOwnerJsonBox ? 'JSON-Import schließen' : 'JSON-Import'}
+                <Icon name="alert" size={13} />
+                <span>
+                  {alarmHeaderStats.total === 0
+                    ? 'Keine fälligen Fristen'
+                    : alarmHeaderStats.acute > 0
+                      ? `${alarmHeaderStats.total} Fristen/Alarme (${alarmHeaderStats.acute} akut)`
+                      : `${alarmHeaderStats.total} anstehende Fristen/Alarme`}
+                </span>
               </button>
-            )}
 
+              <button
+                type="button"
+                onClick={goToAktenTab}
+                style={{
+                  background: theme.inputBg,
+                  color: theme.textMain,
+                  border: `1px solid ${theme.border}`,
+                  borderRadius: '999px',
+                  padding: '4px 11px',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}
+              >
+                <Icon name="cabinet" size={13} style={{ color: theme.accent }} />
+                <span>{offeneAktenCount} offene Akten</span>
+              </button>
+
+              {hasActiveFormPayload && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsFormOpen(true);
+                    goToAktenTab();
+                  }}
+                  style={{
+                    background: 'rgba(16, 185, 129, 0.16)',
+                    color: '#6ee7b7',
+                    border: '1px solid #10b981',
+                    borderRadius: '999px',
+                    padding: '4px 11px',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px'
+                  }}
+                >
+                  <Icon name="folder" size={13} />
+                  <span>Vorgang in AKTEN weiterbearbeiten →</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
             <button
               type="button"
               onClick={() => {
-                if (isFormOpen) {
-                  handleCloseFormMaske();
-                } else {
-                  setIsFormOpen(true);
-                }
+                setIsFormOpen(true);
+                goToAktenTab();
               }}
               style={{
-                background: isFormOpen ? 'transparent' : theme.accent,
-                color: isFormOpen ? theme.textMain : btnTextColor,
-                border: `1px solid ${isFormOpen ? theme.border : theme.accent}`,
-                borderRadius: '6px',
-                padding: '7px 13px',
-                fontSize: '12.5px',
+                background: theme.accent,
+                color: btnTextColor,
+                border: `1px solid ${theme.accent}`,
+                borderRadius: '8px',
+                padding: '9px 14px',
+                fontSize: '13px',
                 fontWeight: 800,
                 cursor: 'pointer',
                 display: 'inline-flex',
@@ -1030,338 +1139,238 @@ export default function AktenCockpit({
                 gap: '6px'
               }}
             >
-              <Icon name={isFormOpen ? 'x' : 'folder'} size={14} />
-              <span>
-                {isFormOpen
-                  ? 'Akten-Maske schließen'
-                  : hasActiveFormPayload
-                    ? 'Vorgang weiterbearbeiten'
-                    : '+ Vorgang / Akte manuell öffnen'}
-              </span>
+              <Icon name="folder" size={15} />
+              <span>{hasActiveFormPayload ? 'Vorgang weiterbearbeiten' : '+ Neuer Vorgang'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={goToAktenTab}
+              style={{
+                background: 'transparent',
+                color: theme.textMain,
+                border: `1px solid ${theme.border}`,
+                borderRadius: '8px',
+                padding: '9px 14px',
+                fontSize: '13px',
+                fontWeight: 700,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px'
+              }}
+            >
+              <Icon name="cabinet" size={15} style={{ color: theme.accent }} />
+              <span>Zur Aktenverwaltung →</span>
             </button>
           </div>
-        </div>
+        </section>
 
-        <input
-          id="datei-upload-manuell"
-          type="file"
-          multiple
-          disabled={webScanLaedt}
-          onChange={(e) => {
-            const chosen = Array.from(e.target.files || []);
-            setDateien(chosen);
-          }}
-          style={{ ...inputStyle, border: `1px dashed ${theme.accent}`, cursor: 'pointer', padding: '10px', fontSize: '13px', transition: 'border-color 0.3s ease' }}
-        />
-
-        {dateien.length > 0 && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-            <span style={{ fontSize: '13px', color: theme.accent, fontWeight: 'bold' }}>
-              <Icon name="folder" size={12} /> {dateien.length} Datei(en) gewählt ({dateien.map((d) => d.name).join(', ')})
+        {/* --- SUCH-HINWEIS AUF DER STARTSEITE, WENN OBEN EIN SUCHBEGRIFF AKTIV IST --- */}
+        {suchbegriff && suchbegriff.trim() !== '' && (
+          <div
+            style={{
+              padding: '11px 16px',
+              borderRadius: '10px',
+              background: theme.hintBg,
+              border: `1px solid ${theme.accent}`,
+              color: theme.textMain,
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '10px',
+              fontSize: '13px'
+            }}
+          >
+            <span>
+              Aktive Suche: <strong>„{suchbegriff}“</strong> — <strong>{gefilterteAkten.length}</strong> Treffer in der Aktenverwaltung.
             </span>
             <button
               type="button"
-              disabled={webScanLaedt}
               onClick={() => {
-                setIsFormOpen(true);
-                handleWebScannerIngest(dateien);
+                setIsAktenListeOpen(true);
+                goToAktenTab();
               }}
               style={{
                 background: theme.accent,
                 color: btnTextColor,
                 border: 'none',
                 borderRadius: '6px',
-                padding: '10px 14px',
-                fontSize: '13px',
-                fontWeight: 'bold',
-                cursor: webScanLaedt ? 'wait' : 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '8px'
+                padding: '6px 12px',
+                fontSize: '12px',
+                fontWeight: 800,
+                cursor: 'pointer'
               }}
             >
-              <Icon name="brain" size={16} />
-              <span>{webScanLaedt ? webScanStatus : 'Dokument per KI auslesen & Akte öffnen'}</span>
+              Treffer in AKTEN anzeigen →
             </button>
           </div>
         )}
 
-        {webScanLaedt && dateien.length === 0 && (
-          <span style={{ fontSize: '12px', color: theme.accent, fontWeight: 'bold' }}>
-            {webScanStatus}
-          </span>
-        )}
-
-        {/* --- 1-KNOPF LOKALER SCAN-ORDNER-WATCHER & SCANNER-LEITFADEN (STUFE 6.3 SPUR A) --- */}
-        <LocalScannerBridge
+        {/* --- MANDANTENFÄHIGER E-MAIL-POSTEINGANG (STÜCK-FÜR-STÜCK-PRÜFUNG MIT LOKALER KI-SCHWÄRZUNG) --- */}
+        <InboundPosteingang
+          session={session}
           theme={theme}
           btnTextColor={btnTextColor}
-          isBusy={webScanLaedt || laedt}
-          hasActiveFormPayload={hasActiveFormPayload}
-          onDetectedFile={async (pdfFile) => {
-            setIsFormOpen(true);
-            await handleWebScannerIngest([pdfFile]);
-          }}
+          mandanten={mandanten}
+          gegnerListe={gegnerListe}
           showToast={showToast}
+          activeInboundEmailId={activeInboundEmailId}
+          onImportInboundPayload={handleImportInboundPayload}
         />
 
-        {/* Einklappbares JSON-Feld exklusiv für Vollzugänge (Jens & Nico) */}
-        {hasFullAccess && showOwnerJsonBox && (
-          <div
-            data-help="akten_magic_import"
-            style={{
-              marginTop: '4px',
-              padding: '12px',
-              borderRadius: '8px',
-              background: theme.hintBg,
-              border: `1px dashed ${theme.accent}`
-            }}
-          >
-            <label style={{ ...labelStyle, color: theme.accent, fontSize: '12px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Icon name="folder" size={15} /> DIREKTER JSON-IMPORT (EXKLUSIV FÜR VOLLZUGÄNGE)
+        {/* --- KOMPAKTE DOKUMENTEN-ERFASSUNGSLEISTE & SCANNER-HEIMAT (SAAS-CLEAN OHNE JSON-BOX FÜR TESTER/MANDANTEN) --- */}
+        <div
+          data-help="akten_web_scanner"
+          style={{
+            ...panelStyle,
+            margin: 0,
+            padding: '16px 20px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '12px',
+            border: `1px solid ${theme.border}`
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+            <label style={{ ...labelStyle, color: theme.accent, display: 'flex', alignItems: 'center', gap: '8px', margin: 0, fontSize: '13px' }}>
+              <Icon name="file" size={16} /> DOKUMENT HOCHLADEN &amp; AUTOMATISCH ERFASSEN (PDF / MD)
             </label>
-            <textarea
-              id="magic-import"
-              value={jsonImport}
-              onChange={(e) => {
-                setIsFormOpen(true);
-                handleJsonImport(e);
-              }}
-              placeholder={
-                isPrimaryOwner
-                  ? '{"typ": "Eingang", "unser_zeichen": "0001-SBS-Finanzamt", "thema": "..."}'
-                  : '{"typ": "Eingang", "unser_zeichen": "0001-UB-Finanzamt", "thema": "..."}'
-              }
-              style={{
-                ...inputStyle,
-                background: 'rgba(0,0,0,0.1)',
-                border: `1px solid ${theme.accent}`,
-                color: theme.textMain,
-                height: '80px',
-                fontFamily: 'monospace',
-                fontSize: '13px'
-              }}
-            />
-          </div>
-        )}
-      </div>
-
-      {/* --- AKTEN-ERFASSUNGS- & VERSANDFORMULAR (DIREKT UNTER DEM UPLOAD; BLENDET ALARME WÄHREND DER BEARBEITUNG AUS) --- */}
-      {isFormOpen && (
-        <div ref={formWrapperRef} style={{ display: 'flex', flexDirection: 'column', gap: '8px', width: '100%' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0 4px', flexWrap: 'wrap', gap: '8px' }}>
-            <span style={{ fontSize: '12px', fontWeight: 800, color: theme.accent, textTransform: 'uppercase', letterSpacing: '0.4px' }}>
-              {modus === 'bestehend' && activeAkteObj
-                ? `Aktive Akten-Bearbeitung: [${activeAkteObj.unser_zeichen || '---'}] ${activeAkteObj.gegner_name || ''}`
-                : 'Akten- & Vorgangsbearbeitung geöffnet'}
-            </span>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              {alarmHeaderStats.total > 0 && (
+              {hasFullAccess && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setIsFormOpen(false);
-                    setIsAlarmsOpen(true);
-                  }}
-                  title="Akten-Maske kurz ausblenden und dringende Termine / Alarme anzeigen"
+                  onClick={() => setShowOwnerJsonBox((prev) => !prev)}
                   style={{
-                    background: alarmHeaderStats.acute > 0 ? '#dc2626' : 'transparent',
-                    color: alarmHeaderStats.acute > 0 ? '#ffffff' : theme.warningBorder,
-                    border: alarmHeaderStats.acute > 0 ? '1px solid #dc2626' : `1px solid ${theme.warningBorder}`,
-                    borderRadius: '999px',
-                    padding: '4px 11px',
+                    background: 'transparent',
+                    color: theme.textMuted,
+                    border: `1px dashed ${theme.border}`,
+                    borderRadius: '6px',
+                    padding: '6px 10px',
                     fontSize: '11.5px',
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '5px'
+                    fontWeight: 'bold',
+                    cursor: 'pointer'
                   }}
+                  title="Externen JSON-Import ein-/ausblenden (exklusiv für Vollzugänge)"
                 >
-                  <Icon name="alert" size={13} />
-                  <span>
-                    {alarmHeaderStats.acute > 0
-                      ? `ACHTUNG: Dringende Termine (${alarmHeaderStats.total})`
-                      : `Dringende Termine (${alarmHeaderStats.total})`}
-                  </span>
+                  {showOwnerJsonBox ? 'JSON-Import schließen' : 'JSON-Import'}
                 </button>
               )}
-
-              <button
-                type="button"
-                onClick={handleCloseFormMaske}
-                style={{
-                  background: 'transparent',
-                  color: theme.textMuted,
-                  border: `1px solid ${theme.border}`,
-                  borderRadius: '6px',
-                  padding: '4px 10px',
-                  fontSize: '12px',
-                  fontWeight: 'bold',
-                  cursor: 'pointer'
-                }}
-              >
-                ✕ Eingabemaske zuklappen
-              </button>
             </div>
           </div>
 
-          {activeFormDuplikatEntry && (
-            <div
-              style={{
-                padding: '9px 14px',
-                borderRadius: '8px',
-                background: theme.hintBg,
-                border: `1px solid ${theme.hintBorder}`,
-                color: theme.textMain,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                flexWrap: 'wrap',
-                gap: '10px',
-                textAlign: 'left',
-                fontSize: '12.5px'
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                <Icon name="alert" size={15} style={{ color: theme.hintBorder, flexShrink: 0 }} />
-                <span>
-                  <strong>Historische Doppel-Nummer #{activeFormDuplikatEntry.numStr}:</strong> Parallel existiert{' '}
-                  {activeFormDuplikatEntry.schwestern
-                    .map((s) => `[${s.unser_zeichen || '---'}] (${s.gegner_name || 'Gegenseite'})`)
-                    .join(', ')}{' '}
-                  – bitte auf Firmenkürzel &amp; Gegner achten.
-                </span>
-              </div>
+          <input
+            id="datei-upload-manuell"
+            type="file"
+            multiple
+            disabled={webScanLaedt}
+            onChange={(e) => {
+              const chosen = Array.from(e.target.files || []);
+              setDateien(chosen);
+            }}
+            style={{ ...inputStyle, border: `1px dashed ${theme.accent}`, cursor: 'pointer', padding: '10px', fontSize: '13px', transition: 'border-color 0.3s ease' }}
+          />
+
+          {dateien.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <span style={{ fontSize: '13px', color: theme.accent, fontWeight: 'bold' }}>
+                <Icon name="folder" size={12} /> {dateien.length} Datei(en) gewählt ({dateien.map((d) => d.name).join(', ')})
+              </span>
               <button
                 type="button"
-                onClick={() => {
-                  const isAlreadyFiltered = duplikatNummerFilter === activeFormDuplikatEntry.numStr;
-                  setDuplikatNummerFilter(isAlreadyFiltered ? null : activeFormDuplikatEntry.numStr);
-                  setIsAktenListeOpen(true);
+                disabled={webScanLaedt}
+                onClick={async () => {
+                  setIsFormOpen(true);
+                  await handleWebScannerIngest(dateien);
+                  goToAktenTab();
                 }}
                 style={{
-                  background:
-                    duplikatNummerFilter === activeFormDuplikatEntry.numStr ? theme.hintBorder : 'transparent',
-                  color:
-                    duplikatNummerFilter === activeFormDuplikatEntry.numStr ? '#020617' : theme.textMain,
-                  border: `1px solid ${theme.hintBorder}`,
-                  borderRadius: '999px',
-                  padding: '3px 10px',
-                  fontSize: '11.5px',
+                  background: theme.accent,
+                  color: btnTextColor,
+                  border: 'none',
+                  borderRadius: '6px',
+                  padding: '10px 14px',
+                  fontSize: '13px',
                   fontWeight: 'bold',
-                  cursor: 'pointer'
+                  cursor: webScanLaedt ? 'wait' : 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '8px'
                 }}
               >
-                {duplikatNummerFilter === activeFormDuplikatEntry.numStr
-                  ? `✕ Filter #${activeFormDuplikatEntry.numStr} aufheben`
-                  : `#${activeFormDuplikatEntry.numStr} (${activeFormDuplikatEntry.alle.length}x) in Liste vergleichen`}
+                <Icon name="brain" size={16} />
+                <span>{webScanLaedt ? webScanStatus : 'Dokument per KI auslesen & Akte öffnen'}</span>
               </button>
             </div>
           )}
 
-          <AktenFormular
-        theme={theme}
-        btnTextColor={btnTextColor}
-        inputStyle={inputStyle}
-        labelStyle={labelStyle}
-        h4StyleAkten={h4StyleAkten}
-        quickBtnStyle={quickBtnStyle}
-        modus={modus}
-        setModus={setModus}
-        selectedAkteId={selectedAkteId}
-        handleAkteAuswahl={handleAkteAuswahl}
-        sortedAktenForDropdown={sortedAktenForDropdown}
-        getAkteDropdownText={getAkteDropdownText}
-        unserZeichen={unserZeichen}
-        setUnserZeichen={setUnserZeichen}
-        thema={thema}
-        setThema={setThema}
-        aktenzeichen={aktenzeichen}
-        setAktenzeichen={setAktenzeichen}
-        gegnerListe={gegnerListe}
-        handleGegnerAuswahl={handleGegnerAuswahl}
-        gegnerName={gegnerName}
-        setGegnerName={setGegnerName}
-        gegnerAnsprechpartner={gegnerAnsprechpartner}
-        setGegnerAnsprechpartner={setGegnerAnsprechpartner}
-        gegnerTelefon={gegnerTelefon}
-        setGegnerTelefon={setGegnerTelefon}
-        gegnerFax={gegnerFax}
-        setGegnerFax={setGegnerFax}
-        gegnerEmail={gegnerEmail}
-        setGegnerEmail={setGegnerEmail}
-        mandanten={mandanten}
-        handleTresorAuswahl={handleTresorAuswahl}
-        unsereFirma={unsereFirma}
-        setUnsereFirma={setUnsereFirma}
-        unserAnsprechpartner={unserAnsprechpartner}
-        setUnserAnsprechpartner={setUnserAnsprechpartner}
-        unserEmail={unserEmail}
-        setUnserEmail={setUnserEmail}
-        unserTelefon={unserTelefon}
-        setUnserTelefon={setUnserTelefon}
-        typ={typ}
-        setTyp={setTyp}
-        datum={datum}
-        setDatum={setDatum}
-        aktion={aktion}
-        setAktion={setAktion}
-        activeAkteObj={activeAkteObj}
-        bezugId={bezugId}
-        setBezugId={setBezugId}
-        formatDatum={formatDatum}
-        fristExtern={fristExtern}
-        setFristExtern={setFristExtern}
-        handleFristChange={handleFristChange}
-        wiedervorlage={wiedervorlage}
-        setWiedervorlage={setWiedervorlage}
-        handleWVChange={handleWVChange}
-        setzeWV={setzeWV}
-        clearOldFristen={clearOldFristen}
-        setClearOldFristen={setClearOldFristen}
-        faxZhd={faxZhd}
-        setFaxZhd={setFaxZhd}
-        setShowVersandHistorie={setShowVersandHistorie}
-        handleResendVersand={handleResendVersand}
-        setActiveWarRoomDossier={setActiveWarRoomDossier}
-        setIsWarRoomOpen={setIsWarRoomOpen}
-        onOpenFallakte={(akteId) => setFallakteModalAkteId(akteId)}
-        emailAnhaenge={emailAnhaenge}
-        setEmailAnhaenge={setEmailAnhaenge}
-        briefEntwurf={briefEntwurf}
-        setBriefEntwurf={setBriefEntwurf}
-        versandPdfUrl={versandPdfUrl}
-        laedt={laedt}
-        handleSpeichernCheck={handleSpeichernCheck}
-        gegnerPrompt={gegnerPrompt}
-        handleGegnerPromptAccept={handleGegnerPromptAccept}
-        setGegnerPrompt={setGegnerPrompt}
-        tresorPrompt={tresorPrompt}
-        handleTresorPromptAccept={handleTresorPromptAccept}
-        setTresorPrompt={setTresorPrompt}
-        formatRufnummer={formatRufnummer}
-        rawText={rawText}
-        dateien={dateien}
-        setDateien={setDateien}
-        showUploadReminder={showUploadReminder}
-        setShowUploadReminder={setShowUploadReminder}
-        showTriageModal={showTriageModal}
-        setShowTriageModal={setShowTriageModal}
-        triageWvDate={triageWvDate}
-        setTriageWvDate={setTriageWvDate}
-        session={session}
-        ladeDaten={ladeDaten}
-        showToast={showToast}
-      />
-        </div>
-      )}
+          {webScanLaedt && dateien.length === 0 && (
+            <span style={{ fontSize: '12px', color: theme.accent, fontWeight: 'bold' }}>
+              {webScanStatus}
+            </span>
+          )}
 
-      {/* --- FRISTEN-, WIEDERVORLAGE- & UST-RADAR (WÄHREND GEÖFFNETER AKTEN-MASKE KOMPLETT AUSGEBLENDET) --- */}
-      {!isFormOpen && (
-        <div data-help="akten_alarme_panel" style={{ width: '100%' }}>
+          {/* --- 1-KNOPF LOKALER SCAN-ORDNER-WATCHER & SCANNER-LEITFADEN (STUFE 6.3 SPUR A) --- */}
+          <LocalScannerBridge
+            theme={theme}
+            btnTextColor={btnTextColor}
+            isBusy={webScanLaedt || laedt}
+            hasActiveFormPayload={hasActiveFormPayload}
+            onDetectedFile={async (pdfFile) => {
+              setIsFormOpen(true);
+              await handleWebScannerIngest([pdfFile]);
+              goToAktenTab();
+            }}
+            showToast={showToast}
+          />
+
+          {/* Einklappbares JSON-Feld exklusiv für Vollzugänge (Jens & Nico) */}
+          {hasFullAccess && showOwnerJsonBox && (
+            <div
+              data-help="akten_magic_import"
+              style={{
+                marginTop: '4px',
+                padding: '12px',
+                borderRadius: '8px',
+                background: theme.hintBg,
+                border: `1px dashed ${theme.accent}`
+              }}
+            >
+              <label style={{ ...labelStyle, color: theme.accent, fontSize: '12px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <Icon name="folder" size={15} /> DIREKTER JSON-IMPORT (EXKLUSIV FÜR VOLLZUGÄNGE)
+              </label>
+              <textarea
+                id="magic-import"
+                value={jsonImport}
+                onChange={(e) => {
+                  setIsFormOpen(true);
+                  handleJsonImport(e);
+                  goToAktenTab();
+                }}
+                placeholder={
+                  isPrimaryOwner
+                    ? '{"typ": "Eingang", "unser_zeichen": "0001-SBS-Finanzamt", "thema": "..."}'
+                    : '{"typ": "Eingang", "unser_zeichen": "0001-UB-Finanzamt", "thema": "..."}'
+                }
+                style={{
+                  ...inputStyle,
+                  background: 'rgba(0,0,0,0.1)',
+                  border: `1px solid ${theme.accent}`,
+                  color: theme.textMain,
+                  height: '80px',
+                  fontFamily: 'monospace',
+                  fontSize: '13px'
+                }}
+              />
+            </div>
+          )}
+        </div>
+
+        {/* --- FRISTEN-, WIEDERVORLAGE- & UST-RADAR (HEIMAT AUF DER TAGES-STARTSEITE) --- */}
+        <div ref={alarmsWrapperRef} data-help="akten_alarme_panel" style={{ width: '100%' }}>
           <AktenAlarme
             theme={theme}
             isDarkMode={isDarkMode}
@@ -1382,116 +1391,416 @@ export default function AktenCockpit({
             showToast={showToast}
           />
         </div>
-      )}
+      </div>
 
-      {/* --- AKTEN-ÜBERSICHT & SHOWCASE-MUSTERAKTEN --- */}
-      <div data-help="akten_liste_overview" style={{ width: '100%' }}>
-        {(isAktenListeOpen || Boolean(duplikatNummerFilter)) && listeRelevanteDuplikatNummern.length > 0 && (
+      {/* ========================================================================
+          STUFE 6.4a: ENTSCHLACKTE REINE AKTENVERWALTUNG ('akten')
+          Ohne Posteingang, ohne Upload-/Scanner-Ballast und ohne Alarm-Block obendrüber.
+         ======================================================================== */}
+      {isAktenView && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', minWidth: 0 }}>
+          {/* --- KOMPAKTE AKTENVERWALTUNGS-KOPFZEILE --- */}
           <div
+            data-help="akten_verwaltung_header"
             style={{
-              marginTop: '8px',
-              marginBottom: '-12px',
-              padding: '10px 14px',
-              borderRadius: '10px',
-              background: theme.hintBg,
-              border: `1px solid ${theme.hintBorder}`,
-              color: theme.textMain,
+              ...panelStyle,
+              padding: '14px 18px',
               display: 'flex',
-              alignItems: 'center',
               justifyContent: 'space-between',
+              alignItems: 'center',
               flexWrap: 'wrap',
-              gap: '10px',
-              textAlign: 'left',
-              fontSize: '12.5px'
+              gap: '10px'
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              <Icon name="alert" size={15} style={{ color: theme.hintBorder, flexShrink: 0 }} />
-              <span>
-                <strong>Hinweis zu dieser Führungsnummer:</strong> Für diese Alt-Nummer existiert ein zweiter Vorgang – bitte auf Firmenkürzel &amp; Gegenpartei achten:
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+              <Icon name="cabinet" size={18} style={{ color: theme.accent, flexShrink: 0 }} />
+              <h2 style={{ margin: 0, fontSize: '16px', fontWeight: 800, color: theme.textMain }}>
+                Aktenverwaltung &amp; Fallbearbeitung
+              </h2>
+              <span style={{ fontSize: '12px', color: theme.textMuted, fontWeight: 600 }}>
+                ({offeneAktenCount} offen)
               </span>
-              {listeRelevanteDuplikatNummern.map(([numStr, gruppe]) => {
-                const isSelected = duplikatNummerFilter === numStr;
-                return (
-                  <button
-                    key={numStr}
-                    type="button"
-                    onClick={() => setDuplikatNummerFilter(isSelected ? null : numStr)}
-                    title={gruppe.map((g) => `${g.unser_zeichen} (${g.gegner_name || '-'})`).join(' | ')}
-                    style={{
-                      background: isSelected ? theme.hintBorder : 'transparent',
-                      color: isSelected ? '#020617' : theme.textMain,
-                      border: `1px solid ${theme.hintBorder}`,
-                      borderRadius: '999px',
-                      padding: '3px 10px',
-                      fontSize: '12px',
-                      fontWeight: 'bold',
-                      cursor: 'pointer'
-                    }}
-                  >
-                    #{numStr} ({gruppe.length}x)
-                  </button>
-                );
-              })}
             </div>
 
-            {duplikatNummerFilter && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              {alarmHeaderStats.total > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsAlarmsOpen(true);
+                    goToStartTab();
+                  }}
+                  title="Zu den fälligen Fristen & Alarmen auf der Startseite wechseln"
+                  style={{
+                    background: alarmHeaderStats.acute > 0 ? '#dc2626' : 'transparent',
+                    color: alarmHeaderStats.acute > 0 ? '#ffffff' : theme.warningBorder,
+                    border: alarmHeaderStats.acute > 0 ? '1px solid #dc2626' : `1px solid ${theme.warningBorder}`,
+                    borderRadius: '999px',
+                    padding: '5px 11px',
+                    fontSize: '11.5px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px'
+                  }}
+                >
+                  <Icon name="alert" size={13} />
+                  <span>
+                    {alarmHeaderStats.acute > 0
+                      ? `Dringende Termine (${alarmHeaderStats.total})`
+                      : `Fristen (${alarmHeaderStats.total})`}
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={() => setDuplikatNummerFilter(null)}
+                onClick={goToStartTab}
                 style={{
                   background: 'transparent',
                   color: theme.textMain,
                   border: `1px solid ${theme.border}`,
                   borderRadius: '6px',
-                  padding: '4px 10px',
-                  fontSize: '12px',
-                  fontWeight: 'bold',
-                  cursor: 'pointer'
+                  padding: '7px 12px',
+                  fontSize: '12.5px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px'
                 }}
               >
-                ✕ Filter #{duplikatNummerFilter} aufheben
+                <Icon name="file" size={14} style={{ color: theme.accent }} />
+                <span>Eingang &amp; Scanner</span>
               </button>
-            )}
-          </div>
-        )}
 
-        <AktenListe
-          theme={theme}
-          isDarkMode={isDarkMode}
-          btnTextColor={btnTextColor}
-          inputStyle={inputStyle}
-          inlineInputStyle={inlineInputStyle}
-          zeigeErledigte={zeigeErledigte}
-          setZeigeErledigte={setZeigeErledigte}
-          gefilterteAkten={gefilterteAkten}
-          aufgeklappteAkten={aufgeklappteAkten}
-          toggleAkte={toggleAkte}
-          fokussierteAkteId={fokussierteAkteId}
-          fokussierterHistId={fokussierterHistId}
-          toggleAkteStatus={toggleAkteStatus}
-          handleAkteStammdatenEdit={handleAkteStammdatenEdit}
-          loescheAkte={loescheAkte}
-          druckeAkte={druckeAkte}
-          onOpenFallakte={(akteId) => setFallakteModalAkteId(akteId)}
-          mergeSourceId={mergeSourceId}
-          setMergeSourceId={setMergeSourceId}
-          mergeTargetId={mergeTargetId}
-          setMergeTargetId={setMergeTargetId}
-          mergeAkte={mergeAkte}
-          sortedAktenForDropdown={sortedAktenForDropdown}
-          getAkteDropdownText={getAkteDropdownText}
-          handleInlineEdit={handleInlineEdit}
-          ladeVorgangInMaske={openMaskeWithVorgang}
-          loescheHistorieEintrag={loescheHistorieEintrag}
-          loescheDateiAusHistorie={loescheDateiAusHistorie}
-          handleNachtragUploadAkte={handleNachtragUploadAkte}
-          uploadingHistId={uploadingHistId}
-          formatDatum={formatDatum}
-          isAktenListeOpen={isAktenListeOpen}
-          setIsAktenListeOpen={setIsAktenListeOpen}
-        />
-      </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (isFormOpen) {
+                    handleCloseFormMaske();
+                  } else {
+                    setIsFormOpen(true);
+                  }
+                }}
+                style={{
+                  background: isFormOpen ? 'transparent' : theme.accent,
+                  color: isFormOpen ? theme.textMain : btnTextColor,
+                  border: `1px solid ${isFormOpen ? theme.border : theme.accent}`,
+                  borderRadius: '6px',
+                  padding: '7px 13px',
+                  fontSize: '12.5px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}
+              >
+                <Icon name={isFormOpen ? 'x' : 'folder'} size={14} />
+                <span>
+                  {isFormOpen
+                    ? 'Akten-Maske schließen'
+                    : hasActiveFormPayload
+                      ? 'Vorgang weiterbearbeiten'
+                      : '+ Vorgang / Akte manuell öffnen'}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {/* --- AKTEN-ERFASSUNGS- & VERSANDFORMULAR --- */}
+          {isFormOpen && (
+            <div ref={formWrapperRef} style={{ display: 'flex', flexDirection: 'column', gap: '8px', width: '100%' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0 4px', flexWrap: 'wrap', gap: '8px' }}>
+                <span style={{ fontSize: '12px', fontWeight: 800, color: theme.accent, textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+                  {modus === 'bestehend' && activeAkteObj
+                    ? `Aktive Akten-Bearbeitung: [${activeAkteObj.unser_zeichen || '---'}] ${activeAkteObj.gegner_name || ''}`
+                    : 'Akten- & Vorgangsbearbeitung geöffnet'}
+                </span>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={handleCloseFormMaske}
+                    style={{
+                      background: 'transparent',
+                      color: theme.textMuted,
+                      border: `1px solid ${theme.border}`,
+                      borderRadius: '6px',
+                      padding: '4px 10px',
+                      fontSize: '12px',
+                      fontWeight: 'bold',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    ✕ Eingabemaske zuklappen
+                  </button>
+                </div>
+              </div>
+
+              {activeFormDuplikatEntry && (
+                <div
+                  style={{
+                    padding: '9px 14px',
+                    borderRadius: '8px',
+                    background: theme.hintBg,
+                    border: `1px solid ${theme.hintBorder}`,
+                    color: theme.textMain,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '10px',
+                    textAlign: 'left',
+                    fontSize: '12.5px'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <Icon name="alert" size={15} style={{ color: theme.hintBorder, flexShrink: 0 }} />
+                    <span>
+                      <strong>Historische Doppel-Nummer #{activeFormDuplikatEntry.numStr}:</strong> Parallel existiert{' '}
+                      {activeFormDuplikatEntry.schwestern
+                        .map((s) => `[${s.unser_zeichen || '---'}] (${s.gegner_name || 'Gegenseite'})`)
+                        .join(', ')}{' '}
+                      – bitte auf Firmenkürzel &amp; Gegner achten.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const isAlreadyFiltered = duplikatNummerFilter === activeFormDuplikatEntry.numStr;
+                      setDuplikatNummerFilter(isAlreadyFiltered ? null : activeFormDuplikatEntry.numStr);
+                      setIsAktenListeOpen(true);
+                    }}
+                    style={{
+                      background:
+                        duplikatNummerFilter === activeFormDuplikatEntry.numStr ? theme.hintBorder : 'transparent',
+                      color:
+                        duplikatNummerFilter === activeFormDuplikatEntry.numStr ? '#020617' : theme.textMain,
+                      border: `1px solid ${theme.hintBorder}`,
+                      borderRadius: '999px',
+                      padding: '3px 10px',
+                      fontSize: '11.5px',
+                      fontWeight: 'bold',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    {duplikatNummerFilter === activeFormDuplikatEntry.numStr
+                      ? `✕ Filter #${activeFormDuplikatEntry.numStr} aufheben`
+                      : `#${activeFormDuplikatEntry.numStr} (${activeFormDuplikatEntry.alle.length}x) in Liste vergleichen`}
+                  </button>
+                </div>
+              )}
+
+              <AktenFormular
+                theme={theme}
+                btnTextColor={btnTextColor}
+                inputStyle={inputStyle}
+                labelStyle={labelStyle}
+                h4StyleAkten={h4StyleAkten}
+                quickBtnStyle={quickBtnStyle}
+                modus={modus}
+                setModus={setModus}
+                selectedAkteId={selectedAkteId}
+                handleAkteAuswahl={handleAkteAuswahl}
+                sortedAktenForDropdown={sortedAktenForDropdown}
+                getAkteDropdownText={getAkteDropdownText}
+                unserZeichen={unserZeichen}
+                setUnserZeichen={setUnserZeichen}
+                thema={thema}
+                setThema={setThema}
+                aktenzeichen={aktenzeichen}
+                setAktenzeichen={setAktenzeichen}
+                gegnerListe={gegnerListe}
+                handleGegnerAuswahl={handleGegnerAuswahl}
+                gegnerName={gegnerName}
+                setGegnerName={setGegnerName}
+                gegnerAnsprechpartner={gegnerAnsprechpartner}
+                setGegnerAnsprechpartner={setGegnerAnsprechpartner}
+                gegnerTelefon={gegnerTelefon}
+                setGegnerTelefon={setGegnerTelefon}
+                gegnerFax={gegnerFax}
+                setGegnerFax={setGegnerFax}
+                gegnerEmail={gegnerEmail}
+                setGegnerEmail={setGegnerEmail}
+                mandanten={mandanten}
+                handleTresorAuswahl={handleTresorAuswahl}
+                unsereFirma={unsereFirma}
+                setUnsereFirma={setUnsereFirma}
+                unserAnsprechpartner={unserAnsprechpartner}
+                setUnserAnsprechpartner={setUnserAnsprechpartner}
+                unserEmail={unserEmail}
+                setUnserEmail={setUnserEmail}
+                unserTelefon={unserTelefon}
+                setUnserTelefon={setUnserTelefon}
+                typ={typ}
+                setTyp={setTyp}
+                datum={datum}
+                setDatum={setDatum}
+                aktion={aktion}
+                setAktion={setAktion}
+                activeAkteObj={activeAkteObj}
+                bezugId={bezugId}
+                setBezugId={setBezugId}
+                formatDatum={formatDatum}
+                fristExtern={fristExtern}
+                setFristExtern={setFristExtern}
+                handleFristChange={handleFristChange}
+                wiedervorlage={wiedervorlage}
+                setWiedervorlage={setWiedervorlage}
+                handleWVChange={handleWVChange}
+                setzeWV={setzeWV}
+                clearOldFristen={clearOldFristen}
+                setClearOldFristen={setClearOldFristen}
+                faxZhd={faxZhd}
+                setFaxZhd={setFaxZhd}
+                setShowVersandHistorie={setShowVersandHistorie}
+                handleResendVersand={handleResendVersand}
+                setActiveWarRoomDossier={setActiveWarRoomDossier}
+                setIsWarRoomOpen={setIsWarRoomOpen}
+                onOpenFallakte={(akteId) => setFallakteModalAkteId(akteId)}
+                emailAnhaenge={emailAnhaenge}
+                setEmailAnhaenge={setEmailAnhaenge}
+                briefEntwurf={briefEntwurf}
+                setBriefEntwurf={setBriefEntwurf}
+                versandPdfUrl={versandPdfUrl}
+                laedt={laedt}
+                handleSpeichernCheck={handleSpeichernCheck}
+                gegnerPrompt={gegnerPrompt}
+                handleGegnerPromptAccept={handleGegnerPromptAccept}
+                setGegnerPrompt={setGegnerPrompt}
+                tresorPrompt={tresorPrompt}
+                handleTresorPromptAccept={handleTresorPromptAccept}
+                setTresorPrompt={setTresorPrompt}
+                formatRufnummer={formatRufnummer}
+                rawText={rawText}
+                dateien={dateien}
+                setDateien={setDateien}
+                showUploadReminder={showUploadReminder}
+                setShowUploadReminder={setShowUploadReminder}
+                showTriageModal={showTriageModal}
+                setShowTriageModal={setShowTriageModal}
+                triageWvDate={triageWvDate}
+                setTriageWvDate={setTriageWvDate}
+                session={session}
+                ladeDaten={ladeDaten}
+                showToast={showToast}
+              />
+            </div>
+          )}
+
+          {/* --- AKTEN-ÜBERSICHT & SHOWCASE-MUSTERAKTEN --- */}
+          <div data-help="akten_liste_overview" style={{ width: '100%' }}>
+            {(isAktenListeOpen || Boolean(duplikatNummerFilter)) && listeRelevanteDuplikatNummern.length > 0 && (
+              <div
+                style={{
+                  marginTop: '8px',
+                  marginBottom: '-12px',
+                  padding: '10px 14px',
+                  borderRadius: '10px',
+                  background: theme.hintBg,
+                  border: `1px solid ${theme.hintBorder}`,
+                  color: theme.textMain,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '10px',
+                  textAlign: 'left',
+                  fontSize: '12.5px'
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <Icon name="alert" size={15} style={{ color: theme.hintBorder, flexShrink: 0 }} />
+                  <span>
+                    <strong>Hinweis zu dieser Führungsnummer:</strong> Für diese Alt-Nummer existiert ein zweiter Vorgang – bitte auf Firmenkürzel &amp; Gegenpartei achten:
+                  </span>
+                  {listeRelevanteDuplikatNummern.map(([numStr, gruppe]) => {
+                    const isSelected = duplikatNummerFilter === numStr;
+                    return (
+                      <button
+                        key={numStr}
+                        type="button"
+                        onClick={() => setDuplikatNummerFilter(isSelected ? null : numStr)}
+                        title={gruppe.map((g) => `${g.unser_zeichen} (${g.gegner_name || '-'})`).join(' | ')}
+                        style={{
+                          background: isSelected ? theme.hintBorder : 'transparent',
+                          color: isSelected ? '#020617' : theme.textMain,
+                          border: `1px solid ${theme.hintBorder}`,
+                          borderRadius: '999px',
+                          padding: '3px 10px',
+                          fontSize: '12px',
+                          fontWeight: 'bold',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        #{numStr} ({gruppe.length}x)
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {duplikatNummerFilter && (
+                  <button
+                    type="button"
+                    onClick={() => setDuplikatNummerFilter(null)}
+                    style={{
+                      background: 'transparent',
+                      color: theme.textMain,
+                      border: `1px solid ${theme.border}`,
+                      borderRadius: '6px',
+                      padding: '4px 10px',
+                      fontSize: '12px',
+                      fontWeight: 'bold',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    ✕ Filter #{duplikatNummerFilter} aufheben
+                  </button>
+                )}
+              </div>
+            )}
+
+            <AktenListe
+              theme={theme}
+              isDarkMode={isDarkMode}
+              btnTextColor={btnTextColor}
+              inputStyle={inputStyle}
+              inlineInputStyle={inlineInputStyle}
+              zeigeErledigte={zeigeErledigte}
+              setZeigeErledigte={setZeigeErledigte}
+              gefilterteAkten={gefilterteAkten}
+              aufgeklappteAkten={aufgeklappteAkten}
+              toggleAkte={toggleAkte}
+              fokussierteAkteId={fokussierteAkteId}
+              fokussierterHistId={fokussierterHistId}
+              toggleAkteStatus={toggleAkteStatus}
+              handleAkteStammdatenEdit={handleAkteStammdatenEdit}
+              loescheAkte={loescheAkte}
+              druckeAkte={druckeAkte}
+              onOpenFallakte={(akteId) => setFallakteModalAkteId(akteId)}
+              mergeSourceId={mergeSourceId}
+              setMergeSourceId={setMergeSourceId}
+              mergeTargetId={mergeTargetId}
+              setMergeTargetId={setMergeTargetId}
+              mergeAkte={mergeAkte}
+              sortedAktenForDropdown={sortedAktenForDropdown}
+              getAkteDropdownText={getAkteDropdownText}
+              handleInlineEdit={handleInlineEdit}
+              ladeVorgangInMaske={openMaskeWithVorgang}
+              loescheHistorieEintrag={loescheHistorieEintrag}
+              loescheDateiAusHistorie={loescheDateiAusHistorie}
+              handleNachtragUploadAkte={handleNachtragUploadAkte}
+              uploadingHistId={uploadingHistId}
+              formatDatum={formatDatum}
+              isAktenListeOpen={isAktenListeOpen}
+              setIsAktenListeOpen={setIsAktenListeOpen}
+            />
+          </div>
+        </div>
+      )}
 
       <MegaLegalModal
         isOpen={isWarRoomOpen}
@@ -1500,6 +1809,7 @@ export default function AktenCockpit({
         theme={theme}
         onApplySchriftsatz={(ausgangsJson) => {
           setIsFormOpen(true);
+          goToAktenTab();
           if (activeWarRoomDossier && activeWarRoomDossier.akte_id) {
             setModus('bestehend');
             setSelectedAkteId(activeWarRoomDossier.akte_id);
