@@ -6,8 +6,15 @@ import {
   normalizeDateForInput,
   parseAktenNummer,
   generateMandantPrefix,
-  druckeAkte
+  druckeAkte,
+  extractTextFromPDF,
+  fileToBase64
 } from './utils/aktenHelpers';
+import {
+  checkPrivacyGateForScanner,
+  createPrivacySession,
+  PRIVACY_TOKEN_AI_INSTRUCTION
+} from './utils/privacyMasker';
 import { useAktenScannerImport } from './hooks/useAktenScannerImport';
 import { useAktenActions } from './hooks/useAktenActions';
 import { isPrimaryOwnerSession, isFullAccessSession, PRIMARY_OWNER_USER_ID } from './config/authRoles';
@@ -140,6 +147,156 @@ export default function AktenCockpit({
   // --- KOMPAKT-STARTANSICHT: EINGABEMASKE STANDARDMÄSSIG ZUGEKLAPPT & JSON-BOX NUR FÜR OWNER AUF ABRUF ---
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [showOwnerJsonBox, setShowOwnerJsonBox] = useState(false);
+
+  // --- STUFE 6.4b: SCANNER-ERSTEINRICHTUNG AUSBLENDEN + SCHNELL-ANALYSE DIREKT AUF DER STARTSEITE ---
+  const scannerSetupStorageKey = `sonar_scanner_setup_done_${session?.user?.id || 'anon'}`;
+  const [scannerSetupDone, setScannerSetupDone] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return window.localStorage.getItem(`sonar_scanner_setup_done_${session?.user?.id || 'anon'}`) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [showScannerSetupBox, setShowScannerSetupBox] = useState(false);
+
+  const [quickFile, setQuickFile] = useState(null);
+  const [quickLoading, setQuickLoading] = useState(false);
+  const [quickStatus, setQuickStatus] = useState('');
+  const [quickResult, setQuickResult] = useState(null);
+
+  const handleMarkScannerSetupDone = (doneFlag) => {
+    setScannerSetupDone(doneFlag);
+    setShowScannerSetupBox(!doneFlag);
+    try {
+      if (doneFlag) {
+        window.localStorage.setItem(scannerSetupStorageKey, '1');
+      } else {
+        window.localStorage.removeItem(scannerSetupStorageKey);
+      }
+    } catch {}
+  };
+
+  // Schnell-Analyse direkt auf der Startseite (ohne Zwangssprung nach AKTEN)
+  const handleRunQuickAnalysis = async () => {
+    if (!quickFile || quickLoading) return;
+    const gateCheck = checkPrivacyGateForScanner(mandanten);
+    if (!gateCheck.allowed) {
+      window.alert(gateCheck.reason);
+      showToast('Bitte hinterlege zuerst deine eigenen Stammdaten unter „MEINE FIRMA“.', 'warning');
+      return;
+    }
+
+    setQuickLoading(true);
+    setQuickResult(null);
+    setQuickStatus('1/3 Lese Dokument lokal im Browser aus...');
+
+    try {
+      const fName = String(quickFile.name || 'dokument.pdf');
+      const isPdf = fName.toLowerCase().endsWith('.pdf') || String(quickFile.type || '').includes('pdf');
+      let extractedText = '';
+      let pdfBase64 = null;
+
+      if (isPdf) {
+        try {
+          extractedText = (await extractTextFromPDF(quickFile)) || '';
+        } catch (pdfErr) {
+          console.warn('Schnell-Analyse PDF.js Hinweis:', pdfErr);
+        }
+        const cleanLen = extractedText.replace(/--- Seite \d+ ---/g, '').trim().length;
+        if (cleanLen < 50) {
+          const allowVision = window.confirm(
+            'DATENSCHUTZ-HINWEIS (Bild-PDF erkannt):\n\n' +
+              `Die Datei „${fName}“ enthält keine digitale Textschicht. Soll für die Schnell-Analyse die Cloud-Texterkennung (OCR) genutzt werden?`
+          );
+          if (!allowVision) {
+            setQuickLoading(false);
+            setQuickStatus('');
+            return;
+          }
+          pdfBase64 = await fileToBase64(quickFile);
+        }
+      } else {
+        extractedText = await quickFile.text();
+      }
+
+      const privacySession = createPrivacySession({ mandanten, gegnerListe });
+      const maskedExcerpt = privacySession.maskText(extractedText.substring(0, 14000));
+      const textForAi = `${PRIVACY_TOKEN_AI_INSTRUCTION}\n${maskedExcerpt}`;
+
+      setQuickStatus('2/3 KI-Schnell-Analyse läuft (Stammdaten lokal geschwärzt)...');
+      const { data: triageRes, error: triageErr } = await supabase.functions.invoke('sonar-ai-triage', {
+        body: {
+          mode: 'ingestion',
+          text: textForAi,
+          pdf_base64: pdfBase64 || undefined
+        }
+      });
+
+      if (triageErr) throw new Error(triageErr.message || 'Schnell-Analyse fehlgeschlagen');
+
+      const rawReply = triageRes?.reply || triageRes;
+      let parsed = null;
+      if (typeof rawReply === 'object' && rawReply !== null) {
+        parsed = rawReply;
+      } else {
+        const match = String(rawReply || '').match(/\{[\s\S]*\}/);
+        if (match) parsed = JSON.parse(match[0]);
+      }
+      if (!parsed || typeof parsed !== 'object') {
+        throw new Error('Die KI-Schnell-Analyse hat kein verwertbares Ergebnis geliefert.');
+      }
+
+      parsed = privacySession.unmaskDeep(parsed);
+      const ocrText = parsed.extracted_ocr_text || '';
+      const fullRawText = ocrText && !extractedText.trim() ? ocrText : extractedText;
+
+      const hasFrist = Boolean(parsed.frist_extern);
+      const themaLow = String(parsed.thema || parsed.aktion || '').toLowerCase();
+      const isUrgent =
+        hasFrist ||
+        /mahnung|vollstreckung|pfändung|anhörung|bußgeld|zwangsgeld|bescheid|widerspruch|frist|inkasso|klage|kündigung/.test(
+          themaLow
+        );
+      const isRoutine =
+        !isUrgent && /rechnung|quittung|bestätigung|information|werbung|newsletter|kontoauszug/.test(themaLow);
+
+      const recommendation = isUrgent
+        ? {
+            level: 'urgent',
+            badge: 'Prüfen / Aktiv werden',
+            text: hasFrist
+              ? `Frist erkannt (${formatDatum(parsed.frist_extern)}). Empfehlung: In Akte übernehmen oder direkt durch die große 4-Stationen-Analyse prüfen lassen.`
+              : 'Kritisches / förmliches Schreiben erkannt. Empfehlung: Genau prüfen und bei Bedarf direkt in die 4-Stationen-Analyse geben.'
+          }
+        : isRoutine
+          ? {
+              level: 'routine',
+              badge: 'Eher Routine / Prüfen & abheften',
+              text: 'Sieht nach einem regulären Vorgang ohne akute Eskalations-Signale aus. Kurz sachlich prüfen und bei Bedarf einfach abheften.'
+            }
+          : {
+              level: 'check',
+              badge: 'Kurz prüfen',
+              text: 'Schreiben enthält prüfenswerte Punkte. Entscheide per Klick, ob es in eine Akte soll oder direkt in die tiefe Analyse geht.'
+            };
+
+      setQuickResult({
+        fileName: fName,
+        fileObj: quickFile,
+        parsed,
+        rawText: fullRawText,
+        recommendation
+      });
+      setQuickStatus('');
+    } catch (err) {
+      console.error('Schnell-Analyse Fehler:', err);
+      showToast('Schnell-Analyse Fehler: ' + (err?.message || err), 'error');
+      setQuickStatus('');
+    } finally {
+      setQuickLoading(false);
+    }
+  };
   const [activeInboundEmailId, setActiveInboundEmailId] = useState(null);
   const pendingInboundSaveRef = useRef(null);
   const formWrapperRef = useRef(null);
@@ -1267,6 +1424,34 @@ export default function AktenCockpit({
             </label>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => setShowScannerSetupBox((prev) => !prev)}
+                style={{
+                  background: showScannerSetupBox ? theme.inputBg : 'transparent',
+                  color: scannerSetupDone ? theme.accent : theme.textMuted,
+                  border: `1px dashed ${scannerSetupDone || showScannerSetupBox ? theme.accent : theme.border}`,
+                  borderRadius: '6px',
+                  padding: '6px 10px',
+                  fontSize: '11.5px',
+                  fontWeight: 'bold',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px'
+                }}
+                title="Lokale Scanner-Anbindung einrichten oder verwalten"
+              >
+                <Icon name={scannerSetupDone ? 'check' : 'folder'} size={13} />
+                <span>
+                  {showScannerSetupBox
+                    ? 'Scanner-Setup schließen'
+                    : scannerSetupDone
+                      ? 'Scanner eingerichtet'
+                      : 'Scanner einrichten'}
+                </span>
+              </button>
+
               {hasFullAccess && (
                 <button
                   type="button"
@@ -1341,20 +1526,284 @@ export default function AktenCockpit({
             </span>
           )}
 
-          {/* --- 1-KNOPF LOKALER SCAN-ORDNER-WATCHER & SCANNER-LEITFADEN (STUFE 6.3 SPUR A) --- */}
-          <LocalScannerBridge
-            theme={theme}
-            btnTextColor={btnTextColor}
-            isBusy={webScanLaedt || laedt}
-            hasActiveFormPayload={hasActiveFormPayload}
-            hasFullAccess={hasFullAccess}
-            onDetectedFile={async (pdfFile) => {
-              setIsFormOpen(true);
-              await handleWebScannerIngest([pdfFile]);
-              goToAktenTab();
+          {/* --- 1-KNOPF LOKALER SCAN-ORDNER-WATCHER (BLEIBT GEMOUNTET, NACH ERSTEINRICHTUNG PER BUTTON AUFKLAPPBAR) --- */}
+          <div style={{ display: !scannerSetupDone || showScannerSetupBox ? 'flex' : 'none', flexDirection: 'column', gap: '8px' }}>
+            <LocalScannerBridge
+              theme={theme}
+              btnTextColor={btnTextColor}
+              isBusy={webScanLaedt || laedt}
+              hasActiveFormPayload={hasActiveFormPayload}
+              hasFullAccess={hasFullAccess}
+              onDetectedFile={async (pdfFile) => {
+                setIsFormOpen(true);
+                await handleWebScannerIngest([pdfFile]);
+                goToAktenTab();
+              }}
+              showToast={showToast}
+            />
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                onClick={() => handleMarkScannerSetupDone(!scannerSetupDone)}
+                style={{
+                  background: 'transparent',
+                  color: theme.textMuted,
+                  border: `1px solid ${theme.border}`,
+                  borderRadius: '6px',
+                  padding: '5px 10px',
+                  fontSize: '11.5px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px'
+                }}
+              >
+                <Icon name="check" size={12} style={{ color: theme.accent }} />
+                <span>
+                  {scannerSetupDone
+                    ? 'Scanner-Box wieder ausblenden'
+                    : 'Scanner-Ersteinrichtung abgeschlossen (ausblenden)'}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {/* --- STUFE 6.4b: SCHNELL-ANALYSE DIREKT AUF DER STARTSEITE (SOFORT-ERGEBNIS OHNE SEITENWECHSEL) --- */}
+          <div
+            style={{
+              marginTop: '4px',
+              padding: '14px 16px',
+              borderRadius: '8px',
+              background: theme.inputBg,
+              border: `1px solid ${theme.border}`,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '10px',
+              textAlign: 'left'
             }}
-            showToast={showToast}
-          />
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
+                <Icon name="brain" size={16} style={{ color: theme.accent }} />
+                <strong style={{ fontSize: '13px', color: theme.textMain }}>
+                  SCHNELL-ANALYSE (SOFORT-EINSCHÄTZUNG DIREKT HIER)
+                </strong>
+              </div>
+              <span style={{ fontSize: '11.5px', color: theme.textMuted }}>
+                Datei reinziehen → direkt sehen: abheften, prüfen oder große Analyse starten
+              </span>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+              <input
+                type="file"
+                accept=".pdf,.txt,.md"
+                disabled={quickLoading}
+                onChange={(e) => {
+                  const f = e.target.files?.[0] || null;
+                  setQuickFile(f);
+                  setQuickResult(null);
+                }}
+                style={{
+                  ...inputStyle,
+                  flex: '1 1 260px',
+                  padding: '8px 10px',
+                  fontSize: '12.5px',
+                  cursor: 'pointer'
+                }}
+              />
+              <button
+                type="button"
+                disabled={!quickFile || quickLoading}
+                onClick={handleRunQuickAnalysis}
+                style={{
+                  background: quickFile ? theme.accent : theme.border,
+                  color: quickFile ? btnTextColor : theme.textMuted,
+                  border: 'none',
+                  borderRadius: '8px',
+                  padding: '9px 14px',
+                  fontSize: '12.5px',
+                  fontWeight: 800,
+                  cursor: !quickFile || quickLoading ? 'not-allowed' : 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                <Icon name="brain" size={14} />
+                <span>{quickLoading ? 'Analysiere...' : 'Schnell-Analyse starten'}</span>
+              </button>
+            </div>
+
+            {quickLoading && quickStatus && (
+              <div style={{ fontSize: '12px', fontWeight: 700, color: theme.accent }}>
+                {quickStatus}
+              </div>
+            )}
+
+            {quickResult && (
+              <div
+                style={{
+                  padding: '14px 16px',
+                  borderRadius: '8px',
+                  background: theme.cardBg,
+                  border: `1px solid ${quickResult.recommendation.level === 'urgent' ? '#DC2626' : theme.accent}`,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '10px'
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <span
+                      style={{
+                        background:
+                          quickResult.recommendation.level === 'urgent'
+                            ? '#DC2626'
+                            : quickResult.recommendation.level === 'check'
+                              ? theme.complianceAccent
+                              : theme.accent,
+                        color: '#FFFFFF',
+                        padding: '3px 10px',
+                        borderRadius: '6px',
+                        fontSize: '11.5px',
+                        fontWeight: 800
+                      }}
+                    >
+                      {quickResult.recommendation.badge}
+                    </span>
+                    <strong style={{ fontSize: '13.5px', color: theme.textMain }}>
+                      {quickResult.parsed.thema || quickResult.fileName}
+                    </strong>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickResult(null);
+                      setQuickFile(null);
+                    }}
+                    style={{
+                      background: 'transparent',
+                      border: 'none',
+                      color: theme.textMuted,
+                      cursor: 'pointer',
+                      fontSize: '12px',
+                      fontWeight: 700
+                    }}
+                  >
+                    ✕ Schließen
+                  </button>
+                </div>
+
+                <div style={{ fontSize: '12.5px', color: theme.textMain, lineHeight: 1.5 }}>
+                  {quickResult.recommendation.text}
+                </div>
+
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+                    gap: '8px',
+                    fontSize: '12px',
+                    padding: '10px 12px',
+                    borderRadius: '6px',
+                    background: theme.inputBg,
+                    border: `1px solid ${theme.border}`
+                  }}
+                >
+                  <div>
+                    <span style={{ color: theme.textMuted }}>Absender / Kontakt:</span>{' '}
+                    <strong style={{ color: theme.textMain }}>{quickResult.parsed.kontakt || quickResult.parsed.gegner_name || '—'}</strong>
+                  </div>
+                  <div>
+                    <span style={{ color: theme.textMuted }}>Aktenzeichen:</span>{' '}
+                    <strong style={{ color: theme.textMain }}>{quickResult.parsed.aktenzeichen || '—'}</strong>
+                  </div>
+                  <div>
+                    <span style={{ color: theme.textMuted }}>Frist:</span>{' '}
+                    <strong style={{ color: quickResult.parsed.frist_extern ? '#DC2626' : theme.textMain }}>
+                      {quickResult.parsed.frist_extern ? formatDatum(quickResult.parsed.frist_extern) : 'Keine erkannt'}
+                    </strong>
+                  </div>
+                  <div>
+                    <span style={{ color: theme.textMuted }}>Empfohlene Aktion:</span>{' '}
+                    <strong style={{ color: theme.textMain }}>{quickResult.parsed.aktion || 'Prüfen'}</strong>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsFormOpen(true);
+                      goToAktenTab();
+                      handleJsonImport({
+                        target: {
+                          value: JSON.stringify({
+                            ...quickResult.parsed,
+                            raw_text: quickResult.rawText
+                          })
+                        }
+                      });
+                      if (quickResult.fileObj) setDateien([quickResult.fileObj]);
+                    }}
+                    style={{
+                      background: theme.accent,
+                      color: btnTextColor,
+                      border: 'none',
+                      borderRadius: '6px',
+                      padding: '7px 12px',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    In Akte übernehmen
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveWarRoomDossier({
+                        akte_id: null,
+                        is_demo_showcase: false,
+                        unser_zeichen: quickResult.parsed.unser_zeichen || '',
+                        unsere_firma: quickResult.parsed.unsere_firma || '',
+                        unser_ansprechpartner: '',
+                        unser_fax: '',
+                        aktenzeichen: quickResult.parsed.aktenzeichen || '',
+                        kontakt: quickResult.parsed.kontakt || quickResult.parsed.gegner_name || '',
+                        ansprechpartner: quickResult.parsed.ansprechpartner || '',
+                        gegner_fax: quickResult.parsed.gegner_fax || '',
+                        gegner_email: quickResult.parsed.gegner_email || '',
+                        thema: quickResult.parsed.thema || quickResult.fileName,
+                        frist_extern: quickResult.parsed.frist_extern || '',
+                        brief_entwurf: quickResult.parsed.brief_entwurf || quickResult.rawText.slice(0, 6000),
+                        raw_text: quickResult.rawText,
+                        mandanten_snapshot: Array.isArray(mandanten) ? mandanten : [],
+                        gegner_snapshot: Array.isArray(gegnerListe) ? gegnerListe : []
+                      });
+                      setIsWarRoomOpen(true);
+                    }}
+                    style={{
+                      background: theme.cardBg,
+                      color: theme.accent,
+                      border: `1px solid ${theme.accent}`,
+                      borderRadius: '6px',
+                      padding: '7px 12px',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Durch große 4-Stationen-Analyse laufen lassen
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
 
           {/* Einklappbares JSON-Feld exklusiv für Vollzugänge (Jens & Nico) */}
           {hasFullAccess && showOwnerJsonBox && (
