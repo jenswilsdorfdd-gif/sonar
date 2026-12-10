@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import Icon from '../Icon';
 
 export const PROTECTED_SYSTEM_DOMAINS = new Set([
   'sonar-hub.de',
@@ -208,18 +209,22 @@ export function InboundJunkActionButtons({
         disabled={disabled || Boolean(busyScope)}
         onClick={() => onToggleMenu(isMenuOpen ? null : mail.id)}
         style={{
-          background: isMenuOpen ? 'rgba(245, 158, 11, 0.16)' : 'transparent',
-          color: '#fb923c',
-          border: '1px solid rgba(251, 146, 60, 0.55)',
+          background: isMenuOpen ? theme.hintBg : 'transparent',
+          color: theme.complianceAccent,
+          border: `1px solid ${theme.hintBorder || theme.complianceAccent}`,
           borderRadius: '6px',
           padding: '7px 10px',
           fontSize: '12px',
           fontWeight: 'bold',
-          cursor: disabled || busyScope ? 'wait' : 'pointer'
+          cursor: disabled || busyScope ? 'wait' : 'pointer',
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '5px'
         }}
         title="Als Junk / Spam verschieben oder Absender dauerhaft stummschalten (0 KI-Scans)"
       >
-        {isMenuOpen ? '🚫 Junk ▲' : '🚫 Junk'}
+        <Icon name="trash" size={12} />
+        <span>{isMenuOpen ? 'Junk ▲' : 'Junk'}</span>
       </button>
 
       {isMenuOpen && (
@@ -228,7 +233,7 @@ export function InboundJunkActionButtons({
             padding: '9px 11px',
             borderRadius: '8px',
             background: theme.cardBg,
-            border: '1px solid rgba(251, 146, 60, 0.7)',
+            border: `1px solid ${theme.hintBorder || theme.complianceAccent}`,
             display: 'flex',
             flexDirection: 'column',
             gap: '6px',
@@ -261,7 +266,7 @@ export function InboundJunkActionButtons({
           >
             {busyScope === 'none'
               ? 'Verschiebe...'
-              : '🚫 Nur diese E-Mail in Junk verschieben'}
+              : 'Nur diese E-Mail in Junk verschieben'}
           </button>
 
           {/* Option 2: Exakte Absender-Adresse dauerhaft stummschalten */}
@@ -271,9 +276,9 @@ export function InboundJunkActionButtons({
               disabled={Boolean(busyScope)}
               onClick={() => triggerScope('sender')}
               style={{
-                background: 'rgba(249, 115, 22, 0.14)',
-                color: '#fb923c',
-                border: '1px solid rgba(249, 115, 22, 0.55)',
+                background: theme.hintBg,
+                color: theme.complianceAccent,
+                border: `1px solid ${theme.hintBorder || theme.complianceAccent}`,
                 borderRadius: '6px',
                 padding: '6px 9px',
                 fontSize: '11.5px',
@@ -285,14 +290,14 @@ export function InboundJunkActionButtons({
             >
               {busyScope === 'sender'
                 ? 'Schalte Absender stumm...'
-                : `🔇 Absender dauerhaft stummschalten (${info.emailClean})`}
+                : `Absender dauerhaft stummschalten (${info.emailClean})`}
             </button>
           ) : (
             <div style={{ fontSize: '11px', color: theme.textMuted }}>
               {info.isOwnAddress
-                ? '🛡️ Eigene Postfach-/Geschäftsadresse ist vor Selbstsperre geschützt.'
+                ? 'Eigene Postfach-/Geschäftsadresse ist vor Selbstsperre geschützt.'
                 : info.isProtectedSystem
-                  ? '🛡️ System-/Fax-Gateway-Adresse ist vor Sperre geschützt.'
+                  ? 'System-/Fax-Gateway-Adresse ist vor Sperre geschützt.'
                   : 'Keine sperrbare Absender-Adresse erkannt.'}
             </div>
           )}
@@ -304,9 +309,9 @@ export function InboundJunkActionButtons({
               disabled={Boolean(busyScope)}
               onClick={() => triggerScope('domain')}
               style={{
-                background: 'rgba(239, 68, 68, 0.12)',
-                color: '#f87171',
-                border: '1px solid rgba(239, 68, 68, 0.5)',
+                background: theme.warningBg,
+                color: theme.gegnerAccent,
+                border: `1px solid ${theme.warningBorder || theme.gegnerAccent}`,
                 borderRadius: '6px',
                 padding: '6px 9px',
                 fontSize: '11.5px',
@@ -317,7 +322,7 @@ export function InboundJunkActionButtons({
             >
               {busyScope === 'domain'
                 ? 'Schalte Domain stumm...'
-                : `🌐 Ganze Domain stummschalten (${info.domainRule})`}
+                : `Ganze Domain stummschalten (${info.domainRule})`}
             </button>
           ) : (
             info.isFreemailDomain && (
@@ -330,7 +335,7 @@ export function InboundJunkActionButtons({
                   background: theme.inputBg
                 }}
               >
-                🛡️ Freemail-Schutz: <strong>{info.domainRule}</strong> wird nicht pauschal gesperrt, damit echte Mandanten-/Geschäftsmails frei bleiben.
+                Freemail-Schutz: <strong>{info.domainRule}</strong> wird nicht pauschal gesperrt, damit echte Mandanten-/Geschäftsmails frei bleiben.
               </div>
             )
           )}
@@ -373,8 +378,8 @@ export function InboundJunkRestoreActions({
         disabled={disabled || isRestoring}
         onClick={() => handleRestore(true)}
         style={{
-          background: '#10b981',
-          color: '#000000',
+          background: theme.accent,
+          color: theme.bg === '#121722' || theme.bg === '#020617' ? '#0B1329' : '#FFFFFF',
           border: 'none',
           borderRadius: '6px',
           padding: '7px 11px',
@@ -423,8 +428,8 @@ export function InboundJunkRestoreActions({
           onClick={() => onDiscardPermanently(mail)}
           style={{
             background: 'transparent',
-            color: '#f87171',
-            border: '1px solid rgba(239, 68, 68, 0.5)',
+            color: theme.gegnerAccent,
+            border: `1px solid ${theme.warningBorder || theme.gegnerAccent}`,
             borderRadius: '6px',
             padding: '7px 10px',
             fontSize: '11.5px',
@@ -528,7 +533,7 @@ export function InboundBlocklistManagerPanel({
         padding: '12px 14px',
         borderRadius: '8px',
         background: theme.inputBg,
-        border: '1px solid rgba(251, 146, 60, 0.65)',
+        border: `1px solid ${theme.hintBorder || theme.complianceAccent}`,
         textAlign: 'left',
         display: 'flex',
         flexDirection: 'column',
@@ -537,11 +542,12 @@ export function InboundBlocklistManagerPanel({
       }}
     >
       <div>
-        <strong style={{ color: theme.textMain, fontSize: '12.5px' }}>
-          🔇 Absender- &amp; Domain-Blockliste ({summary.totalUniqueRules} aktiv • 0 KI-Scans)
+        <strong style={{ color: theme.textMain, fontSize: '12.5px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+          <Icon name="shield" size={14} style={{ color: theme.complianceAccent, flexShrink: 0 }} />
+          <span>Absender- &amp; Domain-Blockliste ({summary.totalUniqueRules} aktiv • 0 KI-Scans)</span>
         </strong>
         <div style={{ color: theme.textMuted, marginTop: '2px' }}>
-          Neue E-Mails stummgeschalteter Absender landen verlustfrei und ohne Benachrichtigung direkt im Reiter „🚫 Junk / Spam“ und können jederzeit wiederhergestellt werden.
+          Neue E-Mails stummgeschalteter Absender landen verlustfrei und ohne Benachrichtigung direkt im Reiter „Junk / Spam“ und können jederzeit wiederhergestellt werden.
         </div>
       </div>
 
@@ -594,8 +600,8 @@ export function InboundBlocklistManagerPanel({
           type="submit"
           disabled={!ruleInput.trim() || isSubmitting}
           style={{
-            background: '#fb923c',
-            color: '#000000',
+            background: theme.complianceAccent,
+            color: '#FFFFFF',
             border: 'none',
             borderRadius: '6px',
             padding: '6px 13px',
@@ -634,14 +640,18 @@ export function InboundBlocklistManagerPanel({
                   gap: '6px',
                   background: theme.cardBg,
                   border: `1px solid ${
-                    item.isDomain ? 'rgba(239, 68, 68, 0.55)' : 'rgba(251, 146, 60, 0.55)'
+                    item.isDomain ? (theme.warningBorder || theme.gegnerAccent) : (theme.hintBorder || theme.complianceAccent)
                   }`,
                   borderRadius: '999px',
                   padding: '3px 10px',
                   fontSize: '11.5px'
                 }}
               >
-                <span>{item.isDomain ? '🌐' : '🔇'}</span>
+                <Icon
+                  name={item.isDomain ? 'alert' : 'shield'}
+                  size={12}
+                  style={{ color: item.isDomain ? theme.gegnerAccent : theme.complianceAccent, flexShrink: 0 }}
+                />
                 <strong style={{ fontFamily: 'monospace', color: theme.textMain }}>
                   {item.rule}
                 </strong>
@@ -657,7 +667,7 @@ export function InboundBlocklistManagerPanel({
                   style={{
                     background: 'transparent',
                     border: 'none',
-                    color: '#10b981',
+                    color: theme.accent,
                     fontWeight: 800,
                     fontSize: '11.5px',
                     cursor: isRemoving ? 'wait' : 'pointer',
