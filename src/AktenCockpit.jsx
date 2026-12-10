@@ -24,6 +24,7 @@ import AktenListe from './AktenListe';
 import AktenFormular from './AktenFormular';
 import AktenModals from './AktenModals';
 import InboundPosteingang from './InboundPosteingang';
+import LocalScannerBridge from './LocalScannerBridge';
 import { supabase } from './supabaseClient';
 
 export default function AktenCockpit({
@@ -1091,6 +1092,19 @@ export default function AktenCockpit({
             {webScanStatus}
           </span>
         )}
+
+        {/* --- 1-KNOPF LOKALER SCAN-ORDNER-WATCHER & SCANNER-LEITFADEN (STUFE 6.3 SPUR A) --- */}
+        <LocalScannerBridge
+          theme={theme}
+          btnTextColor={btnTextColor}
+          isBusy={webScanLaedt || laedt}
+          hasActiveFormPayload={hasActiveFormPayload}
+          onDetectedFile={async (pdfFile) => {
+            setIsFormOpen(true);
+            await handleWebScannerIngest([pdfFile]);
+          }}
+          showToast={showToast}
+        />
 
         {/* Einklappbares JSON-Feld exklusiv für Vollzugänge (Jens & Nico) */}
         {hasFullAccess && showOwnerJsonBox && (
