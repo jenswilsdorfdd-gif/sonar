@@ -40,9 +40,9 @@ export default function Dashboard({ session }) {
   const [maintenanceActive, setMaintenanceActive] = useState(false);
   const [maintenanceMessage, setMaintenanceMessage] = useState('');
 
-  // --- GLOBALES ROUTING & THEME (STUFE 6.4a: TAGES-STARTSEITE 'start' VORGESCHALTET VOR 'akten') ---
+  // --- GLOBALES ROUTING & THEME (STUFE 6.4a/6.4b: TAGES-STARTSEITE 'start' & RUHIGER LIGHT-MODE ALS STANDARD) ---
   const [activeTab, setActiveTab] = useState('start');
-  const [isDarkMode, setIsDarkMode] = useState(true);
+  const [isDarkMode, setIsDarkMode] = useState(false);
   const [resetLoading, setResetLoading] = useState(false);
 
   // --- LIVE-BEDIENHILFE (2/3 DESKTOP-DOCK & SMARTPHONE "i"-BADGES) ---
@@ -366,96 +366,125 @@ export default function Dashboard({ session }) {
     }
   };
 
-  // --- THEME-ENGINE ---
+  // --- STUFE 6.4b THEME-ENGINE: RUHIGE SONAR-2-FARBEN-ARCHITEKTUR (NAVY/BLAU + ORANGE WARNUNG, ROT NUR GEFAHR) ---
+  // Light Mode: Augenschonendes warmes Papier-Weiß (#F4F3EE / #FDFCF9 statt grellem #FFFFFF) angelehnt an sonar-hub.de
+  // Dark Mode: Ruhiges Schiefer-Anthrazit (#121722 / #1B2230) ohne Neon-Glühen
   const theme = isDarkMode ? {
-    bg: '#020617', cardBg: '#0f172a', border: '#1e293b', textMain: '#ffffff', textMuted: '#94a3b8',
-    accent: '#00e5ff', accentHover: '#00b8cc', tresorAccent: '#2dd4bf', tresorBg: 'rgba(45, 212, 191, 0.1)',
-    complianceAccent: '#f59e0b', complianceBg: 'rgba(245, 158, 11, 0.1)',
-    wissenAccent: '#a855f7', wissenBg: 'rgba(168, 85, 247, 0.1)',
-    gegnerAccent: '#f43f5e', gegnerBg: 'rgba(244, 63, 94, 0.1)',
-    inputBg: '#020617', inputBorder: '#334155', warningBg: 'rgba(244, 63, 94, 0.1)', warningBorder: '#f43f5e',
-    warningText: '#fda4af', hintBg: 'rgba(250, 204, 21, 0.1)', hintBorder: '#facc15', hintText: '#fef08a',
-    cardItemBg: 'rgba(15, 23, 42, 0.7)'
+    bg: '#121722',
+    cardBg: '#1B2230',
+    border: '#2D3748',
+    textMain: '#E8ECF2',
+    textMuted: '#94A3B8',
+    accent: '#38BDF8',
+    accentHover: '#0EA5E9',
+    accentSoft: 'rgba(56, 189, 248, 0.12)',
+    tresorAccent: '#38BDF8',
+    tresorBg: 'rgba(56, 189, 248, 0.10)',
+    complianceAccent: '#F97316',
+    complianceBg: 'rgba(249, 115, 22, 0.12)',
+    wissenAccent: '#38BDF8',
+    wissenBg: 'rgba(56, 189, 248, 0.10)',
+    gegnerAccent: '#EF4444',
+    gegnerBg: 'rgba(239, 68, 68, 0.12)',
+    inputBg: '#141A26',
+    inputBorder: '#334155',
+    warningBg: 'rgba(239, 68, 68, 0.12)',
+    warningBorder: '#EF4444',
+    warningText: '#FCA5A5',
+    hintBg: 'rgba(249, 115, 22, 0.10)',
+    hintBorder: '#F97316',
+    hintText: '#FED7AA',
+    cardItemBg: '#1E2636'
   } : {
-    bg: '#f8fafc', cardBg: '#ffffff', border: '#e2e8f0', textMain: '#0f172a', textMuted: '#64748b',
-    accent: '#0284c7', accentHover: '#0369a1', tresorAccent: '#0f766e', tresorBg: '#f0fdfa',
-    complianceAccent: '#d97706', complianceBg: '#fffbeb',
-    wissenAccent: '#7e22ce', wissenBg: '#faf5ff',
-    gegnerAccent: '#e11d48', gegnerBg: '#fff1f2',
-    inputBg: '#f8fafc', inputBorder: '#cbd5e1', warningBg: '#fff1f2', warningBorder: '#e11d48',
-    warningText: '#be123c', hintBg: '#fefce8', hintBorder: '#fde047', hintText: '#854d0e',
-    cardItemBg: '#ffffff'
+    bg: '#F4F3EE',
+    cardBg: '#FDFCF9',
+    border: '#D5D9E0',
+    textMain: '#0B1329',
+    textMuted: '#475569',
+    accent: '#0F3D6E',
+    accentHover: '#0B2B4E',
+    accentSoft: '#EBF4FC',
+    tresorAccent: '#0F3D6E',
+    tresorBg: '#EBF4FC',
+    complianceAccent: '#C2410C',
+    complianceBg: '#FFF7ED',
+    wissenAccent: '#0F3D6E',
+    wissenBg: '#EBF4FC',
+    gegnerAccent: '#DC2626',
+    gegnerBg: '#FEF2F2',
+    inputBg: '#F9F8F4',
+    inputBorder: '#CBD5E1',
+    warningBg: '#FEF2F2',
+    warningBorder: '#DC2626',
+    warningText: '#991B1B',
+    hintBg: '#FFF7ED',
+    hintBorder: '#FDBA74',
+    hintText: '#9A3412',
+    cardItemBg: '#FDFCF9'
   };
 
-  const getLogoColor = () => {
-    switch (activeTab) {
-      case 'wissen': return theme.wissenAccent;
-      case 'tresor': return theme.tresorAccent;
-      case 'compliance': return theme.complianceAccent;
-      case 'gegner': return theme.gegnerAccent;
-      default: return theme.accent;
-    }
-  };
-
-  const activeColor = getLogoColor();
-
-  // --- DYNAMISCHE REITER-FARBE FÜR DIE HEADER-FUNKTIONSBUTTONS ---
-  const headerActionColor = activeTab === 'gegner'
-    ? (isDarkMode ? '#94a3b8' : '#64748b')
-    : activeColor;
-
-  const getInvertedTextForFill = () => {
-    if (activeTab === 'gegner') {
-      return isDarkMode ? '#020617' : '#ffffff';
-    }
-    if (!isDarkMode) {
-      return '#ffffff';
-    }
-    return '#020617';
-  };
+  // Einheitliche ruhige Markenfarbe über alle Reiter (keine wechselnden Regenbogen-Farben mehr)
+  const activeColor = theme.accent;
 
   const getHeaderActionPillStyle = (isActive) => ({
-    background: isActive ? headerActionColor : 'transparent',
-    color: isActive ? getInvertedTextForFill() : headerActionColor,
-    border: `1px solid ${headerActionColor}`,
-    padding: isMobile ? '8px 12px' : '8px 16px',
-    borderRadius: '30px',
+    background: isActive ? theme.accent : theme.cardBg,
+    color: isActive ? (isDarkMode ? '#0B1329' : '#FFFFFF') : theme.textMain,
+    border: `1px solid ${isActive ? theme.accent : theme.border}`,
+    padding: isMobile ? '7px 11px' : '7px 14px',
+    borderRadius: '8px',
     cursor: 'pointer',
     display: 'flex',
     alignItems: 'center',
-    gap: isMobile ? '5px' : '8px',
-    fontWeight: 'bold',
+    gap: isMobile ? '5px' : '7px',
+    fontWeight: 700,
     fontSize: '13px',
     lineHeight: 1.2,
-    transition: 'all 0.22s ease'
+    transition: 'background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease'
   });
 
   const getHeaderDangerPillStyle = (isBusy = false) => ({
-    background: 'transparent',
+    background: theme.cardBg,
     color: theme.gegnerAccent,
-    border: `1px solid ${theme.gegnerAccent}`,
-    padding: isMobile ? '8px 12px' : '8px 16px',
-    borderRadius: '30px',
+    border: `1px solid ${isDarkMode ? 'rgba(239, 68, 68, 0.55)' : '#FCA5A5'}`,
+    padding: isMobile ? '7px 11px' : '7px 14px',
+    borderRadius: '8px',
     cursor: isBusy ? 'wait' : 'pointer',
     display: 'flex',
     alignItems: 'center',
-    gap: isMobile ? '0' : '8px',
-    fontWeight: 'bold',
+    gap: isMobile ? '0' : '7px',
+    fontWeight: 700,
     fontSize: '13px',
     lineHeight: 1.2,
-    transition: 'all 0.22s ease'
+    transition: 'background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease'
+  });
+
+  const getNavTabStyle = (isActive) => ({
+    flex: isMobile ? '1 1 calc(50% - 8px)' : '1 1 115px',
+    padding: isMobile ? '11px 10px' : '12px 14px',
+    fontSize: isMobile ? '12.5px' : '13.5px',
+    fontWeight: isActive ? 800 : 700,
+    borderRadius: '10px',
+    border: isActive ? `2px solid ${theme.accent}` : `1px solid ${theme.border}`,
+    cursor: 'pointer',
+    background: isActive ? theme.accentSoft : theme.cardBg,
+    color: isActive ? (isDarkMode ? '#E8ECF2' : theme.accent) : theme.textMuted,
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    gap: '6px',
+    transition: 'background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease'
   });
 
   const footerLinkStyle = {
     background: 'transparent',
     border: 'none',
-    color: activeColor,
+    color: theme.accent,
     cursor: 'pointer',
     fontSize: '12px',
-    fontWeight: 'bold',
+    fontWeight: 700,
     padding: 0,
     textDecoration: 'underline',
-    transition: 'color 0.25s ease'
+    transition: 'color 0.15s ease'
   };
 
   useEffect(() => {
@@ -467,27 +496,56 @@ export default function Dashboard({ session }) {
       document.head.appendChild(styleTag);
     }
     styleTag.innerHTML = `
-      html, body, #root { margin: 0 !important; padding: 0 !important; width: 100% !important; min-height: 100vh !important; background-color: ${theme.bg} !important; overflow-x: hidden !important; }
+      html, body, #root {
+        margin: 0 !important;
+        padding: 0 !important;
+        width: 100% !important;
+        min-height: 100vh !important;
+        background-color: ${theme.bg} !important;
+        color: ${theme.textMain};
+        font-family: 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+        overflow-x: hidden !important;
+      }
       * { box-sizing: border-box !important; }
       input::-webkit-calendar-picker-indicator { cursor: pointer; opacity: 0.6; transition: 0.2s; }
       input::-webkit-calendar-picker-indicator:hover { opacity: 1; }
       @keyframes slideInRight { from { opacity: 0; transform: translateX(100%); } to { opacity: 1; transform: translateX(0); } }
       @keyframes fadeOut { from { opacity: 1; transform: translateX(0); } to { opacity: 0; transform: translateX(100%); } }
 
+      .sonar-pill-btn:hover:not(:disabled) {
+        background-color: ${theme.accentSoft} !important;
+        border-color: ${theme.accent} !important;
+        color: ${isDarkMode ? '#E8ECF2' : theme.accent} !important;
+      }
+      .sonar-pill-btn-active:hover:not(:disabled) {
+        background-color: ${theme.accentHover} !important;
+        border-color: ${theme.accentHover} !important;
+      }
+      .sonar-danger-btn:hover:not(:disabled) {
+        background-color: ${theme.gegnerAccent} !important;
+        border-color: ${theme.gegnerAccent} !important;
+        color: #FFFFFF !important;
+      }
+      .sonar-nav-tab:hover {
+        background-color: ${theme.accentSoft} !important;
+        border-color: ${theme.accent} !important;
+        color: ${isDarkMode ? '#E8ECF2' : theme.accent} !important;
+      }
+
       .sonar-skip-link {
         position: fixed;
         top: -120px;
         left: 16px;
         z-index: 10200;
-        background: #0f172a;
-        color: #ffffff;
-        border: 2px solid #00e5ff;
+        background: #0B1329;
+        color: #FFFFFF;
+        border: 2px solid #38BDF8;
         padding: 10px 16px;
         border-radius: 8px;
         font-size: 13.5px;
         font-weight: 800;
         text-decoration: none;
-        box-shadow: 0 10px 25px rgba(0, 0, 0, 0.6);
+        box-shadow: 0 10px 25px rgba(11, 19, 41, 0.35);
         transition: top 0.15s ease;
       }
       .sonar-skip-link:focus,
@@ -496,13 +554,13 @@ export default function Dashboard({ session }) {
       }
 
       .header-btn {
-        padding: 8px 16px !important;
-        gap: 8px !important;
+        padding: 7px 14px !important;
+        gap: 7px !important;
       }
 
       @media (max-width: 850px) {
         .header-btn {
-          padding: 8px 12px !important;
+          padding: 7px 11px !important;
           gap: 0 !important;
         }
         .header-btn-text {
@@ -512,7 +570,7 @@ export default function Dashboard({ session }) {
     `;
 
     return () => { if (styleTag) document.head.removeChild(styleTag); };
-  }, [isDarkMode, theme.bg]);
+  }, [isDarkMode, theme.bg, theme.textMain, theme.accent, theme.accentHover, theme.accentSoft, theme.gegnerAccent]);
 
   const ladeDaten = async () => {
     if (!session?.user?.id) return;
@@ -685,7 +743,7 @@ export default function Dashboard({ session }) {
 
   if (approvalChecking || gateState.checking) {
     return (
-      <div style={{ minHeight: '100vh', background: '#020617', color: '#94a3b8', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '14px', fontWeight: 'bold' }}>
+      <div style={{ minHeight: '100vh', background: theme.bg, color: theme.textMuted, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '14px', fontWeight: 700 }}>
         Prüfe Zugangs- &amp; Sicherheits-Freigabe...
       </div>
     );
@@ -697,10 +755,10 @@ export default function Dashboard({ session }) {
 
   if (approvalDenied) {
     return (
-      <div style={{ minHeight: '100vh', background: '#020617', color: '#ffffff', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px', textAlign: 'center' }}>
-        <div style={{ maxWidth: '460px', background: '#0f172a', border: '1px solid #f43f5e', borderRadius: '14px', padding: '28px' }}>
-          <h3 style={{ margin: '0 0 10px 0', color: '#fda4af' }}>Testzugang noch nicht freigeschaltet</h3>
-          <p style={{ margin: 0, fontSize: '13.5px', color: '#cbd5e1', lineHeight: '1.5' }}>
+      <div style={{ minHeight: '100vh', background: theme.bg, color: theme.textMain, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px', textAlign: 'center' }}>
+        <div style={{ maxWidth: '460px', background: theme.cardBg, border: `1px solid ${theme.gegnerAccent}`, borderRadius: '14px', padding: '28px' }}>
+          <h3 style={{ margin: '0 0 10px 0', color: theme.gegnerAccent }}>Testzugang noch nicht freigeschaltet</h3>
+          <p style={{ margin: 0, fontSize: '13.5px', color: theme.textMuted, lineHeight: '1.5' }}>
             Für diese E-Mail-Adresse liegt aktuell keine aktive Freischaltung vor. Sie werden zur Anmeldeseite zurückgeleitet.
           </p>
         </div>
@@ -735,14 +793,14 @@ export default function Dashboard({ session }) {
 
   if (isDemoUser && disclaimerRequired) {
     return (
-      <div style={{ minHeight: '100vh', background: '#020617', color: '#ffffff', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px', fontFamily: 'system-ui, -apple-system, sans-serif' }}>
-        <div style={{ maxWidth: '620px', width: '100%', background: '#0f172a', border: '2px solid #f59e0b', borderRadius: '16px', padding: isMobile ? '22px 18px' : '32px 30px', boxShadow: '0 24px 60px rgba(0,0,0,0.75)', textAlign: 'left', display: 'flex', flexDirection: 'column', gap: '18px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', color: '#fbbf24', fontWeight: 900, fontSize: '16px', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+      <div style={{ minHeight: '100vh', background: theme.bg, color: theme.textMain, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px', fontFamily: 'system-ui, -apple-system, sans-serif' }}>
+        <div style={{ maxWidth: '620px', width: '100%', background: theme.cardBg, border: `2px solid ${theme.complianceAccent}`, borderRadius: '16px', padding: isMobile ? '22px 18px' : '32px 30px', boxShadow: '0 16px 40px rgba(11, 19, 41, 0.14)', textAlign: 'left', display: 'flex', flexDirection: 'column', gap: '18px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', color: theme.complianceAccent, fontWeight: 900, fontSize: '16px', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
             <Icon name="alert" size={22} />
             <span>Verbindliche Nutzungs-, Datenschutz- &amp; Testbedingungen (Erst-Login)</span>
           </div>
 
-          <div style={{ fontSize: '13.5px', color: '#e2e8f0', lineHeight: '1.6', display: 'flex', flexDirection: 'column', gap: '10px', background: '#020617', padding: '16px', borderRadius: '10px', border: '1px solid #1e293b' }}>
+          <div style={{ fontSize: '13.5px', color: theme.textMain, lineHeight: '1.6', display: 'flex', flexDirection: 'column', gap: '10px', background: theme.inputBg, padding: '16px', borderRadius: '10px', border: `1px solid ${theme.border}` }}>
             <div>
               <strong>1. Kein Upload ungeschwärzter Echtdaten Dritter:</strong> Im kostenfreien Test- und Demonstrationsbetrieb dürfen ausschließlich anonymisierte/geschwärzte Musterdokumente oder eigene Testdaten verwendet werden. Das Hochladen fremder personenbezogener Echtdaten, besonderer Kategorien nach Art. 9 DSGVO oder dem Berufs-/Steuergeheimnis (§ 203 StGB, § 30 AO) unterliegender Mandantendaten ohne ausdrückliche Rechtsgrundlage ist untersagt.
             </div>
@@ -754,12 +812,12 @@ export default function Dashboard({ session }) {
             </div>
           </div>
 
-          <label style={{ display: 'flex', alignItems: 'flex-start', gap: '12px', padding: '12px 14px', borderRadius: '10px', background: disclaimerChecked ? 'rgba(16, 185, 129, 0.12)' : 'rgba(245, 158, 11, 0.1)', border: disclaimerChecked ? '1px solid #10b981' : '1px solid #f59e0b', cursor: 'pointer', fontSize: '13px', fontWeight: 'bold', lineHeight: '1.5', color: '#ffffff' }}>
+          <label style={{ display: 'flex', alignItems: 'flex-start', gap: '12px', padding: '12px 14px', borderRadius: '10px', background: disclaimerChecked ? theme.accentSoft : theme.hintBg, border: disclaimerChecked ? `1px solid ${theme.accent}` : `1px solid ${theme.hintBorder}`, cursor: 'pointer', fontSize: '13px', fontWeight: 700, lineHeight: '1.5', color: theme.textMain }}>
             <input
               type="checkbox"
               checked={disclaimerChecked}
               onChange={(e) => setDisclaimerChecked(e.target.checked)}
-              style={{ marginTop: '3px', width: '18px', height: '18px', accentColor: '#10b981', cursor: 'pointer', flexShrink: 0 }}
+              style={{ marginTop: '3px', width: '18px', height: '18px', accentColor: theme.accent, cursor: 'pointer', flexShrink: 0 }}
             />
             <span>
               Ich habe die obenstehenden Datenschutz-, Geheimhaltungs- und Haftungsbedingungen gelesen, akzeptiere diese verbindlich und bestätige, im Testbetrieb keine ungeschwärzten geschützten Echtdaten Dritter hochzuladen.
@@ -770,7 +828,7 @@ export default function Dashboard({ session }) {
             <button
               type="button"
               onClick={handleLogout}
-              style={{ background: 'transparent', border: '1px solid #334155', color: '#94a3b8', padding: '11px 16px', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold', fontSize: '13px' }}
+              style={{ background: 'transparent', border: `1px solid ${theme.border}`, color: theme.textMuted, padding: '11px 16px', borderRadius: '8px', cursor: 'pointer', fontWeight: 700, fontSize: '13px' }}
             >
               Abbrechen &amp; abmelden
             </button>
@@ -780,13 +838,13 @@ export default function Dashboard({ session }) {
               disabled={!disclaimerChecked || disclaimerSaving}
               onClick={handleAcceptDemoDisclaimer}
               style={{
-                background: disclaimerChecked ? '#10b981' : '#1e293b',
-                color: disclaimerChecked ? '#020617' : '#64748b',
+                background: disclaimerChecked ? theme.accent : theme.border,
+                color: disclaimerChecked ? (isDarkMode ? '#0B1329' : '#FFFFFF') : theme.textMuted,
                 border: 'none',
                 padding: '12px 22px',
                 borderRadius: '8px',
                 cursor: disclaimerChecked && !disclaimerSaving ? 'pointer' : 'not-allowed',
-                fontWeight: 900,
+                fontWeight: 800,
                 fontSize: '13.5px',
                 flex: isMobile ? '1 1 100%' : '0 0 auto'
               }}
@@ -819,7 +877,8 @@ export default function Dashboard({ session }) {
         justifyContent: desktopSplitActive ? 'space-between' : 'center',
         width: '100%',
         minHeight: '100vh',
-        position: 'relative'
+        position: 'relative',
+        backgroundColor: theme.bg
       }}
     >
       {/* --- BARRIEREFREIER DIREKT-SPRUNGLINK ZUM ARBEITSBEREICH (WCAG 2.4.1) --- */}
@@ -895,10 +954,10 @@ export default function Dashboard({ session }) {
             pointerEvents: 'auto',
             background: theme.cardBg,
             color: theme.textMain,
-            borderLeft: `5px solid ${t.type === 'success' ? '#10b981' : t.type === 'error' ? theme.gegnerAccent : theme.hintBorder}`,
+            borderLeft: `5px solid ${t.type === 'success' ? theme.accent : t.type === 'error' ? theme.gegnerAccent : theme.complianceAccent}`,
             padding: '14px 18px',
             borderRadius: '8px',
-            boxShadow: isDarkMode ? '0 10px 25px rgba(0,0,0,0.5)' : '0 10px 25px rgba(0,0,0,0.15)',
+            boxShadow: isDarkMode ? '0 10px 25px rgba(0,0,0,0.45)' : '0 8px 22px rgba(11,19,41,0.12)',
             display: 'flex',
             alignItems: 'center',
             gap: '12px',
@@ -908,8 +967,8 @@ export default function Dashboard({ session }) {
             border: `1px solid ${theme.border}`,
             animation: t.fadingOut ? 'fadeOut 0.3s forwards' : 'slideInRight 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275)'
           }}>
-            <div style={{ color: t.type === 'success' ? '#10b981' : t.type === 'error' ? theme.gegnerAccent : theme.hintBorder, flexShrink: 0 }}>
-              <Icon name={t.type === 'success' ? 'check' : t.type === 'error' ? 'x' : 'alert'} size={22} />
+            <div style={{ color: t.type === 'success' ? theme.accent : t.type === 'error' ? theme.gegnerAccent : theme.complianceAccent, flexShrink: 0 }}>
+              <Icon name={t.type === 'success' ? 'check' : t.type === 'error' ? 'x' : 'alert'} size={20} />
             </div>
             <div style={{ fontSize: '13.5px', whiteSpace: 'pre-wrap', lineHeight: '1.4', textAlign: 'left' }}>{t.message}</div>
           </div>
@@ -940,10 +999,21 @@ export default function Dashboard({ session }) {
         }}
       >
 
-        {/* --- HEADER: DURCHGÄNGIG REITER-KONSISTENTES OUTLINE-/AKTIV-PANEL --- */}
-        <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', flexWrap: 'wrap', gap: '10px' }}>
-          <h1 style={{ margin: 0, color: theme.textMain, fontSize: isMobile ? '20px' : '24px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <Icon name="signal" size={24} style={{ color: activeColor, transition: 'color 0.3s ease' }} /> SONAR COCKPIT
+        {/* --- HEADER: RUHIGE, EINHEITLICHE SONAR-KOPFZEILE --- */}
+        <header
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            marginBottom: '18px',
+            paddingBottom: '14px',
+            borderBottom: `1px solid ${theme.border}`,
+            flexWrap: 'wrap',
+            gap: '10px'
+          }}
+        >
+          <h1 style={{ margin: 0, color: theme.textMain, fontSize: isMobile ? '19px' : '22px', fontWeight: 800, letterSpacing: '0.01em', display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <Icon name="signal" size={23} style={{ color: activeColor }} /> SONAR COCKPIT
           </h1>
 
           <div role="toolbar" aria-label="Cockpit-Schnellfunktionen" style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -952,13 +1022,14 @@ export default function Dashboard({ session }) {
             <button
               type="button"
               data-sonar-help-ignore="true"
+              className={isHelpOpen ? 'sonar-pill-btn-active' : 'sonar-pill-btn'}
               aria-pressed={isHelpOpen}
               aria-label={isHelpOpen ? 'Interaktive Live-Bedienhilfe ausschalten' : 'Interaktive Live-Bedienhilfe einschalten'}
               title={isHelpOpen ? 'Interaktive Live-Bedienhilfe ausschalten' : 'Interaktive Live-Bedienhilfe einschalten'}
               onClick={() => setIsHelpOpen(!isHelpOpen)}
               style={getHeaderActionPillStyle(isHelpOpen)}
             >
-              <Icon name="bulb" size={18} />
+              <Icon name="bulb" size={17} />
               <span>{isMobile ? (isHelpOpen ? 'Hilfe AN' : 'Hilfe') : (isHelpOpen ? 'Live-Hilfe aktiv' : 'Live-Hilfe')}</span>
             </button>
 
@@ -967,13 +1038,14 @@ export default function Dashboard({ session }) {
               <button
                 type="button"
                 data-help="header_demo_reset"
+                className="sonar-danger-btn"
                 aria-label="Alle eigenen Test-Daten und Dokumente dieses Demo-Zugangs löschen"
                 title="Alle eigenen Test-Daten und Dokumente dieses Demo-Zugangs löschen"
                 disabled={resetLoading}
                 onClick={handleDemoReset}
                 style={getHeaderDangerPillStyle(resetLoading)}
               >
-                <Icon name="trash" size={18} />
+                <Icon name="trash" size={17} />
                 {!isMobile && <span>{resetLoading ? 'Bereinige...' : 'Demo zurücksetzen'}</span>}
               </button>
             )}
@@ -983,6 +1055,7 @@ export default function Dashboard({ session }) {
               <button
                 type="button"
                 data-sonar-help-ignore="true"
+                className={isCheckupOpen ? 'sonar-pill-btn-active' : 'sonar-pill-btn'}
                 aria-pressed={isCheckupOpen}
                 aria-label="System-Check-up und Funktionskontroll-Protokolle öffnen"
                 title="7-Säulen System-Check-up & Art.-32-DSGVO-Prüfprotokolle öffnen"
@@ -990,28 +1063,24 @@ export default function Dashboard({ session }) {
                 style={{
                   ...getHeaderActionPillStyle(isCheckupOpen),
                   position: 'relative',
-                  gap: isMobile ? '0' : '8px'
+                  gap: isMobile ? '0' : '7px'
                 }}
               >
-                <Icon name="shield" size={18} />
+                <Icon name="shield" size={17} />
                 {!isMobile && <span>Check-up</span>}
                 {latestCheckStatus && (
                   <span
                     aria-hidden="true"
                     style={{
-                      width: '9px',
-                      height: '9px',
+                      width: '8px',
+                      height: '8px',
                       borderRadius: '999px',
                       background:
                         latestCheckStatus === 'kritisch'
-                          ? '#ef4444'
+                          ? '#DC2626'
                           : latestCheckStatus === 'warnung'
-                          ? '#f59e0b'
-                          : '#10b981',
-                      boxShadow:
-                        latestCheckStatus === 'kritisch'
-                          ? '0 0 8px rgba(239, 68, 68, 0.85)'
-                          : 'none',
+                          ? '#C2410C'
+                          : '#16A34A',
                       flexShrink: 0
                     }}
                   />
@@ -1023,6 +1092,7 @@ export default function Dashboard({ session }) {
             <button
               type="button"
               data-sonar-help-ignore="true"
+              className={isSupportOpen ? 'sonar-pill-btn-active' : 'sonar-pill-btn'}
               aria-pressed={isSupportOpen}
               aria-label={
                 supportUnreadCount > 0
@@ -1038,10 +1108,10 @@ export default function Dashboard({ session }) {
               style={{
                 ...getHeaderActionPillStyle(isSupportOpen),
                 position: 'relative',
-                gap: isMobile ? '0' : '8px'
+                gap: isMobile ? '0' : '7px'
               }}
             >
-              <Icon name="support" size={18} />
+              <Icon name="support" size={17} />
               {!isMobile && <span>Support</span>}
               {supportUnreadCount > 0 && (
                 <span
@@ -1050,18 +1120,17 @@ export default function Dashboard({ session }) {
                     position: 'absolute',
                     top: '-6px',
                     right: '-5px',
-                    minWidth: '20px',
-                    height: '20px',
-                    padding: '0 6px',
+                    minWidth: '19px',
+                    height: '19px',
+                    padding: '0 5px',
                     borderRadius: '999px',
-                    background: '#ef4444',
-                    color: '#ffffff',
+                    background: '#DC2626',
+                    color: '#FFFFFF',
                     fontSize: '11px',
-                    fontWeight: 900,
+                    fontWeight: 800,
                     display: 'inline-flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    boxShadow: '0 2px 8px rgba(239, 68, 68, 0.6)',
                     lineHeight: 1
                   }}
                 >
@@ -1074,6 +1143,7 @@ export default function Dashboard({ session }) {
             <button
               type="button"
               data-sonar-help-ignore="true"
+              className={isSecurityOpen ? 'sonar-pill-btn-active' : 'sonar-pill-btn'}
               aria-pressed={isSecurityOpen}
               aria-label={
                 hasActiveSupportGrant
@@ -1089,20 +1159,19 @@ export default function Dashboard({ session }) {
               style={{
                 ...getHeaderActionPillStyle(isSecurityOpen),
                 position: 'relative',
-                gap: isMobile ? '0' : '8px'
+                gap: isMobile ? '0' : '7px'
               }}
             >
-              <Icon name="shield" size={18} />
+              <Icon name="shield" size={17} />
               {!isMobile && <span>Sicherheit</span>}
               {hasActiveSupportGrant && (
                 <span
                   aria-hidden="true"
                   style={{
-                    width: '9px',
-                    height: '9px',
+                    width: '8px',
+                    height: '8px',
                     borderRadius: '999px',
-                    background: '#f59e0b',
-                    boxShadow: '0 0 8px rgba(245, 158, 11, 0.85)',
+                    background: theme.complianceAccent,
                     flexShrink: 0
                   }}
                 />
@@ -1113,34 +1182,36 @@ export default function Dashboard({ session }) {
             <button
               type="button"
               data-help="header_theme_toggle"
-              aria-pressed={!isDarkMode}
-              aria-label={isDarkMode ? 'Hellen Kontrastmodus (Light Mode) aktivieren' : 'Dunklen Kontrastmodus (Dark Mode) aktivieren'}
+              className="sonar-pill-btn"
+              aria-pressed={isDarkMode}
+              aria-label={isDarkMode ? 'Hellen Papier-Modus (Light Mode) aktivieren' : 'Dunklen Modus (Dark Mode) aktivieren'}
               title={isDarkMode ? 'Light Mode aktivieren' : 'Dark Mode aktivieren'}
               onClick={() => setIsDarkMode(!isDarkMode)}
               style={{
-                ...getHeaderActionPillStyle(!isDarkMode),
-                gap: isMobile ? '0' : '8px'
+                ...getHeaderActionPillStyle(false),
+                gap: isMobile ? '0' : '7px'
               }}
             >
-              <Icon name={isDarkMode ? 'sun' : 'moon'} size={18} />
+              <Icon name={isDarkMode ? 'sun' : 'moon'} size={17} />
               {!isMobile && <span>{isDarkMode ? 'Light Mode' : 'Dark Mode'}</span>}
             </button>
 
             {/* 4. ABMELDEN */}
             <button
               type="button"
+              className="sonar-danger-btn"
               aria-label="Aus dem Cockpit abmelden"
               title="Abmelden"
               onClick={handleLogout}
               style={getHeaderDangerPillStyle(false)}
             >
-              <Icon name="x" size={18} />
+              <Icon name="x" size={17} />
               {!isMobile && <span>Abmelden</span>}
             </button>
           </div>
         </header>
 
-        {/* --- OWNER-HINWEIS BEI AKTIVEM DEFCON-LOCKDOWN --- */}
+        {/* --- OWNER-HINWEIS BEI AKTIVEM DEFCON-LOCKDOWN (ROT/WEISS = AKUTE GEFAHR) --- */}
         {gateState.globalLockdown && gateState.ownerBypass && (
           <div
             role="alert"
@@ -1148,9 +1219,9 @@ export default function Dashboard({ session }) {
               marginBottom: '16px',
               padding: '12px 16px',
               borderRadius: '10px',
-              background: 'rgba(185, 28, 28, 0.22)',
-              border: '2px solid #ef4444',
-              color: '#fecaca',
+              background: '#DC2626',
+              border: '1px solid #991B1B',
+              color: '#FFFFFF',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
@@ -1169,8 +1240,8 @@ export default function Dashboard({ session }) {
               target="_blank"
               rel="noopener noreferrer"
               style={{
-                color: '#ffffff',
-                background: '#dc2626',
+                color: '#DC2626',
+                background: '#FFFFFF',
                 padding: '5px 11px',
                 borderRadius: '6px',
                 textDecoration: 'none',
@@ -1183,16 +1254,16 @@ export default function Dashboard({ session }) {
           </div>
         )}
 
-        {/* --- GLOBALER WARTUNGS- & UPDATE-HINWEIS IM COCKPIT (WENN IM SUPPORT-CENTER AKTIVIERT) --- */}
+        {/* --- GLOBALER WARTUNGS- & UPDATE-HINWEIS IM COCKPIT (ORANGE WARNUNG) --- */}
         {maintenanceActive && (
           <div
             style={{
-              marginBottom: '18px',
+              marginBottom: '16px',
               padding: '12px 16px',
               borderRadius: '10px',
-              background: isDarkMode ? 'rgba(245, 158, 11, 0.14)' : '#fffbeb',
-              border: '1.5px solid #f59e0b',
-              color: isDarkMode ? '#fde68a' : '#92400e',
+              background: theme.hintBg,
+              border: `1px solid ${theme.hintBorder}`,
+              color: theme.hintText,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
@@ -1204,7 +1275,7 @@ export default function Dashboard({ session }) {
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: '1 1 280px' }}>
-              <Icon name="alert" size={18} style={{ color: '#f59e0b', flexShrink: 0 }} />
+              <Icon name="alert" size={18} style={{ color: theme.complianceAccent, flexShrink: 0 }} />
               <span>{maintenanceMessage}</span>
             </div>
             {hasFullAccess && (
@@ -1212,13 +1283,13 @@ export default function Dashboard({ session }) {
                 type="button"
                 onClick={() => setIsSupportOpen(true)}
                 style={{
-                  background: 'transparent',
-                  border: '1px solid #f59e0b',
-                  color: isDarkMode ? '#fbbf24' : '#b45309',
+                  background: theme.cardBg,
+                  border: `1px solid ${theme.complianceAccent}`,
+                  color: theme.complianceAccent,
                   borderRadius: '6px',
                   padding: '4px 10px',
                   fontSize: '11.5px',
-                  fontWeight: 'bold',
+                  fontWeight: 700,
                   cursor: 'pointer',
                   whiteSpace: 'nowrap'
                 }}
@@ -1248,7 +1319,7 @@ export default function Dashboard({ session }) {
           showToast={showToast}
         />
 
-        {/* --- GEFÜHRTER 4-SCHRITTE-EINRICHTUNGS- & FRISTEN-ASSISTENT FÜR SAAS-MANDANTEN --- */}
+        {/* --- GEFÜHRTER 6-SCHRITTE-EINRICHTUNGS- & FRISTEN-ASSISTENT FÜR SAAS-MANDANTEN --- */}
         <SaasSetupAssistantBar
           session={session}
           isPaidTenant={isPaidTenant}
@@ -1262,58 +1333,70 @@ export default function Dashboard({ session }) {
           showToast={showToast}
         />
 
-        {/* --- TAB NAVIGATION (START – AKTEN – WIR – GEGNER – COMPLIANCE – WISSEN) --- */}
+        {/* --- TAB NAVIGATION (EINHEITLICHES RUHIGES SONAR-BLAU FÜR ALLE 6 REITER) --- */}
         <nav
           aria-label="Hauptbereiche im Cockpit"
           data-help="nav_tabs"
-          style={{ display: 'flex', flexWrap: 'wrap', gap: isMobile ? '10px' : '15px', marginBottom: '20px', width: '100%' }}
+          style={{ display: 'flex', flexWrap: 'wrap', gap: isMobile ? '8px' : '12px', marginBottom: '16px', width: '100%' }}
         >
           <button
             type="button"
+            className="sonar-nav-tab"
             aria-current={activeTab === 'start' ? 'page' : undefined}
             onClick={() => setActiveTab('start')}
-            style={{ flex: isMobile ? '1 1 calc(50% - 10px)' : '1 1 110px', padding: isMobile ? '12px 10px' : '15px', fontSize: isMobile ? '13px' : '15px', fontWeight: 'bold', borderRadius: '12px', border: activeTab === 'start' ? `2px solid ${theme.accent}` : `1px solid ${theme.border}`, cursor: 'pointer', background: theme.cardBg, color: activeTab === 'start' ? theme.accent : theme.textMuted, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px' }}>
-            <Icon name="signal" size={22} /> START
+            style={getNavTabStyle(activeTab === 'start')}
+          >
+            <Icon name="signal" size={20} /> START
           </button>
 
           <button
             type="button"
+            className="sonar-nav-tab"
             aria-current={activeTab === 'akten' ? 'page' : undefined}
             onClick={() => setActiveTab('akten')}
-            style={{ flex: isMobile ? '1 1 calc(50% - 10px)' : '1 1 110px', padding: isMobile ? '12px 10px' : '15px', fontSize: isMobile ? '13px' : '15px', fontWeight: 'bold', borderRadius: '12px', border: activeTab === 'akten' ? `2px solid ${theme.accent}` : `1px solid ${theme.border}`, cursor: 'pointer', background: theme.cardBg, color: activeTab === 'akten' ? theme.accent : theme.textMuted, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px' }}>
-            <Icon name="cabinet" size={22} /> AKTEN
+            style={getNavTabStyle(activeTab === 'akten')}
+          >
+            <Icon name="cabinet" size={20} /> AKTEN
           </button>
 
           <button
             type="button"
+            className="sonar-nav-tab"
             aria-current={activeTab === 'tresor' ? 'page' : undefined}
             onClick={() => setActiveTab('tresor')}
-            style={{ flex: isMobile ? '1 1 calc(50% - 10px)' : '1 1 110px', padding: isMobile ? '12px 10px' : '15px', fontSize: isMobile ? '13px' : '15px', fontWeight: 'bold', borderRadius: '12px', border: activeTab === 'tresor' ? `2px solid ${theme.tresorAccent}` : `1px solid ${theme.border}`, cursor: 'pointer', background: theme.cardBg, color: activeTab === 'tresor' ? theme.tresorAccent : theme.textMuted, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px' }}>
-            <Icon name="building" size={22} /> WIR
+            style={getNavTabStyle(activeTab === 'tresor')}
+          >
+            <Icon name="building" size={20} /> WIR
           </button>
 
           <button
             type="button"
+            className="sonar-nav-tab"
             aria-current={activeTab === 'gegner' ? 'page' : undefined}
             onClick={() => setActiveTab('gegner')}
-            style={{ flex: isMobile ? '1 1 calc(50% - 10px)' : '1 1 110px', padding: isMobile ? '12px 10px' : '15px', fontSize: isMobile ? '13px' : '15px', fontWeight: 'bold', borderRadius: '12px', border: activeTab === 'gegner' ? `2px solid ${theme.gegnerAccent}` : `1px solid ${theme.border}`, cursor: 'pointer', background: theme.cardBg, color: activeTab === 'gegner' ? theme.gegnerAccent : theme.textMuted, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px' }}>
-            <Icon name="shield" size={22} /> GEGNER
+            style={getNavTabStyle(activeTab === 'gegner')}
+          >
+            <Icon name="shield" size={20} /> GEGNER
           </button>
 
           <button
             type="button"
+            className="sonar-nav-tab"
             aria-current={activeTab === 'compliance' ? 'page' : undefined}
             onClick={() => setActiveTab('compliance')}
-            style={{ flex: isMobile ? '1 1 calc(50% - 10px)' : '1 1 130px', padding: isMobile ? '12px 10px' : '15px', fontSize: isMobile ? '13px' : '15px', fontWeight: 'bold', borderRadius: '12px', border: activeTab === 'compliance' ? `2px solid ${theme.complianceAccent}` : `1px solid ${theme.border}`, cursor: 'pointer', background: theme.cardBg, color: activeTab === 'compliance' ? theme.complianceAccent : theme.textMuted, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px' }}>
-            <Icon name="alert" size={22} /> COMPLIANCE
+            style={getNavTabStyle(activeTab === 'compliance')}
+          >
+            <Icon name="alert" size={20} /> COMPLIANCE
           </button>
 
           <button
             type="button"
+            className="sonar-nav-tab"
             aria-current={activeTab === 'wissen' ? 'page' : undefined}
             onClick={() => setActiveTab('wissen')}
-            style={{ flex: isMobile ? '1 1 calc(50% - 10px)' : '1 1 110px', padding: isMobile ? '12px 10px' : '15px', fontSize: isMobile ? '13px' : '15px', fontWeight: 'bold', borderRadius: '12px', border: activeTab === 'wissen' ? `2px solid ${theme.wissenAccent}` : `1px solid ${theme.border}`, cursor: 'pointer', background: theme.cardBg, color: activeTab === 'wissen' ? theme.wissenAccent : theme.textMuted, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px' }}>
-            <Icon name="brain" size={22} /> WISSEN
+            style={getNavTabStyle(activeTab === 'wissen')}
+          >
+            <Icon name="brain" size={20} /> WISSEN
           </button>
         </nav>
 
@@ -1321,9 +1404,18 @@ export default function Dashboard({ session }) {
         <div
           role="search"
           data-help="global_search"
-          style={{ background: theme.cardBg, borderRadius: '12px', padding: '12px 18px', marginBottom: '22px', display: 'flex', alignItems: 'center', gap: '12px', border: `1px solid ${activeColor}`, transition: 'border-color 0.3s ease' }}
+          style={{
+            background: theme.cardBg,
+            borderRadius: '10px',
+            padding: '11px 16px',
+            marginBottom: '20px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '12px',
+            border: `1px solid ${theme.border}`
+          }}
         >
-          <Icon name="search" size={20} style={{ color: activeColor, transition: 'color 0.3s ease', flexShrink: 0 }} />
+          <Icon name="search" size={19} style={{ color: theme.accent, flexShrink: 0 }} />
           <input
             id="sonar-global-search-input"
             type="search"
@@ -1337,9 +1429,9 @@ export default function Dashboard({ session }) {
                 handleLiveUrlFetch(val);
               }
             }}
-            style={{ width: '100%', minWidth: 0, background: 'transparent', border: 'none', color: theme.textMain, fontSize: isMobile ? '14px' : '15px', outline: 'none' }}
+            style={{ width: '100%', minWidth: 0, background: 'transparent', border: 'none', color: theme.textMain, fontSize: isMobile ? '14px' : '14.5px', outline: 'none' }}
           />
-          {webFetchLoading && <span role="status" style={{ fontSize: '12px', color: activeColor, whiteSpace: 'nowrap' }}>Lade Webseite...</span>}
+          {webFetchLoading && <span role="status" style={{ fontSize: '12px', color: theme.accent, whiteSpace: 'nowrap' }}>Lade Webseite...</span>}
           {suchbegriff && (
             <button
               type="button"
@@ -1428,7 +1520,7 @@ export default function Dashboard({ session }) {
         {/* --- DURCHGÄNGIGER RECHTS-, VERTRAUENS-, BARRIEREFREIHEITS- & COMPLIANCE-FOOTER --- */}
         <footer
           style={{
-            marginTop: '48px',
+            marginTop: '44px',
             paddingTop: '18px',
             paddingBottom: '14px',
             borderTop: `1px solid ${theme.border}`,
@@ -1467,7 +1559,7 @@ export default function Dashboard({ session }) {
               gap: '12px'
             }}
           >
-            <div style={{ fontWeight: 'bold', color: theme.textMain }}>
+            <div style={{ fontWeight: 700, color: theme.textMain }}>
               {legalOperator.footerCopyrightLine}
             </div>
 
