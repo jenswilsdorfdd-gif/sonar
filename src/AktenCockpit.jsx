@@ -1319,6 +1319,7 @@ export default function AktenCockpit({
             btnTextColor={btnTextColor}
             isBusy={webScanLaedt || laedt}
             hasActiveFormPayload={hasActiveFormPayload}
+            hasFullAccess={hasFullAccess}
             onDetectedFile={async (pdfFile) => {
               setIsFormOpen(true);
               await handleWebScannerIngest([pdfFile]);
