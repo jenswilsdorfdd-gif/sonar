@@ -191,7 +191,6 @@ export default function AktenAlarme({
       tax_advisor_prepares_annual: cp.tax_advisor_prepares_annual !== undefined ? Boolean(cp.tax_advisor_prepares_annual) : true
     };
 
-    // 1. Jahres- & Steuerberater-Fristen prüfen (im dringenden Akten-Alarm nur wenn <= 30 Tage bis zur echten Abgabefrist!)
     RECURRING_COMPLIANCE_DEADLINES.forEach(dl => {
       if (dl.cycle === 'MONTHLY') return;
       if (dl.appliesTo && !dl.appliesTo.includes(rechtsform)) return;
@@ -228,7 +227,6 @@ export default function AktenAlarme({
       }
     });
 
-    // 2. Kritische KSchG-Schwelle (> 10,00 Vollzeit-Richtwert) als Warnkarte, falls noch nicht als Wiedervorlage hinterlegt
     if (richtwertKschg > 10.0) {
       const kschgRule = HEADCOUNT_THRESHOLDS.find(t => t.metric === 'fte_kschg');
       if (kschgRule) {
@@ -315,7 +313,6 @@ export default function AktenAlarme({
 
   const totalAlarmCount = fristenWarnungen.length + ustRadar.length + complianceAlarme.length;
 
-  // Prüft, ob mindestens ein Vorgang / eine Frist heute der letzte Tag ist (tageUebrig === 0) oder bereits überfällig ist (tageUebrig < 0)
   const verfristungsCount =
     fristenWarnungen.filter((w) => w.tageUebrig <= 0).length +
     ustRadar.filter((r) => r.tageUebrig <= 0).length +
@@ -330,35 +327,82 @@ export default function AktenAlarme({
   return (
     <>
       <style>{`
-        .alarm-card-header {
+        .alarm-row-top {
           display: flex;
           justify-content: space-between;
           align-items: center;
-          flex-wrap: nowrap;
-          gap: 15px;
+          gap: 12px;
         }
-        .alarm-btn-group {
+        .alarm-title-wrap {
+          min-width: 0;
+          flex: 1 1 auto;
           display: flex;
+          align-items: center;
+          gap: 7px;
+        }
+        .alarm-title-text {
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        .alarm-right-controls {
+          display: flex;
+          align-items: center;
           gap: 8px;
           flex-shrink: 0;
           position: relative;
         }
-        @media (max-width: 768px) {
-          .alarm-card-header {
+        .alarm-badge-slot {
+          width: 190px;
+          display: flex;
+          justify-content: flex-end;
+          flex-shrink: 0;
+        }
+        .alarm-row-bottom {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 16px;
+        }
+        .alarm-sub-left {
+          min-width: 0;
+          flex: 1 1 auto;
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          overflow: hidden;
+        }
+        .alarm-sub-text {
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        .alarm-sub-right {
+          flex-shrink: 0;
+          white-space: nowrap;
+          text-align: right;
+        }
+        @media (max-width: 820px) {
+          .alarm-row-top {
             flex-direction: column !important;
             align-items: stretch !important;
-            gap: 10px !important;
+            gap: 8px !important;
           }
-          .alarm-btn-group {
-            width: 100% !important;
-            display: flex !important;
-            flex-direction: row !important;
-            gap: 10px !important;
+          .alarm-right-controls {
+            flex-wrap: wrap !important;
+            justify-content: flex-start !important;
           }
-          .alarm-btn-group button {
-            flex: 1 1 50% !important;
-            justify-content: center !important;
-            padding: 8px 10px !important;
+          .alarm-badge-slot {
+            width: auto !important;
+            justify-content: flex-start !important;
+          }
+          .alarm-row-bottom {
+            flex-direction: column !important;
+            align-items: flex-start !important;
+            gap: 4px !important;
+          }
+          .alarm-sub-right {
+            text-align: left !important;
           }
         }
       `}</style>
@@ -429,58 +473,55 @@ export default function AktenAlarme({
               const isOverdue = w.tageUebrig < 0;
               const isDueToday = w.tageUebrig === 0;
               const isCritical = isOverdue || isDueToday;
+              const fullTitleTooltip = `[${w.unser_zeichen || '---'}] ${w.akte_gegner || ''}`;
+              const fullSubTooltip = `${w.akte_thema || ''}${w.aktion ? ` → ${w.aktion}` : ''}`;
+
               return (
                 <div
                   key={`warn-${w.id}`}
                   onClick={() => handleAlarmKlick(w.akte_id)}
                   style={{
                     background: theme.inputBg,
-                    padding: '14px 16px',
+                    padding: '12px 16px',
                     borderRadius: '8px',
                     border: `1px solid ${theme.border}`,
                     cursor: 'pointer',
                     transition: 'border-color 0.15s ease',
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: '8px'
+                    gap: '7px'
                   }}
                   title="Klicken, um diese Akte zu öffnen!"
                 >
-                  <div className="alarm-card-header">
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', minWidth: 0 }}>
-                      <strong
-                        style={{
-                          color: theme.textMain,
-                          fontSize: '14.5px',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '6px'
-                        }}
-                      >
-                        <Icon name="folder" size={14} style={{ color: theme.accent, flexShrink: 0 }} /> [{w.unser_zeichen || '---'}] {w.akte_gegner}
+                  {/* ZEILE 1: Links einzeiliger Akten-Titel | Rechts schnurgerade Spalte (Badge + Buttons) */}
+                  <div className="alarm-row-top">
+                    <div className="alarm-title-wrap" title={fullTitleTooltip}>
+                      <Icon name="folder" size={14} style={{ color: theme.accent, flexShrink: 0 }} />
+                      <strong className="alarm-title-text" style={{ color: theme.textMain, fontSize: '14px' }}>
+                        [{w.unser_zeichen || '---'}] {w.akte_gegner}
                       </strong>
-                      {isCritical && (
-                        <span
-                          style={{
-                            backgroundColor: '#DC2626',
-                            color: '#FFFFFF',
-                            padding: '2px 8px',
-                            borderRadius: '5px',
-                            fontSize: '11px',
-                            fontWeight: 800,
-                            textTransform: 'uppercase',
-                            whiteSpace: 'nowrap'
-                          }}
-                        >
-                          {isDueToday ? 'Heute fällig' : `Verfristet / Überfällig (${Math.abs(w.tageUebrig)} T.)`}
-                        </span>
-                      )}
                     </div>
 
-                    <div className="alarm-btn-group" onClick={(e) => e.stopPropagation()}>
+                    <div className="alarm-right-controls" onClick={(e) => e.stopPropagation()}>
+                      <div className="alarm-badge-slot">
+                        {isCritical && (
+                          <span
+                            style={{
+                              backgroundColor: '#DC2626',
+                              color: '#FFFFFF',
+                              padding: '3px 9px',
+                              borderRadius: '5px',
+                              fontSize: '11px',
+                              fontWeight: 800,
+                              textTransform: 'uppercase',
+                              whiteSpace: 'nowrap'
+                            }}
+                          >
+                            {isDueToday ? 'Heute fällig' : `Verfristet / Überfällig (${Math.abs(w.tageUebrig)} T.)`}
+                          </span>
+                        )}
+                      </div>
+
                       <button
                         type="button"
                         onClick={() => ladeVorgangInMaske(w.ganze_akte, w)}
@@ -493,9 +534,10 @@ export default function AktenAlarme({
                           cursor: 'pointer',
                           fontSize: '12px',
                           fontWeight: 700,
-                          display: 'flex',
+                          display: 'inline-flex',
                           alignItems: 'center',
-                          gap: '5px'
+                          gap: '5px',
+                          whiteSpace: 'nowrap'
                         }}
                         title="Diesen Vorgang oben in die Maske laden"
                       >
@@ -509,14 +551,15 @@ export default function AktenAlarme({
                           background: theme.cardBg,
                           color: theme.textMain,
                           border: `1px solid ${theme.border}`,
-                          padding: '6px 12px',
+                          padding: '6px 11px',
                           borderRadius: '6px',
                           cursor: 'pointer',
                           fontSize: '12px',
                           fontWeight: 700,
-                          display: 'flex',
+                          display: 'inline-flex',
                           alignItems: 'center',
-                          gap: '5px'
+                          gap: '5px',
+                          whiteSpace: 'nowrap'
                         }}
                       >
                         <Icon name="settings" size={12} /> Aktionen {openMenuId === w.id ? '▲' : '▼'}
@@ -653,18 +696,20 @@ export default function AktenAlarme({
                     </div>
                   </div>
 
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '13px', color: theme.textMuted, flexWrap: 'wrap', gap: '10px' }}>
-                    <span style={{ color: theme.textMain, fontWeight: 500, display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <Icon name="file" size={12} style={{ color: theme.textMuted }} /> {w.akte_thema}{' '}
-                      <span style={{ color: theme.textMuted }}>→ {w.aktion || 'Vorgang ohne Titel'}</span>
-                    </span>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                      <span>
-                        {w.isWiedervorlage ? 'Wiedervorlage' : 'Frist'}: <strong style={{ color: theme.textMain }}>{formatDatum(w.aktivesDatum)}</strong>
+                  {/* ZEILE 2: Links sauber eingekürzter Kurztitel (1 Zeile) | Rechts IMMER bündig Wiedervorlage / Frist */}
+                  <div className="alarm-row-bottom" style={{ fontSize: '12.5px', color: theme.textMuted }}>
+                    <div className="alarm-sub-left" title={fullSubTooltip}>
+                      <Icon name="file" size={12} style={{ color: theme.textMuted, flexShrink: 0 }} />
+                      <span className="alarm-sub-text" style={{ color: theme.textMain, fontWeight: 500 }}>
+                        {w.akte_thema || 'Vorgang ohne Thema'}
                       </span>
-                      {w.frist_extern && w.isWiedervorlage && (
-                        <span style={{ fontSize: '11.5px', color: theme.textMuted }}>(Frist: {formatDatum(w.frist_extern)})</span>
-                      )}
+                    </div>
+
+                    <div className="alarm-sub-right">
+                      <span>
+                        {w.isWiedervorlage ? 'Wiedervorlage' : 'Frist'}:{' '}
+                        <strong style={{ color: theme.textMain }}>{formatDatum(w.aktivesDatum)}</strong>
+                      </span>{' '}
                       <span style={{ fontSize: '12px', fontWeight: 700, color: isCritical ? '#DC2626' : theme.textMain }}>
                         {isOverdue ? `(Überfällig: ${Math.abs(w.tageUebrig)} Tage)` : isDueToday ? '(Heute fällig)' : `(Noch ${w.tageUebrig} Tage)`}
                       </span>
