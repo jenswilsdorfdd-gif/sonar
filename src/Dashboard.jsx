@@ -22,6 +22,19 @@ import CockpitSecurityCenterModal, {
   CockpitMfaChallengeScreen
 } from './CockpitSecurityCenterModal';
 
+function buildCompanyInitials(companyName) {
+  const clean = String(companyName || '').trim();
+  if (!clean) return 'MF';
+  const words = clean
+    .replace(/[^a-zA-ZäöüÄÖÜß0-9\s-]/g, ' ')
+    .split(/[\s-]+/)
+    .filter(Boolean);
+  if (words.length >= 2) {
+    return `${words[0][0]}${words[1][0]}`.toUpperCase();
+  }
+  return clean.slice(0, 2).toUpperCase();
+}
+
 export default function Dashboard({ session }) {
   // Vollzugangs-Erkennung (Jens + Partner-Vollzugang Nico) sowie Mandanten-Tariferkennung (Bronze/Silber/Gold/BYOK)
   const hasFullAccess = isFullAccessSession(session);
@@ -307,7 +320,7 @@ export default function Dashboard({ session }) {
   const handleDemoReset = async () => {
     if (!isDemoUser || !session?.user?.id) return;
     const confirmReset = window.confirm(
-      "DEMO-BEREINIGUNG (Datenschutz-Reset):\n\nMöchtest du alle in diesem Test-Account selbst angelegten Akten, Dokumente (.pdf / .md), Mandanten und Gegner jetzt vollständig und unwiderruflich löschen? (Die schreibgeschützten Musterakten sowie deine Support-Mitteilungen bleiben erhalten.)"
+      "DEMO-BEREINIGUNG (Datenschutz-Reset):\n\nMöchtest du alle in diesem Test-Account selbst angelegten Akten, Dokumente (.pdf / .md), Firmen und Kontakte jetzt vollständig und unwiderruflich löschen? (Die schreibgeschützten Musterakten sowie deine Support-Mitteilungen bleiben erhalten.)"
     );
     if (!confirmReset) return;
 
@@ -425,6 +438,15 @@ export default function Dashboard({ session }) {
 
   // Einheitliche ruhige Markenfarbe über alle Reiter (keine wechselnden Regenbogen-Farben mehr)
   const activeColor = theme.accent;
+
+  // Primäre Firma für dezentes Kunden-Branding im Header (Logo oder blauer Initialen-Kasten)
+  const primaryMandant =
+    Array.isArray(mandanten) && mandanten.length > 0
+      ? mandanten.find((m) => m?.logo_url) || mandanten[0]
+      : null;
+  const headerCompanyName = String(primaryMandant?.firmenname || '').trim();
+  const headerCompanyLogoUrl = String(primaryMandant?.logo_url || '').trim();
+  const headerCompanyInitials = buildCompanyInitials(headerCompanyName);
 
   const getHeaderActionPillStyle = (isActive) => ({
     background: isActive ? theme.accent : theme.cardBg,
@@ -999,7 +1021,7 @@ export default function Dashboard({ session }) {
         }}
       >
 
-        {/* --- HEADER: RUHIGE, EINHEITLICHE SONAR-KOPFZEILE --- */}
+        {/* --- HEADER: RUHIGE, EINHEITLICHE SONAR-KOPFZEILE INKL. KUNDEN-LOGO / INITIALEN-BADGE --- */}
         <header
           style={{
             display: 'flex',
@@ -1012,9 +1034,70 @@ export default function Dashboard({ session }) {
             gap: '10px'
           }}
         >
-          <h1 style={{ margin: 0, color: theme.textMain, fontSize: isMobile ? '19px' : '22px', fontWeight: 800, letterSpacing: '0.01em', display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <Icon name="signal" size={23} style={{ color: activeColor }} /> SONAR COCKPIT
-          </h1>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', minWidth: 0 }}>
+            <h1 style={{ margin: 0, color: theme.textMain, fontSize: isMobile ? '19px' : '22px', fontWeight: 800, letterSpacing: '0.01em', display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <Icon name="signal" size={23} style={{ color: activeColor }} /> SONAR COCKPIT
+            </h1>
+
+            {headerCompanyName && !isMobile && (
+              <div
+                title={`Aktives Unternehmen: ${headerCompanyName}`}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  paddingLeft: '12px',
+                  borderLeft: `1px solid ${theme.border}`,
+                  maxWidth: '280px'
+                }}
+              >
+                {headerCompanyLogoUrl ? (
+                  <img
+                    src={headerCompanyLogoUrl}
+                    alt={`Logo ${headerCompanyName}`}
+                    style={{
+                      height: '26px',
+                      maxWidth: '90px',
+                      objectFit: 'contain',
+                      borderRadius: '4px'
+                    }}
+                  />
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      width: '26px',
+                      height: '26px',
+                      borderRadius: '6px',
+                      backgroundColor: theme.accent,
+                      color: isDarkMode ? '#0B1329' : '#FFFFFF',
+                      fontSize: '11px',
+                      fontWeight: 800,
+                      letterSpacing: '0.03em',
+                      flexShrink: 0
+                    }}
+                  >
+                    {headerCompanyInitials}
+                  </span>
+                )}
+                <span
+                  style={{
+                    fontSize: '13px',
+                    fontWeight: 700,
+                    color: theme.textMuted,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis'
+                  }}
+                >
+                  {headerCompanyName}
+                </span>
+              </div>
+            )}
+          </div>
 
           <div role="toolbar" aria-label="Cockpit-Schnellfunktionen" style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
 
@@ -1333,7 +1416,7 @@ export default function Dashboard({ session }) {
           showToast={showToast}
         />
 
-        {/* --- TAB NAVIGATION (EINHEITLICHES RUHIGES SONAR-BLAU FÜR ALLE 6 REITER) --- */}
+        {/* --- TAB NAVIGATION (STUFE 6.4b: STARTSEITE – AKTEN – MEINE FIRMA – ANALYSE – KONTAKTE – COMPLIANCE [+ WISSEN NUR FULLACCESS]) --- */}
         <nav
           aria-label="Hauptbereiche im Cockpit"
           data-help="nav_tabs"
@@ -1346,7 +1429,7 @@ export default function Dashboard({ session }) {
             onClick={() => setActiveTab('start')}
             style={getNavTabStyle(activeTab === 'start')}
           >
-            <Icon name="signal" size={20} /> START
+            <Icon name="signal" size={20} /> STARTSEITE
           </button>
 
           <button
@@ -1366,7 +1449,17 @@ export default function Dashboard({ session }) {
             onClick={() => setActiveTab('tresor')}
             style={getNavTabStyle(activeTab === 'tresor')}
           >
-            <Icon name="building" size={20} /> WIR
+            <Icon name="building" size={20} /> MEINE FIRMA
+          </button>
+
+          <button
+            type="button"
+            className="sonar-nav-tab"
+            aria-current={activeTab === 'analyse' ? 'page' : undefined}
+            onClick={() => setActiveTab('analyse')}
+            style={getNavTabStyle(activeTab === 'analyse')}
+          >
+            <Icon name="brain" size={20} /> ANALYSE
           </button>
 
           <button
@@ -1376,7 +1469,7 @@ export default function Dashboard({ session }) {
             onClick={() => setActiveTab('gegner')}
             style={getNavTabStyle(activeTab === 'gegner')}
           >
-            <Icon name="shield" size={20} /> GEGNER
+            <Icon name="shield" size={20} /> KONTAKTE
           </button>
 
           <button
@@ -1389,15 +1482,17 @@ export default function Dashboard({ session }) {
             <Icon name="alert" size={20} /> COMPLIANCE
           </button>
 
-          <button
-            type="button"
-            className="sonar-nav-tab"
-            aria-current={activeTab === 'wissen' ? 'page' : undefined}
-            onClick={() => setActiveTab('wissen')}
-            style={getNavTabStyle(activeTab === 'wissen')}
-          >
-            <Icon name="brain" size={20} /> WISSEN
-          </button>
+          {hasFullAccess && (
+            <button
+              type="button"
+              className="sonar-nav-tab"
+              aria-current={activeTab === 'wissen' ? 'page' : undefined}
+              onClick={() => setActiveTab('wissen')}
+              style={getNavTabStyle(activeTab === 'wissen')}
+            >
+              <Icon name="file" size={20} /> WISSEN
+            </button>
+          )}
         </nav>
 
         {/* --- DYNAMISCHE VOLLTEXT-SUCHLEISTE (GLOBAL) --- */}
@@ -1444,9 +1539,9 @@ export default function Dashboard({ session }) {
           )}
         </div>
 
-        {/* --- VIEWS ROUTING (START & AKTEN TEILEN DEN GEMOUNTETEN AKTEN-CONTROLLER FÜR NAHTLOSE ÜBERGABE) --- */}
+        {/* --- VIEWS ROUTING (STARTSEITE, AKTEN & ANALYSE TEILEN DEN GEMOUNTETEN AKTEN-CONTROLLER FÜR NAHTLOSE ÜBERGABE) --- */}
         <main id="cockpit-hauptinhalt" tabIndex={-1} style={{ flex: '1 0 auto', minWidth: 0, outline: 'none' }}>
-          {(activeTab === 'start' || activeTab === 'akten') && (
+          {(activeTab === 'start' || activeTab === 'akten' || activeTab === 'analyse') && (
             <AktenCockpit
               session={session}
               theme={theme}
@@ -1458,7 +1553,7 @@ export default function Dashboard({ session }) {
               suchbegriff={suchbegriff}
               globalUrlText={globalUrlText}
               setGlobalUrlText={setGlobalUrlText}
-              viewMode={activeTab === 'start' ? 'start' : 'akten'}
+              viewMode={activeTab === 'start' ? 'start' : activeTab === 'analyse' ? 'analyse' : 'akten'}
               setActiveTab={setActiveTab}
             />
           )}
@@ -1563,7 +1658,20 @@ export default function Dashboard({ session }) {
               {legalOperator.footerCopyrightLine}
             </div>
 
-            <nav aria-label="Rechtliche Informationen und Barrierefreiheit" style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', alignItems: 'center' }}>
+            <nav aria-label="Rechtliche Informationen, Wissensdatenbank und Barrierefreiheit" style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', alignItems: 'center' }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('wissen');
+                  if (typeof window !== 'undefined') {
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }
+                }}
+                style={footerLinkStyle}
+              >
+                Wissensdatenbank
+              </button>
+
               <button
                 type="button"
                 onClick={() => setLegalModalTab('impressum')}
