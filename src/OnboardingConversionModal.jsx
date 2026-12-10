@@ -1,7 +1,8 @@
 // src/OnboardingConversionModal.jsx
 // DEMO-CONVERSION-BANNER (AB 5 AKTEN), 10-AKTEN-WEICHE, 1-KLICK-PRIORITÄTS-RÜCKRUF &
-// KOMBI-ONBOARDING-FORMULAR (DATENTECHNISCH + TECHNISCH GEBÜNDELT: TARIF, E-MAIL, CLOUD-FAX, BÜRO-SCANNER & BYOK)
+// KOMBI-ONBOARDING-FORMULAR (DATENTECHNISCH + TECHNISCH GEBÜNDELT: TARIF, FIRMEN-LOGO, E-MAIL, CLOUD-FAX, BÜRO-SCANNER & BYOK)
 // Speichert zentral in public.customer_onboarding (für das Management-Cockpit),
+// synchronisiert das Firmen-Logo & Stammdaten nach public.mandanten (für MEINE FIRMA & Header-Badge),
 // erzeugt sofort ein Prioritäts-Ticket im Support-Center und versendet E-Mail-Alarm via sonar-send-email.
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
@@ -12,6 +13,7 @@ import { isFullAccessSession } from './config/authRoles';
 
 const DEMO_BANNER_THRESHOLD = 5;
 const DEMO_HARD_LIMIT = 10;
+const MAX_LOGO_SIZE_BYTES = 2 * 1024 * 1024; // 2 MB
 
 const DEFAULT_SAAS_TIERS = {
   bronze: {
@@ -71,12 +73,21 @@ const SCANNER_MODE_LABELS = {
   none: 'Kein Papier-Scanner nötig (rein digitaler Workflow)'
 };
 
+function mapOnboardingLegalFormToCompliance(rawLegalForm) {
+  const lf = String(rawLegalForm || '').trim();
+  if (lf === 'UG (haftungsbeschränkt)') return 'UG';
+  if (lf === 'Einzelunternehmen / Freiberufler') return 'Einzelunternehmen';
+  if (lf === 'GbR / PartG') return 'GbR';
+  return lf || 'GmbH';
+}
+
 export default function OnboardingConversionModal({
   session,
   theme,
   isDarkMode,
   akten = [],
   mandanten = [],
+  ladeDaten,
   showToast
 }) {
   const hasFullAccess = isFullAccessSession(session);
@@ -111,9 +122,11 @@ export default function OnboardingConversionModal({
   const [promo50Pct6m, setPromo50Pct6m] = useState(true); // true = 50% Rabatt in Monat 1-6 (12 Mo. Bindung) | false = monatlich flexibel
   const [partnerRef, setPartnerRef] = useState('');
 
-  // Vertrags- & Rechnungsdaten
+  // Vertrags- & Rechnungsdaten inkl. organischem Firmen-Logo-Upload
   const [companyName, setCompanyName] = useState('');
   const [legalForm, setLegalForm] = useState('GmbH');
+  const [companyLogoUrl, setCompanyLogoUrl] = useState('');
+  const [logoUploading, setLogoUploading] = useState(false);
   const [contactPerson, setContactPerson] = useState('');
   const [contactRole, setContactRole] = useState('Geschäftsführung');
   const [billingStreet, setBillingStreet] = useState('');
@@ -226,11 +239,16 @@ export default function OnboardingConversionModal({
   const effectiveDemoCount = Math.max(serverDemoCount, ownLocalAktenCount);
   const activeTierSpec = tierCatalog[selectedSaasTier] || tierCatalog.bronze;
 
-  // Vorbefüllung aus gespeichertem Onboarding-Datensatz, B2B-Anfrage, Reiter WIR & Auth-Metadaten
+  // Vorbefüllung aus gespeichertem Onboarding-Datensatz, B2B-Anfrage, MEINE FIRMA & Auth-Metadaten
   const hydrateFormFields = useCallback(
     (prefillObj = {}, existingRow = null) => {
       const meta = session?.user?.user_metadata || {};
-      const firstMandant = Array.isArray(mandanten) && mandanten.length > 0 ? mandanten[0] : null;
+      const nonPrivMandanten = Array.isArray(mandanten)
+        ? mandanten.filter((m) => String(m?.compliance_profile?.rechtsform || '').toLowerCase() !== 'privat')
+        : [];
+      const firstMandant =
+        nonPrivMandanten[0] || (Array.isArray(mandanten) && mandanten.length > 0 ? mandanten[0] : null);
+
       let savedAffiliate = '';
       try {
         savedAffiliate = window.localStorage.getItem('sonar_affiliate_ref') || '';
@@ -264,6 +282,12 @@ export default function OnboardingConversionModal({
       const fallbackRef =
         existingRow?.partner_ref_code || prefillObj?.partner_ref || savedAffiliate || '';
 
+      const fallbackLogo =
+        existingRow?.byok_config?.company_logo_url ||
+        firstMandant?.logo_url ||
+        firstMandant?.compliance_profile?.logo_url ||
+        '';
+
       setCbName((prev) => prev || fallbackName);
       setCbCompany((prev) => prev || fallbackCompany);
       setCbPhone((prev) => prev || fallbackPhone);
@@ -274,9 +298,9 @@ export default function OnboardingConversionModal({
       if (existingRow?.selected_package) setSelectedPackage(existingRow.selected_package);
       if (existingRow?.saas_tier && ['bronze', 'silber', 'gold'].includes(existingRow.saas_tier)) {
         setSelectedSaasTier(existingRow.saas_tier);
-      } else if (Array.isArray(mandanten) && mandanten.length > 3 && !existingRow?.saas_tier) {
+      } else if (nonPrivMandanten.length > 3 && !existingRow?.saas_tier) {
         setSelectedSaasTier('gold');
-      } else if (Array.isArray(mandanten) && mandanten.length > 1 && !existingRow?.saas_tier) {
+      } else if (nonPrivMandanten.length > 1 && !existingRow?.saas_tier) {
         setSelectedSaasTier('silber');
       }
 
@@ -286,6 +310,7 @@ export default function OnboardingConversionModal({
 
       setCompanyName((prev) => prev || fallbackCompany);
       if (existingRow?.legal_form) setLegalForm(existingRow.legal_form);
+      if (fallbackLogo) setCompanyLogoUrl((prev) => prev || fallbackLogo);
       setContactPerson((prev) => prev || fallbackName);
       if (existingRow?.contact_role) setContactRole(existingRow.contact_role);
 
@@ -343,6 +368,9 @@ export default function OnboardingConversionModal({
 
       if (existingRow?.byok_config && typeof existingRow.byok_config === 'object') {
         const bc = existingRow.byok_config;
+        if (typeof bc.company_logo_url === 'string' && bc.company_logo_url.trim()) {
+          setCompanyLogoUrl((prev) => prev || bc.company_logo_url.trim());
+        }
         if (bc.scanner_setup && typeof bc.scanner_setup === 'object') {
           if (bc.scanner_setup.mode && SCANNER_MODE_LABELS[bc.scanner_setup.mode]) {
             setScannerMode(bc.scanner_setup.mode);
@@ -488,10 +516,186 @@ export default function OnboardingConversionModal({
     }
   }, [loadedOnce, hasFullAccess, userId, effectiveDemoCount, onboardingRow]);
 
-  // 1-Klick-Übernahme vorhandener Stammdaten aus dem Reiter "WIR"
+  // Synchronisiert das Firmen-Logo (und ggf. die Basis-Firmendaten) direkt in public.mandanten für MEINE FIRMA & den Header-Badge
+  const syncLogoAndCompanyToMandanten = useCallback(
+    async ({ logoUrlToSave, createIfMissing = false }) => {
+      if (!userId) return;
+      try {
+        const cleanLogo = String(logoUrlToSave || '').trim();
+        const { data: rows, error } = await supabase
+          .from('mandanten')
+          .select('*')
+          .eq('user_id', userId)
+          .order('created_at', { ascending: true });
+
+        if (error) return;
+
+        const list = Array.isArray(rows) ? rows : [];
+        const targetNameLow = companyName.trim().toLowerCase();
+        const nonPrivateRows = list.filter(
+          (r) => String(r?.compliance_profile?.rechtsform || '').trim().toLowerCase() !== 'privat'
+        );
+        const targetRow =
+          (targetNameLow
+            ? list.find((r) => String(r?.firmenname || '').trim().toLowerCase() === targetNameLow)
+            : null) ||
+          nonPrivateRows[0] ||
+          list[0] ||
+          null;
+
+        if (targetRow) {
+          const existingCp =
+            targetRow.compliance_profile && typeof targetRow.compliance_profile === 'object'
+              ? targetRow.compliance_profile
+              : {};
+          const updatedCp = {
+            ...existingCp,
+            logo_url: cleanLogo || null
+          };
+          await supabase
+            .from('mandanten')
+            .update({ compliance_profile: updatedCp })
+            .eq('id', targetRow.id)
+            .eq('user_id', userId);
+        } else if (createIfMissing && companyName.trim()) {
+          const composedAddr = [
+            billingStreet.trim(),
+            [billingZip.trim(), billingCity.trim()].filter(Boolean).join(' ')
+          ]
+            .filter(Boolean)
+            .join(', ');
+
+          const initialCp = {
+            rechtsform: mapOnboardingLegalFormToCompliance(legalForm),
+            compliance_disabled: false,
+            wz_code: '70.22.0',
+            wz_label: '70.22.0 – Unternehmensberatung, Management, Agentur & Verwaltung',
+            logo_url: cleanLogo || null,
+            last_pulse_check_at: new Date().toISOString()
+          };
+
+          await supabase.from('mandanten').insert([
+            {
+              user_id: userId,
+              firmenname: companyName.trim(),
+              ansprechpartner: contactPerson.trim() || null,
+              adresse: composedAddr || null,
+              telefon: phone.trim() || null,
+              fax: existingFaxNumber.trim() || null,
+              email: billingEmail.trim().toLowerCase() || userEmail || null,
+              ust_id: ustId.trim() || null,
+              steuernummer: steuernummer.trim() || null,
+              handelsregister: handelsregister.trim() || null,
+              compliance_profile: initialCp
+            }
+          ]);
+        }
+
+        if (typeof ladeDaten === 'function') {
+          await ladeDaten();
+        } else if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('sonar:mandanten-updated'));
+        }
+      } catch (syncErr) {
+        console.warn('Hinweis bei Mandanten-Logo-Synchronisation:', syncErr);
+      }
+    },
+    [
+      userId,
+      companyName,
+      billingStreet,
+      billingZip,
+      billingCity,
+      legalForm,
+      contactPerson,
+      phone,
+      existingFaxNumber,
+      billingEmail,
+      userEmail,
+      ustId,
+      steuernummer,
+      handelsregister,
+      ladeDaten
+    ]
+  );
+
+  // Organischer Firmen-Logo-Upload (PNG, JPG, WebP, SVG bis 2 MB) in den bestehenden Bucket 'dokumente'
+  const handleCompanyLogoUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file || !userId) return;
+
+    const isAllowedImage =
+      /^image\/(png|jpeg|jpg|webp|svg\+xml)$/i.test(file.type) ||
+      /\.(png|jpe?g|webp|svg)$/i.test(file.name);
+
+    if (!isAllowedImage) {
+      if (typeof showToast === 'function') {
+        showToast('Bitte wähle eine Bilddatei im Format PNG, JPG, WebP oder SVG für das Firmen-Logo.', 'warning');
+      }
+      e.target.value = '';
+      return;
+    }
+
+    if (file.size > MAX_LOGO_SIZE_BYTES) {
+      if (typeof showToast === 'function') {
+        showToast('Das Firmen-Logo darf maximal 2 MB groß sein.', 'warning');
+      }
+      e.target.value = '';
+      return;
+    }
+
+    setLogoUploading(true);
+    try {
+      const safeName = file.name.replace(/[^a-zA-Z0-9.-]/g, '_');
+      const storagePath = `logos/logo_${userId.slice(0, 8)}_${Date.now()}_${safeName}`;
+      const { error: uploadErr } = await supabase.storage
+        .from('dokumente')
+        .upload(storagePath, file, { upsert: true, contentType: file.type || undefined });
+
+      if (uploadErr) throw new Error(uploadErr.message);
+
+      const { data: pubData } = supabase.storage.from('dokumente').getPublicUrl(storagePath);
+      const publicLogoUrl = String(pubData?.publicUrl || '').trim();
+      if (!publicLogoUrl) throw new Error('Öffentliche Logo-URL konnte nicht erzeugt werden.');
+
+      setCompanyLogoUrl(publicLogoUrl);
+
+      // Falls bereits eine Firma unter MEINE FIRMA existiert, sofort live spiegeln (speist direkt den Header-Badge)
+      if (Array.isArray(mandanten) && mandanten.length > 0) {
+        await syncLogoAndCompanyToMandanten({ logoUrlToSave: publicLogoUrl, createIfMissing: false });
+      }
+
+      if (typeof showToast === 'function') {
+        showToast('Firmen-Logo hochgeladen und für Ihr Cockpit hinterlegt.', 'success');
+      }
+    } catch (err) {
+      console.error('Fehler beim Logo-Upload im Onboarding:', err);
+      if (typeof showToast === 'function') {
+        showToast('Logo-Upload fehlgeschlagen: ' + (err.message || err), 'error');
+      }
+    } finally {
+      setLogoUploading(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleRemoveCompanyLogo = async () => {
+    setCompanyLogoUrl('');
+    if (Array.isArray(mandanten) && mandanten.length > 0) {
+      await syncLogoAndCompanyToMandanten({ logoUrlToSave: '', createIfMissing: false });
+    }
+    if (typeof showToast === 'function') {
+      showToast('Firmen-Logo entfernt (Cockpit-Kopfzeile nutzt wieder Initialen).', 'success');
+    }
+  };
+
+  // 1-Klick-Übernahme vorhandener Stammdaten aus dem Reiter "MEINE FIRMA"
   const applyFirstMandantToOnboarding = () => {
     if (!Array.isArray(mandanten) || mandanten.length === 0) return;
-    const m = mandanten[0];
+    const nonPriv = mandanten.filter(
+      (x) => String(x?.compliance_profile?.rechtsform || '').toLowerCase() !== 'privat'
+    );
+    const m = nonPriv[0] || mandanten[0];
     if (m.firmenname) setCompanyName(m.firmenname);
     if (m.ansprechpartner) setContactPerson(m.ansprechpartner);
     if (m.telefon) setPhone(m.telefon);
@@ -501,6 +705,8 @@ export default function OnboardingConversionModal({
     if (m.handelsregister) setHandelsregister(m.handelsregister);
     if (m.fax) setExistingFaxNumber(m.fax);
     if (m.firmenname && !desiredFaxSenderName) setDesiredFaxSenderName(m.firmenname);
+    const existingLogo = m.logo_url || m?.compliance_profile?.logo_url || '';
+    if (existingLogo) setCompanyLogoUrl(existingLogo);
     if (m.adresse) {
       const parts = String(m.adresse).split(',');
       if (parts[0]) setBillingStreet(parts[0].trim());
@@ -515,7 +721,7 @@ export default function OnboardingConversionModal({
       }
     }
     if (typeof showToast === 'function') {
-      showToast(`Stammdaten von „${m.firmenname}“ aus Reiter WIR übernommen.`, 'success');
+      showToast(`Stammdaten von „${m.firmenname}“ aus MEINE FIRMA übernommen.`, 'success');
     }
   };
 
@@ -530,7 +736,7 @@ export default function OnboardingConversionModal({
       created_at: nowIso
     };
 
-    // 1. Direkt in public.support_tickets eintragen (lässt rotes Support-Badge bei Nico & Jens sofort aufleuchten)
+    // 1. Direkt in public.support_tickets eintragen (lässt Support-Badge bei Nico & Jens sofort aufleuchten)
     try {
       const { error: stErr } = await supabase.from('support_tickets').insert([
         {
@@ -630,7 +836,7 @@ export default function OnboardingConversionModal({
       setOnboardingRow(savedRow);
 
       const leadSummary = [
-        '🔥 PRIORITÄTS-LEAD: BERATUNGSTERMIN / RÜCKRUF ANGEFORDERT',
+        'PRIORITÄTS-LEAD: BERATUNGSTERMIN / RÜCKRUF ANGEFORDERT',
         '==========================================================',
         `Ansprechpartner: ${cbName.trim()}`,
         `Unternehmen:     ${cbCompany.trim() || '-'}`,
@@ -693,12 +899,14 @@ export default function OnboardingConversionModal({
       const tierObj = tierCatalog[selectedSaasTier] || tierCatalog.bronze;
       const bindingMonths = isEnterprise ? 12 : promo50Pct6m ? 12 : 1;
 
-      // Scanner-/Papierpost-Setup wird zentral für SaaS & Enterprise in byok_config.scanner_setup gesichert (keine DB-Migration nötig)
+      // Scanner-/Papierpost-Setup & Firmen-Logo werden zentral in byok_config gesichert (keine DB-Migration nötig)
       const scannerSetupObj = {
         mode: scannerMode,
         device_hint: scannerDeviceHint.trim() || null,
         updated_at: nowIso
       };
+
+      const cleanLogoUrl = companyLogoUrl.trim() || null;
 
       // Security-by-Design: keinerlei Klartext-API-Keys oder Passwörter in der Datenbank
       const byokPayload = isEnterprise
@@ -715,10 +923,12 @@ export default function OnboardingConversionModal({
               fax_ready: Boolean(byokReadyFax)
             },
             vault_handoff_required: true,
-            scanner_setup: scannerSetupObj
+            scanner_setup: scannerSetupObj,
+            company_logo_url: cleanLogoUrl
           }
         : {
-            scanner_setup: scannerSetupObj
+            scanner_setup: scannerSetupObj,
+            company_logo_url: cleanLogoUrl
           };
 
       const combinedCustomerNotes = [
@@ -812,6 +1022,12 @@ export default function OnboardingConversionModal({
       if (dbErr) throw new Error(dbErr.message);
       setOnboardingRow(savedRow);
 
+      // Organische Synchronisation nach public.mandanten (legt bei Bedarf gleich die Firma unter MEINE FIRMA samt Logo an)
+      await syncLogoAndCompanyToMandanten({
+        logoUrlToSave: cleanLogoUrl || '',
+        createIfMissing: true
+      });
+
       const pkgLabel = !isEnterprise
         ? promo50Pct6m
           ? `MANAGED SAAS – ${tierObj.name.toUpperCase()} (${tierObj.promoPrice} €/Mo. in Monat 1–6, danach ${tierObj.regularPrice} €/Mo. • 0 € Einrichtung • 12 Mo. Laufzeit)`
@@ -826,13 +1042,14 @@ export default function OnboardingConversionModal({
       ].filter(Boolean);
 
       const onboardingSummary = [
-        '🚀 VOLLVERSION-ONBOARDING EINGEREICHT (DATEN + TECHNIK GEBÜNDELT)',
+        'VOLLVERSION-ONBOARDING EINGEREICHT (DATEN + TECHNIK GEBÜNDELT)',
         '==================================================================================',
         `Gewählter Tarif:   ${pkgLabel}`,
         !isEnterprise
           ? `Kontingente:       ${tierObj.maxCompanies} Firma/Firmen • ${tierObj.maxMailboxes} Postfächer • ${tierObj.warroomLimit} Claude-War-Rooms • ${tierObj.scanLimit} Scans • ${tierObj.faxPagesLimit} Fax-Seiten`
           : null,
         `Unternehmen:       ${companyName.trim()} (${legalForm})`,
+        `Firmen-Logo:       ${cleanLogoUrl || 'Nicht hochgeladen (Initialen-Badge aktiv)'}`,
         `Ansprechpartner:   ${contactPerson.trim()} (${contactRole || '-'})`,
         `Rechnungsadresse:  ${billingStreet.trim()}, ${billingZip.trim()} ${billingCity.trim()} (${billingCountry})`,
         `Rechnungs-E-Mail:  ${billingEmail.trim()}`,
@@ -869,7 +1086,7 @@ export default function OnboardingConversionModal({
 
       setIsModalOpen(false);
       showToast(
-        `Onboarding (${!isEnterprise ? tierObj.name : 'Enterprise / BYOK'}) inkl. Technik-Angaben gespeichert! Wir richten Ihre Umgebung kurzfristig ein.`,
+        `Onboarding (${!isEnterprise ? tierObj.name : 'Enterprise / BYOK'}) inkl. Firmen- & Technik-Angaben gespeichert! Wir richten Ihre Umgebung kurzfristig ein.`,
         'success'
       );
     } catch (err) {
@@ -882,6 +1099,16 @@ export default function OnboardingConversionModal({
 
   // Vollzugänge (Jens & Nico) sehen weder Demo-Banner noch Demo-Limits
   if (hasFullAccess || !userId) return null;
+
+  // --- STUFE 6.4b: STRIKTES 3-FARBEN-SYSTEM (PAPIER-WEISS / SCHIEFER-DARK, DUNKELBLAU, HELLBLAU, WEBSEITEN-ORANGE, 0 EMOJIS) ---
+  const primaryBlue = isDarkMode ? '#1E4F8A' : '#0F3D6E';
+  const accentBlue = theme?.accent || (isDarkMode ? '#38BDF8' : '#0F3D6E');
+  const softBlueBg = theme?.accentSoft || (isDarkMode ? 'rgba(56, 189, 248, 0.12)' : '#EBF4FC');
+  const orangeAccent = theme?.complianceAccent || (isDarkMode ? '#F97316' : '#C2410C');
+  const orangeSoftBg = theme?.hintBg || (isDarkMode ? 'rgba(249, 115, 22, 0.12)' : '#FFF7ED');
+  const orangeBorder = theme?.hintBorder || (isDarkMode ? 'rgba(249, 115, 22, 0.55)' : '#FDBA74');
+  const dangerRed = theme?.gegnerAccent || (isDarkMode ? '#EF4444' : '#DC2626');
+  const dangerBorder = isDarkMode ? 'rgba(239, 68, 68, 0.55)' : '#FCA5A5';
 
   const isAlreadyLiveAccount =
     onboardingRow?.lead_status === 'aktiv' || onboardingRow?.lead_status === 'eingerichtet';
@@ -905,9 +1132,9 @@ export default function OnboardingConversionModal({
     width: '100%',
     padding: '10px 12px',
     borderRadius: '8px',
-    border: `1px solid ${theme.inputBorder || '#334155'}`,
-    background: theme.inputBg || '#020617',
-    color: theme.textMain || '#ffffff',
+    border: `1px solid ${theme.inputBorder || '#CBD5E1'}`,
+    background: theme.inputBg || (isDarkMode ? '#141A26' : '#F9F8F4'),
+    color: theme.textMain || (isDarkMode ? '#E8ECF2' : '#0B1329'),
     fontSize: '13.5px',
     outline: 'none',
     boxSizing: 'border-box'
@@ -917,7 +1144,7 @@ export default function OnboardingConversionModal({
     display: 'block',
     fontSize: '11.5px',
     fontWeight: 800,
-    color: theme.textMuted || '#94a3b8',
+    color: theme.textMuted || '#475569',
     textTransform: 'uppercase',
     marginBottom: '5px',
     letterSpacing: '0.3px',
@@ -935,42 +1162,36 @@ export default function OnboardingConversionModal({
             padding: '16px 20px',
             borderRadius: '12px',
             background: isOnboardingDone
-              ? isDarkMode
-                ? 'rgba(16, 185, 129, 0.12)'
-                : '#ecfdf5'
+              ? softBlueBg
               : isLimitReached
-                ? isDarkMode
-                  ? 'linear-gradient(135deg, rgba(245, 158, 11, 0.18), rgba(14, 165, 233, 0.14))'
-                  : '#fffbeb'
-                : isDarkMode
-                  ? 'linear-gradient(135deg, rgba(0, 229, 255, 0.11), rgba(16, 185, 129, 0.10))'
-                  : '#f0f9ff',
+                ? orangeSoftBg
+                : theme.cardBg,
             border: isOnboardingDone
-              ? '1.5px solid #10b981'
+              ? `1.5px solid ${accentBlue}`
               : isLimitReached
-                ? '2px solid #f59e0b'
-                : `1.5px solid ${theme.accent}`,
+                ? `2px solid ${orangeAccent}`
+                : `1.5px solid ${accentBlue}`,
             color: theme.textMain,
             display: 'flex',
             flexDirection: 'column',
             gap: '12px',
             textAlign: 'left',
-            boxShadow: isDarkMode ? '0 8px 24px rgba(0,0,0,0.35)' : '0 4px 14px rgba(0,0,0,0.06)'
+            boxShadow: isDarkMode ? '0 8px 24px rgba(0,0,0,0.35)' : '0 4px 14px rgba(11,19,41,0.06)'
           }}
         >
           {isOnboardingDone ? (
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: '1 1 280px' }}>
-                <Icon name="check" size={20} style={{ color: '#10b981', flexShrink: 0 }} />
+                <Icon name="check" size={20} style={{ color: accentBlue, flexShrink: 0 }} />
                 <div style={{ fontSize: '13.5px', lineHeight: 1.45 }}>
-                  <strong style={{ color: '#10b981' }}>
+                  <strong style={{ color: accentBlue }}>
                     Vollversions-Onboarding übermittelt
                     {onboardingRow?.saas_tier && onboardingRow.saas_tier !== 'enterprise_byok'
                       ? ` (Tarif: ${String(onboardingRow.saas_tier).toUpperCase()})`
                       : ''}
                     :
                   </strong>{' '}
-                  Ihre Vertrags- und Technikdaten (E-Mail, Cloud-Fax, Büro-Scanner &amp; KI-Modus) liegen unserem Team vor. Wir schalten Ihre Produktivumgebung kurzfristig frei.
+                  Ihre Vertrags-, Logo- und Technikdaten (E-Mail, Cloud-Fax, Büro-Scanner &amp; KI-Modus) liegen unserem Team vor. Wir schalten Ihre Produktivumgebung kurzfristig frei.
                 </div>
               </div>
               <button
@@ -980,9 +1201,9 @@ export default function OnboardingConversionModal({
                   setIsModalOpen(true);
                 }}
                 style={{
-                  background: 'transparent',
-                  border: '1px solid #10b981',
-                  color: '#10b981',
+                  background: theme.cardBg,
+                  border: `1px solid ${accentBlue}`,
+                  color: accentBlue,
                   borderRadius: '8px',
                   padding: '8px 14px',
                   fontSize: '12.5px',
@@ -991,7 +1212,7 @@ export default function OnboardingConversionModal({
                   whiteSpace: 'nowrap'
                 }}
               >
-                Tarif / Technik anpassen
+                Tarif / Firmendaten anpassen
               </button>
             </div>
           ) : (
@@ -1000,12 +1221,12 @@ export default function OnboardingConversionModal({
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                   <span
                     style={{
-                      background: isLimitReached ? '#f59e0b' : theme.accent,
-                      color: '#020617',
+                      background: isLimitReached ? orangeAccent : primaryBlue,
+                      color: '#FFFFFF',
                       padding: '3px 10px',
                       borderRadius: '999px',
                       fontSize: '11.5px',
-                      fontWeight: 900,
+                      fontWeight: 800,
                       letterSpacing: '0.4px',
                       textTransform: 'uppercase'
                     }}
@@ -1018,27 +1239,31 @@ export default function OnboardingConversionModal({
                   {isCallbackDone && (
                     <span
                       style={{
-                        background: 'rgba(16, 185, 129, 0.18)',
-                        border: '1px solid #10b981',
-                        color: '#10b981',
+                        background: softBlueBg,
+                        border: `1px solid ${accentBlue}`,
+                        color: accentBlue,
                         padding: '3px 10px',
                         borderRadius: '999px',
                         fontSize: '11.5px',
-                        fontWeight: 800
+                        fontWeight: 800,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '5px'
                       }}
                     >
-                      ✓ Rückruf-Wunsch eingegangen
+                      <Icon name="check" size={12} />
+                      <span>Rückruf-Wunsch eingegangen</span>
                     </span>
                   )}
                 </div>
 
                 {/* Kompakte Fortschrittsleiste */}
-                <div style={{ width: '160px', height: '7px', background: isDarkMode ? '#020617' : '#cbd5e1', borderRadius: '999px', overflow: 'hidden' }}>
+                <div style={{ width: '160px', height: '7px', background: isDarkMode ? '#141A26' : '#CBD5E1', borderRadius: '999px', overflow: 'hidden' }}>
                   <div
                     style={{
                       width: `${Math.min(100, Math.round((effectiveDemoCount / DEMO_HARD_LIMIT) * 100))}%`,
                       height: '100%',
-                      background: isLimitReached ? '#f59e0b' : '#10b981',
+                      background: isLimitReached ? orangeAccent : primaryBlue,
                       transition: 'width 0.3s ease'
                     }}
                   />
@@ -1049,12 +1274,12 @@ export default function OnboardingConversionModal({
                 {isLimitReached ? (
                   <>
                     <strong>Ihr Testkontingent von 10 Vorgängen ist ausgeschöpft – Ihre bisherigen Akten bleiben selbstverständlich einsehbar.</strong>{' '}
-                    Wechseln Sie jetzt ohne Einrichtungsgebühr (0 € Setup) in den Echtbetrieb: volle Claude-Sonnet-Dual-KI im War-Room, eigene Mitarbeiter-E-Mail-Adressen, Büro-Scanner &amp; Cloud-Fax – <strong>jetzt mit 50 % Start-Vorteil in den ersten 6 Monaten (ab 125 €/Monat)</strong>.
+                    Wechseln Sie jetzt ohne Einrichtungsgebühr (0 € Setup) in den Echtbetrieb: volle Claude-Sonnet-Dual-KI im Analyseraum, eigenes Firmen-Logo, Mitarbeiter-E-Mail-Adressen, Büro-Scanner &amp; Cloud-Fax – <strong>jetzt mit 50 % Start-Vorteil in den ersten 6 Monaten (ab 125 €/Monat)</strong>.
                   </>
                 ) : (
                   <>
                     <strong>Überzeugt vom Workflow im SONAR Cockpit?</strong>{' '}
-                    Fordern Sie mit 1 Klick Ihren kurzen Beratungstermin an oder wählen Sie direkt Ihren Wunschtarif (Bronze / Silber / Gold) – <strong>0 € Einrichtungsgebühr &amp; 50 % Rabatt in den ersten 6 Monaten</strong>.
+                    Fordern Sie mit 1 Klick Ihren kurzen Beratungstermin an oder wählen Sie direkt Ihren Wunschtarif (Bronze / Silber / Gold) inkl. eigenem Firmen-Branding – <strong>0 € Einrichtungsgebühr &amp; 50 % Rabatt in den ersten 6 Monaten</strong>.
                   </>
                 )}
               </div>
@@ -1067,18 +1292,17 @@ export default function OnboardingConversionModal({
                     setIsModalOpen(true);
                   }}
                   style={{
-                    background: '#10b981',
-                    color: '#020617',
-                    border: 'none',
+                    background: orangeAccent,
+                    color: '#FFFFFF',
+                    border: `1px solid ${orangeAccent}`,
                     borderRadius: '8px',
                     padding: '10px 16px',
                     fontSize: '13px',
-                    fontWeight: 900,
+                    fontWeight: 800,
                     cursor: 'pointer',
                     display: 'inline-flex',
                     alignItems: 'center',
-                    gap: '7px',
-                    boxShadow: '0 4px 12px rgba(16, 185, 129, 0.3)'
+                    gap: '7px'
                   }}
                 >
                   <Icon name="phone" size={15} />
@@ -1092,9 +1316,9 @@ export default function OnboardingConversionModal({
                     setIsModalOpen(true);
                   }}
                   style={{
-                    background: isDarkMode ? '#0f172a' : '#ffffff',
-                    color: theme.accent,
-                    border: `1.5px solid ${theme.accent}`,
+                    background: primaryBlue,
+                    color: '#FFFFFF',
+                    border: `1px solid ${primaryBlue}`,
                     borderRadius: '8px',
                     padding: '10px 16px',
                     fontSize: '13px',
@@ -1124,7 +1348,7 @@ export default function OnboardingConversionModal({
             left: 0,
             bottom: 0,
             right: desktopHelpSplit ? '33.333%' : 0,
-            backgroundColor: 'rgba(2, 6, 23, 0.86)',
+            backgroundColor: 'rgba(11, 19, 41, 0.78)',
             backdropFilter: 'blur(4px)',
             zIndex: 10075,
             display: 'flex',
@@ -1138,10 +1362,10 @@ export default function OnboardingConversionModal({
               width: '100%',
               maxWidth: activeMode === 'callback' && !isMandatoryGate ? '580px' : '940px',
               maxHeight: '92dvh',
-              background: theme.cardBg || '#0f172a',
-              border: `1.5px solid ${theme.accent}`,
+              background: theme.cardBg || (isDarkMode ? '#1B2230' : '#FDFCF9'),
+              border: `1.5px solid ${accentBlue}`,
               borderRadius: '16px',
-              boxShadow: '0 24px 60px rgba(0, 0, 0, 0.75)',
+              boxShadow: '0 24px 60px rgba(11, 19, 41, 0.45)',
               display: 'flex',
               flexDirection: 'column',
               overflow: 'hidden',
@@ -1153,7 +1377,7 @@ export default function OnboardingConversionModal({
               style={{
                 padding: '16px 22px',
                 borderBottom: `1px solid ${theme.border}`,
-                background: isDarkMode ? '#020617' : '#f8fafc',
+                background: theme.inputBg,
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
@@ -1163,18 +1387,18 @@ export default function OnboardingConversionModal({
             >
               <div style={{ textAlign: 'left' }}>
                 <div style={{ fontSize: '16px', fontWeight: 900, color: theme.textMain, display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <Icon name="signal" size={18} style={{ color: theme.accent }} />
+                  <Icon name="signal" size={18} style={{ color: accentBlue }} />
                   <span>
                     {isMandatoryGate
                       ? 'Jetzt geht’s los: Tarifwahl & Einrichtungs-Onboarding'
                       : isAlreadyLiveAccount
-                        ? 'SONAR COCKPIT – Tarif, Fax, Scanner & Technik-Setup'
+                        ? 'SONAR COCKPIT – Tarif, Firmen-Logo, Fax, Scanner & Technik-Setup'
                         : 'SONAR COCKPIT – Beratung, Tarifwahl & Vollversion'}
                   </span>
                 </div>
                 <div style={{ fontSize: '12px', color: theme.textMuted, marginTop: '2px' }}>
                   {isMandatoryGate
-                    ? 'Bitte wählen Sie Ihren Tarif und vervollständigen Sie Ihre Angaben für E-Mail-, Cloud-Fax- & Scanner-Einrichtung.'
+                    ? 'Bitte wählen Sie Ihren Tarif und vervollständigen Sie Ihre Angaben für Firmen-Branding, E-Mail-, Cloud-Fax- & Scanner-Einrichtung.'
                     : '0 € Einrichtungsgebühr • Volle Claude-Sonnet-Dual-KI in allen Tarifen • 50 % Rabatt in Monat 1–6'}
                 </div>
               </div>
@@ -1184,17 +1408,21 @@ export default function OnboardingConversionModal({
                   type="button"
                   onClick={() => setIsModalOpen(false)}
                   style={{
-                    background: 'transparent',
+                    background: theme.cardBg,
                     border: `1px solid ${theme.border}`,
-                    color: theme.textMuted,
+                    color: theme.textMain,
                     borderRadius: '8px',
-                    padding: '6px 12px',
-                    fontSize: '13px',
-                    fontWeight: 'bold',
-                    cursor: 'pointer'
+                    padding: '7px 12px',
+                    fontSize: '12.5px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px'
                   }}
                 >
-                  ✕ Schließen
+                  <Icon name="x" size={14} />
+                  <span>Schließen</span>
                 </button>
               )}
             </div>
@@ -1217,10 +1445,10 @@ export default function OnboardingConversionModal({
                   style={{
                     padding: '10px 14px',
                     borderRadius: '8px',
-                    border: activeMode === 'callback' ? '2px solid #10b981' : `1px solid ${theme.border}`,
-                    background: activeMode === 'callback' ? 'rgba(16, 185, 129, 0.14)' : 'transparent',
-                    color: activeMode === 'callback' ? '#10b981' : theme.textMuted,
-                    fontWeight: 900,
+                    border: activeMode === 'callback' ? `2px solid ${orangeAccent}` : `1px solid ${theme.border}`,
+                    background: activeMode === 'callback' ? orangeSoftBg : theme.cardBg,
+                    color: activeMode === 'callback' ? orangeAccent : theme.textMuted,
+                    fontWeight: 800,
                     fontSize: '13px',
                     cursor: 'pointer',
                     display: 'flex',
@@ -1239,10 +1467,10 @@ export default function OnboardingConversionModal({
                   style={{
                     padding: '10px 14px',
                     borderRadius: '8px',
-                    border: activeMode === 'onboarding' ? `2px solid ${theme.accent}` : `1px solid ${theme.border}`,
-                    background: activeMode === 'onboarding' ? 'rgba(0, 229, 255, 0.12)' : 'transparent',
-                    color: activeMode === 'onboarding' ? theme.accent : theme.textMuted,
-                    fontWeight: 900,
+                    border: activeMode === 'onboarding' ? `2px solid ${accentBlue}` : `1px solid ${theme.border}`,
+                    background: activeMode === 'onboarding' ? softBlueBg : theme.cardBg,
+                    color: activeMode === 'onboarding' ? (isDarkMode ? '#E8ECF2' : accentBlue) : theme.textMuted,
+                    fontWeight: 800,
                     fontSize: '13px',
                     cursor: 'pointer',
                     display: 'flex',
@@ -1252,7 +1480,7 @@ export default function OnboardingConversionModal({
                   }}
                 >
                   <Icon name="check" size={15} />
-                  <span>2. Tarif, Fax, Scanner &amp; Technik-Onboarding</span>
+                  <span>2. Tarif, Firmen-Logo &amp; Technik-Onboarding</span>
                 </button>
               </div>
             )}
@@ -1268,13 +1496,14 @@ export default function OnboardingConversionModal({
                     style={{
                       padding: '12px 14px',
                       borderRadius: '10px',
-                      background: 'rgba(16, 185, 129, 0.1)',
-                      border: '1px solid rgba(16, 185, 129, 0.4)',
+                      background: softBlueBg,
+                      border: `1px solid ${accentBlue}`,
                       fontSize: '13px',
-                      lineHeight: 1.5
+                      lineHeight: 1.5,
+                      color: theme.textMain
                     }}
                   >
-                    <strong style={{ color: '#10b981' }}>Persönliche Kurzberatung ohne Warteschleife:</strong>{' '}
+                    <strong style={{ color: accentBlue }}>Persönliche Kurzberatung ohne Warteschleife:</strong>{' '}
                     Prüfen Sie kurz Ihre vorausgefüllten Kontaktdaten und klicken Sie auf Absenden. Ihre Anfrage geht sofort als Prioritäts-Lead an uns (inkl. Empfehlung zum passenden Bronze-/Silber-/Gold-Tarif, Mitarbeiter-E-Mail-, Scanner- &amp; Fax-Einbindung sowie 50-%-Startvorteil).
                   </div>
 
@@ -1341,9 +1570,9 @@ export default function OnboardingConversionModal({
                           style={{
                             padding: '7px 12px',
                             borderRadius: '999px',
-                            border: cbSlot === slot ? '1.5px solid #10b981' : `1px solid ${theme.border}`,
-                            background: cbSlot === slot ? 'rgba(16, 185, 129, 0.16)' : 'transparent',
-                            color: cbSlot === slot ? '#10b981' : theme.textMain,
+                            border: cbSlot === slot ? `1.5px solid ${accentBlue}` : `1px solid ${theme.border}`,
+                            background: cbSlot === slot ? softBlueBg : theme.cardBg,
+                            color: cbSlot === slot ? accentBlue : theme.textMain,
                             fontSize: '12px',
                             fontWeight: 800,
                             cursor: 'pointer'
@@ -1373,30 +1602,29 @@ export default function OnboardingConversionModal({
                       style={{
                         background: 'transparent',
                         border: 'none',
-                        color: theme.accent,
+                        color: accentBlue,
                         fontSize: '12.5px',
-                        fontWeight: 'bold',
+                        fontWeight: 800,
                         textDecoration: 'underline',
                         cursor: 'pointer',
                         padding: 0
                       }}
                     >
-                      Oder direkt Tarif wählen &amp; Onboarding ausfüllen →
+                      Oder direkt Tarif wählen &amp; Onboarding ausfüllen
                     </button>
 
                     <button
                       type="submit"
                       disabled={submitting}
                       style={{
-                        background: '#10b981',
-                        color: '#020617',
-                        border: 'none',
+                        background: orangeAccent,
+                        color: '#FFFFFF',
+                        border: `1px solid ${orangeAccent}`,
                         borderRadius: '10px',
                         padding: '12px 22px',
                         fontSize: '14px',
-                        fontWeight: 900,
-                        cursor: submitting ? 'wait' : 'pointer',
-                        boxShadow: '0 6px 18px rgba(16, 185, 129, 0.35)'
+                        fontWeight: 800,
+                        cursor: submitting ? 'wait' : 'pointer'
                       }}
                     >
                       {submitting ? 'Sende Prioritäts-Anfrage...' : 'Jetzt Rückruf mit Priorität anfordern'}
@@ -1411,7 +1639,7 @@ export default function OnboardingConversionModal({
                   {/* SEKTION 1: BETRIEBSMODELL & BRONZE / SILBER / GOLD TARIFWAHL */}
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                      <span style={{ fontSize: '13px', fontWeight: 900, color: theme.accent, textTransform: 'uppercase' }}>
+                      <span style={{ fontSize: '13px', fontWeight: 900, color: accentBlue, textTransform: 'uppercase' }}>
                         1. Betriebsmodell &amp; Tarifpaket wählen (0 € Einrichtungsgebühr)
                       </span>
                       {mandanten.length > 0 && (
@@ -1419,17 +1647,21 @@ export default function OnboardingConversionModal({
                           type="button"
                           onClick={applyFirstMandantToOnboarding}
                           style={{
-                            background: 'transparent',
-                            border: `1px dashed ${theme.accent}`,
-                            color: theme.accent,
+                            background: theme.cardBg,
+                            border: `1px dashed ${accentBlue}`,
+                            color: accentBlue,
                             borderRadius: '6px',
-                            padding: '4px 10px',
+                            padding: '5px 11px',
                             fontSize: '11.5px',
                             fontWeight: 800,
-                            cursor: 'pointer'
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px'
                           }}
                         >
-                          ↻ Firmendaten aus Reiter „WIR“ einfügen
+                          <Icon name="building" size={13} />
+                          <span>Firmendaten aus „MEINE FIRMA“ übernehmen</span>
                         </button>
                       )}
                     </div>
@@ -1441,8 +1673,8 @@ export default function OnboardingConversionModal({
                         style={{
                           padding: '12px 15px',
                           borderRadius: '10px',
-                          border: selectedPackage === 'saas_managed' ? '2px solid #10b981' : `1px solid ${theme.border}`,
-                          background: selectedPackage === 'saas_managed' ? 'rgba(16, 185, 129, 0.11)' : theme.inputBg,
+                          border: selectedPackage === 'saas_managed' ? `2px solid ${accentBlue}` : `1px solid ${theme.border}`,
+                          background: selectedPackage === 'saas_managed' ? softBlueBg : theme.inputBg,
                           cursor: 'pointer',
                           display: 'flex',
                           flexDirection: 'column',
@@ -1453,12 +1685,12 @@ export default function OnboardingConversionModal({
                           <strong style={{ fontSize: '13.5px', color: theme.textMain }}>
                             Paket 1: Managed SaaS (Bronze / Silber / Gold)
                           </strong>
-                          <span style={{ background: '#10b981', color: '#020617', padding: '2px 8px', borderRadius: '999px', fontSize: '10px', fontWeight: 900 }}>
+                          <span style={{ background: primaryBlue, color: '#FFFFFF', padding: '2px 8px', borderRadius: '999px', fontSize: '10px', fontWeight: 800 }}>
                             SCHLÜSSELFERTIG
                           </span>
                         </div>
                         <div style={{ fontSize: '12px', color: theme.textMuted, lineHeight: 1.4 }}>
-                          Komplett betreut auf unserer Infrastruktur inkl. Claude-Sonnet-War-Room, E-Mail, Büro-Scanner &amp; Cloud-Fax – ohne eigene API-Keys und mit 0 € Setup.
+                          Komplett betreut auf unserer Infrastruktur inkl. Claude-Sonnet-Analyseraum, E-Mail, Büro-Scanner &amp; Cloud-Fax – ohne eigene API-Keys und mit 0 € Setup.
                         </div>
                       </div>
 
@@ -1467,8 +1699,8 @@ export default function OnboardingConversionModal({
                         style={{
                           padding: '12px 15px',
                           borderRadius: '10px',
-                          border: selectedPackage === 'enterprise_byok' ? `2px solid ${theme.accent}` : `1px solid ${theme.border}`,
-                          background: selectedPackage === 'enterprise_byok' ? 'rgba(0, 229, 255, 0.10)' : theme.inputBg,
+                          border: selectedPackage === 'enterprise_byok' ? `2px solid ${accentBlue}` : `1px solid ${theme.border}`,
+                          background: selectedPackage === 'enterprise_byok' ? softBlueBg : theme.inputBg,
                           cursor: 'pointer',
                           display: 'flex',
                           flexDirection: 'column',
@@ -1479,7 +1711,7 @@ export default function OnboardingConversionModal({
                           <strong style={{ fontSize: '13.5px', color: theme.textMain }}>
                             Paket 2: Enterprise / Eigenbetrieb (BYOK)
                           </strong>
-                          <span style={{ border: `1px solid ${theme.accent}`, color: theme.accent, padding: '2px 8px', borderRadius: '999px', fontSize: '10px', fontWeight: 800 }}>
+                          <span style={{ border: `1px solid ${accentBlue}`, color: accentBlue, padding: '2px 8px', borderRadius: '999px', fontSize: '10px', fontWeight: 800 }}>
                             EIGENE INSTANZ
                           </span>
                         </div>
@@ -1524,15 +1756,15 @@ export default function OnboardingConversionModal({
                               style={{
                                 padding: '6px 12px',
                                 borderRadius: '999px',
-                                border: promo50Pct6m ? '1.5px solid #10b981' : `1px solid ${theme.border}`,
-                                background: promo50Pct6m ? 'rgba(16, 185, 129, 0.16)' : 'transparent',
-                                color: promo50Pct6m ? '#10b981' : theme.textMuted,
+                                border: promo50Pct6m ? `1.5px solid ${orangeAccent}` : `1px solid ${theme.border}`,
+                                background: promo50Pct6m ? orangeSoftBg : theme.cardBg,
+                                color: promo50Pct6m ? orangeAccent : theme.textMuted,
                                 fontSize: '12px',
-                                fontWeight: 900,
+                                fontWeight: 800,
                                 cursor: 'pointer'
                               }}
                             >
-                              🔥 Start-Aktion: 6 Monate -50 % Rabatt (12 Mo. Laufzeit)
+                              Start-Aktion: 6 Monate -50 % Rabatt (12 Mo. Laufzeit)
                             </button>
                             <button
                               type="button"
@@ -1540,9 +1772,9 @@ export default function OnboardingConversionModal({
                               style={{
                                 padding: '6px 12px',
                                 borderRadius: '999px',
-                                border: !promo50Pct6m ? `1.5px solid ${theme.accent}` : `1px solid ${theme.border}`,
-                                background: !promo50Pct6m ? 'rgba(0, 229, 255, 0.12)' : 'transparent',
-                                color: !promo50Pct6m ? theme.accent : theme.textMuted,
+                                border: !promo50Pct6m ? `1.5px solid ${accentBlue}` : `1px solid ${theme.border}`,
+                                background: !promo50Pct6m ? softBlueBg : theme.cardBg,
+                                color: !promo50Pct6m ? accentBlue : theme.textMuted,
                                 fontSize: '12px',
                                 fontWeight: 800,
                                 cursor: 'pointer'
@@ -1559,8 +1791,9 @@ export default function OnboardingConversionModal({
                             const t = tierCatalog[tierKey];
                             const isSelected = selectedSaasTier === tierKey;
                             const activePrice = promo50Pct6m ? t.promoPrice : t.regularPrice;
-                            const accentBorder =
-                              tierKey === 'gold' ? '#f59e0b' : tierKey === 'silber' ? theme.accent : '#10b981';
+                            const isGold = tierKey === 'gold';
+                            const cardAccent = isGold ? orangeAccent : accentBlue;
+                            const cardButtonBg = isGold ? orangeAccent : primaryBlue;
 
                             return (
                               <div
@@ -1569,18 +1802,18 @@ export default function OnboardingConversionModal({
                                 style={{
                                   padding: '14px',
                                   borderRadius: '12px',
-                                  border: isSelected ? `2px solid ${accentBorder}` : `1px solid ${theme.border}`,
-                                  background: isSelected
-                                    ? isDarkMode
-                                      ? 'rgba(15, 23, 42, 0.95)'
-                                      : '#ffffff'
-                                    : 'transparent',
+                                  border: isSelected ? `2px solid ${cardAccent}` : `1px solid ${theme.border}`,
+                                  background: isSelected ? theme.cardBg : 'transparent',
                                   cursor: 'pointer',
                                   display: 'flex',
                                   flexDirection: 'column',
                                   justifyContent: 'space-between',
                                   gap: '10px',
-                                  boxShadow: isSelected ? '0 8px 22px rgba(0,0,0,0.28)' : 'none'
+                                  boxShadow: isSelected
+                                    ? isDarkMode
+                                      ? '0 8px 22px rgba(0,0,0,0.32)'
+                                      : '0 6px 18px rgba(11,19,41,0.08)'
+                                    : 'none'
                                 }}
                               >
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
@@ -1588,12 +1821,12 @@ export default function OnboardingConversionModal({
                                     <strong style={{ fontSize: '14.5px', color: theme.textMain }}>{t.name}</strong>
                                     <span
                                       style={{
-                                        background: isSelected ? accentBorder : 'rgba(148, 163, 184, 0.16)',
-                                        color: isSelected ? '#020617' : theme.textMuted,
+                                        background: isSelected ? cardButtonBg : softBlueBg,
+                                        color: isSelected ? '#FFFFFF' : accentBlue,
                                         padding: '2px 7px',
                                         borderRadius: '999px',
                                         fontSize: '10px',
-                                        fontWeight: 900
+                                        fontWeight: 800
                                       }}
                                     >
                                       {t.badge}
@@ -1601,7 +1834,7 @@ export default function OnboardingConversionModal({
                                   </div>
 
                                   <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px', flexWrap: 'wrap', marginTop: '2px' }}>
-                                    <span style={{ fontSize: '22px', fontWeight: 900, color: promo50Pct6m ? '#10b981' : theme.textMain }}>
+                                    <span style={{ fontSize: '22px', fontWeight: 900, color: promo50Pct6m ? orangeAccent : theme.textMain }}>
                                       {activePrice} €
                                     </span>
                                     <span style={{ fontSize: '12px', color: theme.textMuted, fontWeight: 700 }}>
@@ -1614,7 +1847,7 @@ export default function OnboardingConversionModal({
                                     )}
                                   </div>
 
-                                  <div style={{ fontSize: '11.5px', color: promo50Pct6m ? '#10b981' : theme.textMuted, fontWeight: 700 }}>
+                                  <div style={{ fontSize: '11.5px', color: promo50Pct6m ? orangeAccent : theme.textMuted, fontWeight: 700 }}>
                                     {promo50Pct6m
                                       ? `In Monat 1–${t.promoMonths} (-50 %), ab Monat ${t.promoMonths + 1} regulär ${t.regularPrice} € • 0 € Setup`
                                       : '0 € Einrichtungsgebühr • monatlich flexibel'}
@@ -1634,9 +1867,9 @@ export default function OnboardingConversionModal({
                                       color: theme.textMain
                                     }}
                                   >
-                                    • <strong>{t.maxCompanies === 1 ? '1 Firma' : `bis ${t.maxCompanies} Firmen`}</strong> im Tresor („WIR“)<br />
+                                    • <strong>{t.maxCompanies === 1 ? '1 Firma' : `bis ${t.maxCompanies} Firmen`}</strong> unter „MEINE FIRMA“<br />
                                     • <strong>bis {t.maxMailboxes} Mitarbeiter-Postfächer</strong><br />
-                                    • <strong>{t.warroomLimit} High-End War-Rooms / Mo.</strong> (volle Claude-Sonnet-Dual-KI)<br />
+                                    • <strong>{t.warroomLimit} High-End Analysen / Mo.</strong> (Claude-Sonnet-Dual-KI)<br />
                                     • <strong>{t.scanLimit} KI-Dokumenten- &amp; Mail-Scans / Mo.</strong><br />
                                     • <strong>{t.faxPagesLimit} Cloud-Fax-Seiten / Mo.</strong>
                                     {t.dedicatedFaxIncluded ? ' + eigene Faxnummer inkl.' : ' (inkl. Sendebericht)'}
@@ -1646,16 +1879,16 @@ export default function OnboardingConversionModal({
                                 <div
                                   style={{
                                     textAlign: 'center',
-                                    padding: '6px 10px',
+                                    padding: '7px 10px',
                                     borderRadius: '8px',
-                                    background: isSelected ? accentBorder : 'transparent',
-                                    border: `1px solid ${isSelected ? accentBorder : theme.border}`,
-                                    color: isSelected ? '#020617' : theme.textMuted,
+                                    background: isSelected ? cardButtonBg : theme.cardBg,
+                                    border: `1px solid ${isSelected ? cardButtonBg : theme.border}`,
+                                    color: isSelected ? '#FFFFFF' : theme.textMain,
                                     fontSize: '12px',
-                                    fontWeight: 900
+                                    fontWeight: 800
                                   }}
                                 >
-                                  {isSelected ? `✓ ${t.name} ausgewählt` : `${t.name} wählen`}
+                                  {isSelected ? `Ausgewählt: ${t.name}` : `${t.name} wählen`}
                                 </div>
                               </div>
                             );
@@ -1663,16 +1896,16 @@ export default function OnboardingConversionModal({
                         </div>
 
                         <div style={{ fontSize: '11.5px', color: theme.textMuted, lineHeight: 1.45 }}>
-                          <strong>Fair-Use-Sicherheit ohne Kostenfalle:</strong> Werbe-Mails im Posteingang verwerfen kostet 0 Scans. Bei Bedarf an Spitzenmonaten jederzeit flexibel nachbuchbar (+10 High-End War-Rooms: 39 € • +100 KI-Scans: 15 € • +100 Fax-Seiten: 19 €).
+                          <strong>Fair-Use-Sicherheit ohne Kostenfalle:</strong> Werbe-Mails im Posteingang verwerfen kostet 0 Scans. Bei Bedarf an Spitzenmonaten jederzeit flexibel nachbuchbar (+10 High-End Analysen: 39 € • +100 KI-Scans: 15 € • +100 Fax-Seiten: 19 €).
                         </div>
                       </div>
                     )}
                   </div>
 
-                  {/* SEKTION 2: VERTRAGS- & RECHNUNGSDATEN */}
+                  {/* SEKTION 2: VERTRAGS- & RECHNUNGSSTAMMDATEN INKL. ORGANISCHEM FIRMEN-LOGO-UPLOAD */}
                   <div style={{ padding: '16px', borderRadius: '12px', background: theme.inputBg, border: `1px solid ${theme.border}`, display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                    <div style={{ fontSize: '13px', fontWeight: 900, color: theme.accent, textTransform: 'uppercase' }}>
-                      2. Vertrags- &amp; Rechnungsstammdaten
+                    <div style={{ fontSize: '13px', fontWeight: 900, color: accentBlue, textTransform: 'uppercase' }}>
+                      2. Vertrags-, Firmen- &amp; Rechnungsstammdaten
                     </div>
 
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '10px' }}>
@@ -1687,6 +1920,128 @@ export default function OnboardingConversionModal({
                             <option key={rf} value={rf}>{rf}</option>
                           ))}
                         </select>
+                      </div>
+                    </div>
+
+                    {/* ORGANISCHER FIRMEN-LOGO-UPLOAD DIREKT BEI DEN FIRMENDATEN */}
+                    <div
+                      style={{
+                        padding: '12px 14px',
+                        borderRadius: '10px',
+                        background: theme.cardBg,
+                        border: `1px dashed ${companyLogoUrl ? accentBlue : theme.border}`,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        flexWrap: 'wrap',
+                        gap: '12px'
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flex: '1 1 260px', minWidth: 0 }}>
+                        {companyLogoUrl ? (
+                          <div
+                            style={{
+                              width: '56px',
+                              height: '40px',
+                              borderRadius: '8px',
+                              border: `1px solid ${theme.border}`,
+                              background: isDarkMode ? '#141A26' : '#FFFFFF',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              padding: '4px',
+                              flexShrink: 0
+                            }}
+                          >
+                            <img
+                              src={companyLogoUrl}
+                              alt="Firmen-Logo Vorschau"
+                              style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
+                            />
+                          </div>
+                        ) : (
+                          <div
+                            style={{
+                              width: '40px',
+                              height: '40px',
+                              borderRadius: '8px',
+                              background: softBlueBg,
+                              border: `1px solid ${accentBlue}`,
+                              color: accentBlue,
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              flexShrink: 0
+                            }}
+                          >
+                            <Icon name="building" size={18} />
+                          </div>
+                        )}
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: '12.5px', fontWeight: 800, color: theme.textMain }}>
+                            Eigenes Firmen-Logo für Ihre Cockpit-Kopfzeile (optional)
+                          </div>
+                          <div style={{ fontSize: '11.5px', color: theme.textMuted, lineHeight: 1.4 }}>
+                            Erscheint oben neben „SONAR COCKPIT“ sowie unter „MEINE FIRMA“. Format: PNG, JPG, WebP oder SVG (max. 2 MB; ohne Logo werden Firmen-Initialen gezeigt).
+                          </div>
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <label
+                          style={{
+                            background: companyLogoUrl ? theme.cardBg : primaryBlue,
+                            color: companyLogoUrl ? accentBlue : '#FFFFFF',
+                            border: `1px solid ${companyLogoUrl ? accentBlue : primaryBlue}`,
+                            borderRadius: '8px',
+                            padding: '8px 13px',
+                            fontSize: '12px',
+                            fontWeight: 800,
+                            cursor: logoUploading ? 'wait' : 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px'
+                          }}
+                        >
+                          <Icon name="upload" size={14} />
+                          <span>
+                            {logoUploading
+                              ? 'Lädt hoch...'
+                              : companyLogoUrl
+                                ? 'Logo ändern'
+                                : 'Firmen-Logo hochladen'}
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp,image/svg+xml,.png,.jpg,.jpeg,.webp,.svg"
+                            disabled={logoUploading}
+                            onChange={handleCompanyLogoUpload}
+                            style={{ display: 'none' }}
+                          />
+                        </label>
+
+                        {companyLogoUrl && (
+                          <button
+                            type="button"
+                            onClick={handleRemoveCompanyLogo}
+                            style={{
+                              background: theme.cardBg,
+                              border: `1px solid ${dangerBorder}`,
+                              color: dangerRed,
+                              borderRadius: '8px',
+                              padding: '8px 11px',
+                              fontSize: '12px',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '5px'
+                            }}
+                          >
+                            <Icon name="trash" size={13} />
+                            <span>Entfernen</span>
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -1739,7 +2094,7 @@ export default function OnboardingConversionModal({
                   {/* SEKTION 3: E-MAIL-EINRICHTUNG FÜR FIRMA & MITARBEITER (INKL. EXPLIZITER KUNDEN-ERKLÄRUNG) */}
                   <div style={{ padding: '16px', borderRadius: '12px', background: theme.inputBg, border: `1px solid ${theme.border}`, display: 'flex', flexDirection: 'column', gap: '12px' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                      <span style={{ fontSize: '13px', fontWeight: 900, color: theme.accent, textTransform: 'uppercase' }}>
+                      <span style={{ fontSize: '13px', fontWeight: 900, color: accentBlue, textTransform: 'uppercase' }}>
                         3. Eigene Firmen- &amp; Mitarbeiter-E-Mails im Cockpit
                         {selectedPackage === 'saas_managed' ? ` (bis ${activeTierSpec.maxMailboxes} Postfächer inklusive)` : ''}
                       </span>
@@ -1747,17 +2102,17 @@ export default function OnboardingConversionModal({
                         type="button"
                         onClick={() => setShowEmailExplainBox((p) => !p)}
                         style={{
-                          background: 'transparent',
+                          background: theme.cardBg,
                           border: `1px solid ${theme.border}`,
                           color: theme.textMuted,
                           borderRadius: '6px',
-                          padding: '3px 9px',
+                          padding: '4px 10px',
                           fontSize: '11.5px',
-                          fontWeight: 'bold',
+                          fontWeight: 700,
                           cursor: 'pointer'
                         }}
                       >
-                        {showEmailExplainBox ? 'Funktionsweise ausblenden ▲' : 'Wie funktioniert die E-Mail-Einbindung? ▼'}
+                        {showEmailExplainBox ? 'Funktionsweise ausblenden' : 'Wie funktioniert die E-Mail-Einbindung?'}
                       </button>
                     </div>
 
@@ -1766,8 +2121,8 @@ export default function OnboardingConversionModal({
                         style={{
                           padding: '12px 14px',
                           borderRadius: '8px',
-                          background: isDarkMode ? 'rgba(14, 165, 233, 0.10)' : '#f0f9ff',
-                          border: `1px dashed ${theme.accent}`,
+                          background: softBlueBg,
+                          border: `1px dashed ${accentBlue}`,
                           fontSize: '12.5px',
                           lineHeight: 1.55,
                           color: theme.textMain
@@ -1840,17 +2195,19 @@ export default function OnboardingConversionModal({
                                 type="button"
                                 onClick={() => setDesiredMailboxes((prev) => prev.filter((_, i) => i !== idx))}
                                 style={{
-                                  background: 'transparent',
-                                  border: '1px solid #ef4444',
-                                  color: '#f87171',
+                                  background: theme.cardBg,
+                                  border: `1px solid ${dangerBorder}`,
+                                  color: dangerRed,
                                   borderRadius: '6px',
                                   padding: '8px 10px',
                                   cursor: 'pointer',
-                                  fontWeight: 'bold'
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center'
                                 }}
                                 title="Zeile entfernen"
                               >
-                                ✕
+                                <Icon name="x" size={14} />
                               </button>
                             )}
                           </div>
@@ -1861,9 +2218,9 @@ export default function OnboardingConversionModal({
                               type="button"
                               onClick={() => setDesiredMailboxes((prev) => [...prev, { person_or_dept: '', email: '' }])}
                               style={{
-                                background: 'transparent',
-                                border: `1px dashed ${theme.accent}`,
-                                color: theme.accent,
+                                background: theme.cardBg,
+                                border: `1px dashed ${accentBlue}`,
+                                color: accentBlue,
                                 borderRadius: '6px',
                                 padding: '6px 12px',
                                 fontSize: '12px',
@@ -1874,7 +2231,7 @@ export default function OnboardingConversionModal({
                               + Weiteres Mitarbeiter-Postfach hinzufügen
                             </button>
                           ) : (
-                            <span style={{ fontSize: '12px', color: '#fbbf24', fontWeight: 700 }}>
+                            <span style={{ fontSize: '12px', color: orangeAccent, fontWeight: 700 }}>
                               Max. Postfach-Anzahl ({activeTierSpec.maxMailboxes}) für {activeTierSpec.name} erreicht – für mehr Postfächer einfach oben Silber oder Gold wählen.
                             </span>
                           )}
@@ -1896,7 +2253,7 @@ export default function OnboardingConversionModal({
                       gap: '12px'
                     }}
                   >
-                    <div style={{ fontSize: '13px', fontWeight: 900, color: theme.accent, textTransform: 'uppercase' }}>
+                    <div style={{ fontSize: '13px', fontWeight: 900, color: accentBlue, textTransform: 'uppercase' }}>
                       4. Cloud-Fax &amp; Büro-Scanner / Papierpost ({selectedPackage === 'saas_managed' ? `${activeTierSpec.faxPagesLimit} Fax-Seiten/Monat inkl.` : 'Direktversand & Scan-Workflow'})
                     </div>
 
@@ -1924,8 +2281,8 @@ export default function OnboardingConversionModal({
                     </div>
 
                     {selectedPackage === 'saas_managed' && activeTierSpec.dedicatedFaxIncluded ? (
-                      <div style={{ fontSize: '12.5px', color: '#10b981', fontWeight: 700 }}>
-                        ✓ Im gewählten Tarif Gold ist auf Wunsch bereits eine eigene dedizierte Cloud-Faxnummer inklusive.
+                      <div style={{ fontSize: '12.5px', color: accentBlue, fontWeight: 700 }}>
+                        Im gewählten Tarif Gold ist auf Wunsch bereits eine eigene dedizierte Cloud-Faxnummer inklusive.
                       </div>
                     ) : (
                       <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', cursor: 'pointer', marginTop: '2px' }}>
@@ -1933,7 +2290,7 @@ export default function OnboardingConversionModal({
                           type="checkbox"
                           checked={needsNewFaxNumber}
                           onChange={(e) => setNeedsNewFaxNumber(e.target.checked)}
-                          style={{ width: '16px', height: '16px', accentColor: theme.accent }}
+                          style={{ width: '16px', height: '16px', accentColor: primaryBlue }}
                         />
                         <span>Wir haben noch keine eigene Faxnummer – bitte optional eine eigene Cloud-Faxnummer anbieten (im Tarif Gold bereits inklusive).</span>
                       </label>
@@ -1954,8 +2311,8 @@ export default function OnboardingConversionModal({
                         style={{
                           padding: '10px 12px',
                           borderRadius: '8px',
-                          background: isDarkMode ? 'rgba(16, 185, 129, 0.09)' : '#ecfdf5',
-                          border: '1px dashed #10b981',
+                          background: softBlueBg,
+                          border: `1px dashed ${accentBlue}`,
                           fontSize: '12px',
                           lineHeight: 1.5,
                           color: theme.textMain
@@ -2000,14 +2357,14 @@ export default function OnboardingConversionModal({
                       style={{
                         padding: '16px',
                         borderRadius: '12px',
-                        background: isDarkMode ? 'rgba(0, 229, 255, 0.06)' : '#f0f9ff',
-                        border: `1.5px solid ${theme.accent}`,
+                        background: softBlueBg,
+                        border: `1.5px solid ${accentBlue}`,
                         display: 'flex',
                         flexDirection: 'column',
                         gap: '12px'
                       }}
                     >
-                      <div style={{ fontSize: '13px', fontWeight: 900, color: theme.accent, textTransform: 'uppercase' }}>
+                      <div style={{ fontSize: '13px', fontWeight: 900, color: accentBlue, textTransform: 'uppercase' }}>
                         5. Enterprise / BYOK – Technische Infrastruktur &amp; Token-Bereitschaft
                       </div>
 
@@ -2015,14 +2372,14 @@ export default function OnboardingConversionModal({
                         style={{
                           padding: '10px 12px',
                           borderRadius: '8px',
-                          background: isDarkMode ? 'rgba(16, 185, 129, 0.10)' : '#ecfdf5',
-                          border: '1px solid rgba(16, 185, 129, 0.45)',
+                          background: theme.cardBg,
+                          border: `1px solid ${accentBlue}`,
                           fontSize: '12px',
                           lineHeight: 1.5,
                           color: theme.textMain
                         }}
                       >
-                        <strong style={{ color: '#10b981' }}>Security-by-Design (keine Klartext-Keys im Formular):</strong>{' '}
+                        <strong style={{ color: accentBlue }}>Security-by-Design (keine Klartext-Keys im Formular):</strong>{' '}
                         API-Schlüssel und Zugangsdaten werden niemals in normalen Datenbank-Feldern abgelegt. Sie wählen hier lediglich Ihre Ziel-Provider und den gewünschten Übergabeweg – die eigentliche Hinterlegung erfolgt verschlüsselt direkt im Supabase-Vault bzw. im gemeinsamen Technik-Termin.
                       </div>
 
@@ -2087,8 +2444,8 @@ export default function OnboardingConversionModal({
                                 gap: '8px',
                                 padding: '8px 10px',
                                 borderRadius: '8px',
-                                border: `1px solid ${item.checked ? '#10b981' : theme.border}`,
-                                background: item.checked ? 'rgba(16, 185, 129, 0.10)' : 'transparent',
+                                border: `1px solid ${item.checked ? accentBlue : theme.border}`,
+                                background: theme.cardBg,
                                 fontSize: '12px',
                                 cursor: 'pointer'
                               }}
@@ -2097,7 +2454,7 @@ export default function OnboardingConversionModal({
                                 type="checkbox"
                                 checked={item.checked}
                                 onChange={(e) => item.setter(e.target.checked)}
-                                style={{ width: '15px', height: '15px', accentColor: '#10b981' }}
+                                style={{ width: '15px', height: '15px', accentColor: primaryBlue }}
                               />
                               <span>{item.label}</span>
                             </label>
@@ -2134,7 +2491,7 @@ export default function OnboardingConversionModal({
                         type="checkbox"
                         checked={avvRequested}
                         onChange={(e) => setAvvRequested(e.target.checked)}
-                        style={{ width: '16px', height: '16px', accentColor: '#10b981', flexShrink: 0 }}
+                        style={{ width: '16px', height: '16px', accentColor: primaryBlue, flexShrink: 0 }}
                       />
                       <span>Auftragsverarbeitungsvertrag (AVV gem. Art. 28 DSGVO) bitte zusammen mit den Vertragsunterlagen zusenden.</span>
                     </label>
@@ -2146,8 +2503,8 @@ export default function OnboardingConversionModal({
                         gap: '10px',
                         padding: '12px',
                         borderRadius: '8px',
-                        background: agbAccepted ? 'rgba(16, 185, 129, 0.12)' : 'rgba(245, 158, 11, 0.10)',
-                        border: agbAccepted ? '1px solid #10b981' : '1px solid #f59e0b',
+                        background: agbAccepted ? softBlueBg : orangeSoftBg,
+                        border: agbAccepted ? `1px solid ${accentBlue}` : `1px solid ${orangeBorder}`,
                         fontSize: '12.5px',
                         fontWeight: 700,
                         lineHeight: 1.5,
@@ -2158,7 +2515,7 @@ export default function OnboardingConversionModal({
                         type="checkbox"
                         checked={agbAccepted}
                         onChange={(e) => setAgbAccepted(e.target.checked)}
-                        style={{ marginTop: '3px', width: '18px', height: '18px', accentColor: '#10b981', flexShrink: 0 }}
+                        style={{ marginTop: '3px', width: '18px', height: '18px', accentColor: primaryBlue, flexShrink: 0 }}
                       />
                       <span>
                         {selectedPackage === 'saas_managed'
@@ -2176,13 +2533,13 @@ export default function OnboardingConversionModal({
                         type="button"
                         onClick={() => setIsModalOpen(false)}
                         style={{
-                          background: 'transparent',
+                          background: theme.cardBg,
                           border: `1px solid ${theme.border}`,
-                          color: theme.textMuted,
+                          color: theme.textMain,
                           borderRadius: '10px',
                           padding: '11px 18px',
                           fontSize: '13px',
-                          fontWeight: 'bold',
+                          fontWeight: 700,
                           cursor: 'pointer'
                         }}
                       >
@@ -2194,15 +2551,14 @@ export default function OnboardingConversionModal({
                       type="submit"
                       disabled={submitting}
                       style={{
-                        background: '#10b981',
-                        color: '#020617',
-                        border: 'none',
+                        background: primaryBlue,
+                        color: '#FFFFFF',
+                        border: `1px solid ${primaryBlue}`,
                         borderRadius: '10px',
                         padding: '12px 24px',
                         fontSize: '14px',
-                        fontWeight: 900,
-                        cursor: submitting ? 'wait' : 'pointer',
-                        boxShadow: '0 6px 18px rgba(16, 185, 129, 0.35)'
+                        fontWeight: 800,
+                        cursor: submitting ? 'wait' : 'pointer'
                       }}
                     >
                       {submitting
