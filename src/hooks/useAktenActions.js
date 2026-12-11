@@ -1211,9 +1211,13 @@ export function useAktenActions({
         entPubUrl = linkData?.publicUrl || null;
       }
 
-      // Falls keine andere Datei-URL vorliegt, MD-Link direkt am Historieneintrag verknüpfen
-      if (alleUrls.length === 0 && entPubUrl) {
-        alleUrls.push(entPubUrl);
+      // Falls keine andere Datei-URL vorliegt (oder bei unversendetem Ausgang mit Anhängen), MD-Link direkt am Historieneintrag verknüpfen
+      if (entPubUrl && (alleUrls.length === 0 || activeTyp === 'Ausgang') && !alleUrls.includes(entPubUrl)) {
+        if (activeTyp === 'Ausgang') {
+          alleUrls.unshift(entPubUrl);
+        } else {
+          alleUrls.push(entPubUrl);
+        }
       }
 
       // Auch dann in wissensdatenbank sichern, wenn zusätzlich Anhänge hochgeladen wurden (vorheriger Bug behoben!)
@@ -1303,12 +1307,25 @@ export function useAktenActions({
         .eq('akte_id', aktuelleAkteId);
     }
 
-    const activeAktion =
+    const rawActiveAktion =
       autoSaveOverrides && autoSaveOverrides.overrideAktion !== undefined ? autoSaveOverrides.overrideAktion : aktion;
     const activeKanal =
       autoSaveOverrides && autoSaveOverrides.overrideKanal !== undefined ? autoSaveOverrides.overrideKanal : kanal;
     const activeWv =
       autoSaveOverrides && autoSaveOverrides.overrideWv !== undefined ? autoSaveOverrides.overrideWv : wiedervorlage;
+
+    const isManualPhysicalOutbound = /(post|brief|einschreiben|bote|kurier|persönlich)/i.test(String(activeKanal || ''));
+    const isUnsentDigitalOutbound =
+      activeTyp === 'Ausgang' &&
+      !activeVersandPdfUrl &&
+      !autoSaveOverrides?.skipDraftTwinBecauseQueued &&
+      !autoSaveOverrides?.overrideAktion &&
+      !isManualPhysicalOutbound;
+
+    const activeAktion =
+      isUnsentDigitalOutbound && !String(rawActiveAktion || '').startsWith('[ENTWURF – NICHT VERSENDET]')
+        ? `[ENTWURF – NICHT VERSENDET] ${rawActiveAktion || 'Ausgangsschreiben (noch nicht versendet)'}`
+        : rawActiveAktion;
 
     const { data: insertedHistRows, error: histError } = await supabase
       .from('akten_historie')
@@ -1394,6 +1411,18 @@ export function useAktenActions({
 
   const handleSpeichernCheck = (e) => {
     e.preventDefault();
+    const isManualPhysicalOutbound = /(post|brief|einschreiben|bote|kurier|persönlich)/i.test(String(kanal || ''));
+    if (typ === 'Ausgang' && !versandPdfUrl && !isManualPhysicalOutbound) {
+      const saveDraftAnyway = window.confirm(
+        'ACHTUNG: Dieser Ausgang wurde noch NICHT per E-Mail oder Fax versendet!\n\n' +
+          'Wenn du das Schreiben jetzt wirklich verschicken willst, klicke auf „Abbrechen“ und nutze stattdessen den E-Mail- oder Fax-Versand-Button (dadurch wird automatisch das Schreiben.pdf erzeugt und gespeichert).\n\n' +
+          'Soll der Vorgang wirklich nur als unversendeter [ENTWURF – NICHT VERSENDET] gespeichert werden?'
+      );
+      if (!saveDraftAnyway) {
+        showToast('Speichern abgebrochen – bitte den E-Mail- oder Fax-Versand-Button zum Senden nutzen.', 'warning');
+        return;
+      }
+    }
     if (dateien.length === 0 && emailAnhaenge.length === 0 && !versandPdfUrl) {
       setShowUploadReminder(true);
     } else {
@@ -1954,8 +1983,28 @@ export function useAktenActions({
       let successAktion = '';
       let successKanal = '';
       let toastMessage = '';
+      let toastType = 'success';
 
-      if (versandArt === 'fax') {
+      if (!resData.pdfUrl && !resData.simulated) {
+        showToast(
+          'Hinweis: Versand wurde ausgelöst, aber es wurde keine Schreiben.pdf-URL zurückgeliefert. Bitte Versandbeleg/Postfach prüfen!',
+          'warning'
+        );
+      }
+
+      if (resData.queued || resData.buffered_fallback) {
+        const retryInfo = resData.scheduled_for
+          ? new Date(resData.scheduled_for).toLocaleTimeString('de-DE', {
+              timeZone: 'Europe/Berlin',
+              hour: '2-digit',
+              minute: '2-digit'
+            })
+          : 'in 5 Min.';
+        successAktion = `Gepuffert (Auto-Retry aktiv ab ${retryInfo} Uhr) für ${targetAddress}`;
+        successKanal = versandArt === 'fax' ? 'Cloud-Fax (Gepuffert)' : 'E-Mail (Gepuffert)';
+        toastMessage = resData.warning || `Versand wegen Gateway-Störung gepuffert (Auto-Retry ab ${retryInfo} Uhr).`;
+        toastType = 'warning';
+      } else if (versandArt === 'fax') {
         if (resData.simulated) {
           successAktion = `Demo-Fax-Vorschau (${resData.pageCount || 1} S.) erstellt für ${formattedFax || rawFax}`;
           successKanal = 'Cloud-Fax (Demo-Simulation)';
@@ -1976,7 +2025,7 @@ export function useAktenActions({
       setAktion(successAktion);
       setKanal(successKanal);
       setTyp('Ausgang');
-      showToast(toastMessage, 'success');
+      showToast(toastMessage, toastType);
 
       const savedRefs = await speichereEintragLogik({
         overridePdfUrl: resData.pdfUrl || null,
