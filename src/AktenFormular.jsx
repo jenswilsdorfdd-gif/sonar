@@ -5,6 +5,7 @@ import { isFullAccessSession } from './config/authRoles';
 import { checkPrivacyGateForWarRoom } from './utils/privacyMasker';
 import { extractFilename } from './utils';
 import OutboundSchedulePanel from './outbound/OutboundSchedulePanel';
+import RecipientSwitcherPanel from './outbound/RecipientSwitcherPanel';
 
 const MAX_DEMO_AKTEN_LIMIT = 10;
 const PAID_SAAS_TIERS = ['bronze', 'silber', 'gold', 'enterprise_byok', 'owner_unlimited'];
@@ -195,9 +196,16 @@ export default function AktenFormular({
   // --- CLICK-WRAP PFLICHT-BESTÄTIGUNG VOR VERSAND (HUMAN-IN-THE-LOOP: IMMER BEWUSST SETZEN!) ---
   const [isLegalConfirmed, setIsLegalConfirmed] = useState(false);
 
-  // Setzt die Pflicht-Bestätigung beim Wechsel einer Akte oder des Modus für ALLE Nutzer konsequent auf false zurück
+  // --- STUFE 6.5b: VERSAND AN DRITTE / BETEILIGTE OHNE ÜBERSCHREIBEN DER GEGNER-STAMMDATEN ---
+  const [thirdPartyRecipient, setThirdPartyRecipient] = useState(null);
+  const isThirdPartyActive = Boolean(thirdPartyRecipient && thirdPartyRecipient.isThirdParty);
+  const thirdPartyEmailInputRef = useRef(null);
+  const thirdPartyFaxInputRef = useRef(null);
+
+  // Setzt Pflicht-Bestätigung & Dritt-Empfänger beim Wechsel einer Akte oder des Modus konsequent zurück
   useEffect(() => {
     setIsLegalConfirmed(false);
+    setThirdPartyRecipient(null);
   }, [selectedAkteId, modus]);
 
   // --- STUFE 5.3: SCHEDULED OUTBOUND & WARTESCHLANGEN-KORREKTUR-ZUSTAND ---
@@ -254,23 +262,39 @@ export default function AktenFormular({
         setUnserEmail(job.unser_email);
       }
 
-      if (job.gegner_name !== undefined && job.gegner_name !== null) {
-        setGegnerName(job.gegner_name);
-      }
-      if (job.gegner_ansprechpartner !== undefined && job.gegner_ansprechpartner !== null) {
-        setGegnerAnsprechpartner(job.gegner_ansprechpartner);
-      }
-      if (job.gegner_telefon !== undefined && job.gegner_telefon !== null) {
-        setGegnerTelefon(job.gegner_telefon);
-      }
-      if (job.gegner_email !== undefined && job.gegner_email !== null) {
-        setGegnerEmail(job.gegner_email);
-      }
-      if (job.gegner_fax !== undefined && job.gegner_fax !== null) {
-        setGegnerFax(job.gegner_fax);
-      }
-      if (job.fax_zhd !== undefined && job.fax_zhd !== null) {
-        setFaxZhd(job.fax_zhd);
+      // Stufe 6.5b: Falls der Queue-Auftrag an einen Dritten ging, Dritt-Empfänger aktivieren & Akten-Gegner unberührt lassen
+      const queuedThirdParty = job?.sender_context?.recipientOverride;
+      if (queuedThirdParty && queuedThirdParty.isThirdParty) {
+        setThirdPartyRecipient({
+          isThirdParty: true,
+          id: queuedThirdParty.id || null,
+          rolle: queuedThirdParty.rolle || 'Sonstiger Dritter',
+          name: queuedThirdParty.name || job.gegner_name || '',
+          ansprechpartner: queuedThirdParty.ansprechpartner || job.gegner_ansprechpartner || '',
+          email: queuedThirdParty.email || job.gegner_email || '',
+          fax: queuedThirdParty.fax || job.gegner_fax || '',
+          notiz: queuedThirdParty.notiz || ''
+        });
+      } else {
+        setThirdPartyRecipient(null);
+        if (job.gegner_name !== undefined && job.gegner_name !== null) {
+          setGegnerName(job.gegner_name);
+        }
+        if (job.gegner_ansprechpartner !== undefined && job.gegner_ansprechpartner !== null) {
+          setGegnerAnsprechpartner(job.gegner_ansprechpartner);
+        }
+        if (job.gegner_telefon !== undefined && job.gegner_telefon !== null) {
+          setGegnerTelefon(job.gegner_telefon);
+        }
+        if (job.gegner_email !== undefined && job.gegner_email !== null) {
+          setGegnerEmail(job.gegner_email);
+        }
+        if (job.gegner_fax !== undefined && job.gegner_fax !== null) {
+          setGegnerFax(job.gegner_fax);
+        }
+        if (job.fax_zhd !== undefined && job.fax_zhd !== null) {
+          setFaxZhd(job.fax_zhd);
+        }
       }
 
       if (job.frist_extern !== undefined) {
@@ -442,7 +466,9 @@ export default function AktenFormular({
     setIsLegalConfirmed(false);
 
     const shouldPassScheduleContext = Boolean(
-      (isScheduledModeActive && scheduleConfig.scheduledForIso) || editingQueueJob
+      (isScheduledModeActive && scheduleConfig.scheduledForIso) ||
+        editingQueueJob ||
+        isThirdPartyActive
     );
 
     handleResendVersand(
@@ -452,18 +478,23 @@ export default function AktenFormular({
             sendMode: isDemoMode ? 'immediate' : scheduleConfig.sendMode,
             scheduledForIso: isScheduledModeActive ? scheduleConfig.scheduledForIso : null,
             editingQueueJob: editingQueueJob || null,
+            recipientOverride: isThirdPartyActive ? thirdPartyRecipient : null,
             onAfterQueueSuccess: () => {
               setEditingQueueJob(null);
+              setThirdPartyRecipient(null);
               if (typeof scheduleConfig.reloadQueue === 'function') {
                 scheduleConfig.reloadQueue();
               }
+            },
+            onAfterSendSuccess: () => {
+              setThirdPartyRecipient(null);
             }
           }
         : null
     );
   };
 
-  // Fängt Klick auf "E-Mail senden" oder "E-Fax" ab (inkl. Stammdaten-Schranke, Empfänger-/Formatprüfung, Frist-Kollisionsschutz & Demo-Warn-Pop-up)
+  // Fängt Klick auf "E-Mail senden" oder "E-Fax" ab (inkl. Stammdaten-Schranke, Empfänger-/Formatprüfung, Dritt-Empfänger, Frist-Kollisionsschutz & Demo-Warn-Pop-up)
   const handleProtectedVersand = (kanalTyp) => {
     const validMandanten = Array.isArray(mandanten)
       ? mandanten.filter((m) => m && String(m.firmenname || '').trim().length >= 2)
@@ -494,10 +525,30 @@ export default function AktenFormular({
       return;
     }
 
-    // Proaktive Prüfung auf vorhandene & formal gültige Gegen-E-Mail / Gegen-Faxnummer (ohne Verlust des Prüf-Häkchens!)
-    const targetRecipient = kanalTyp === 'email' ? String(gegnerEmail || '').trim() : String(gegnerFax || '').trim();
+    if (isThirdPartyActive && !String(thirdPartyRecipient?.name || '').trim()) {
+      if (typeof showToast === 'function') {
+        showToast('Bitte trage zuerst Name / Kanzlei des gewählten Dritten ein (für Briefkopf & Akten-Historie).', 'warning');
+      }
+      return;
+    }
+
+    // Proaktive Prüfung auf vorhandene & formal gültige Ziel-E-Mail / Ziel-Faxnummer (ohne Verlust des Prüf-Häkchens!)
+    const targetRecipient = isThirdPartyActive
+      ? kanalTyp === 'email'
+        ? String(thirdPartyRecipient?.email || '').trim()
+        : String(thirdPartyRecipient?.fax || '').trim()
+      : kanalTyp === 'email'
+        ? String(gegnerEmail || '').trim()
+        : String(gegnerFax || '').trim();
+
     const focusRecipientInput = () => {
-      const refEl = kanalTyp === 'email' ? versandEmailInputRef.current : versandFaxInputRef.current;
+      const refEl = isThirdPartyActive
+        ? kanalTyp === 'email'
+          ? thirdPartyEmailInputRef.current
+          : thirdPartyFaxInputRef.current
+        : kanalTyp === 'email'
+          ? versandEmailInputRef.current
+          : versandFaxInputRef.current;
       if (refEl) {
         refEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
         refEl.focus();
@@ -506,7 +557,14 @@ export default function AktenFormular({
 
     if (!targetRecipient) {
       if (typeof showToast === 'function') {
-        if (kanalTyp === 'email') {
+        if (isThirdPartyActive) {
+          showToast(
+            kanalTyp === 'email'
+              ? 'Bitte trage zuerst die E-Mail-Adresse des gewählten Dritten ein!'
+              : 'Bitte trage zuerst die Faxnummer des gewählten Dritten ein!',
+            'warning'
+          );
+        } else if (kanalTyp === 'email') {
           const crmHint = crmChannelMatch.suggestedEmail
             ? ` (Tipp: Im CRM ist „${crmChannelMatch.suggestedEmail}“ hinterlegt – per 1-Klick übernehmbar)`
             : '';
@@ -565,7 +623,7 @@ export default function AktenFormular({
       if (faxDigits.length < 6) {
         if (typeof showToast === 'function') {
           showToast(
-            `Unvollständige Gegen-Faxnummer („${targetRecipient}“): Bitte Vorwahl und Rufnummer prüfen.`,
+            `Unvollständige Faxnummer („${targetRecipient}“): Bitte Vorwahl und Rufnummer prüfen.`,
             'warning'
           );
         }
@@ -608,11 +666,23 @@ export default function AktenFormular({
   const handleAbortDemoVersandAndFocusField = () => {
     const testerLoginEmail = session?.user?.email ? String(session.user.email).trim() : '';
 
-    if (testerLoginEmail) {
-      setGegnerEmail(testerLoginEmail);
-    }
-    if (gegnerFax) {
-      setGegnerFax('');
+    if (isThirdPartyActive) {
+      setThirdPartyRecipient((prev) =>
+        prev
+          ? {
+              ...prev,
+              email: testerLoginEmail || prev.email,
+              fax: ''
+            }
+          : prev
+      );
+    } else {
+      if (testerLoginEmail) {
+        setGegnerEmail(testerLoginEmail);
+      }
+      if (gegnerFax) {
+        setGegnerFax('');
+      }
     }
 
     setDemoVersandWarningStep(0);
@@ -626,9 +696,10 @@ export default function AktenFormular({
     }
 
     setTimeout(() => {
-      if (versandEmailInputRef.current) {
-        versandEmailInputRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        versandEmailInputRef.current.focus();
+      const targetRef = isThirdPartyActive ? thirdPartyEmailInputRef.current : versandEmailInputRef.current;
+      if (targetRef) {
+        targetRef.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        targetRef.focus();
       }
     }, 80);
   };
@@ -909,6 +980,7 @@ export default function AktenFormular({
     setTaskNotiz('');
     setIsLegalConfirmed(false);
     setEditingQueueJob(null);
+    setThirdPartyRecipient(null);
 
     if (typeof handleSpeichernCheck === 'function') {
       handleSpeichernCheck(e);
@@ -921,10 +993,16 @@ export default function AktenFormular({
     : null;
   const currentPromptContacts = getContactsForGegner(currentSelectedGegnerObj);
 
-  const demoTargetLabel = pendingDemoKanal === 'email'
-    ? (gegnerEmail || 'Unbekannte E-Mail')
-    : (gegnerFax || 'Unbekannte Faxnummer');
-  const demoBehoerdenLabel = gegnerName || 'die eingetragene Behörde / Gegenpartei';
+  const demoTargetLabel = isThirdPartyActive
+    ? pendingDemoKanal === 'email'
+      ? (thirdPartyRecipient?.email || 'Unbekannte E-Mail')
+      : (thirdPartyRecipient?.fax || 'Unbekannte Faxnummer')
+    : pendingDemoKanal === 'email'
+      ? (gegnerEmail || 'Unbekannte E-Mail')
+      : (gegnerFax || 'Unbekannte Faxnummer');
+  const demoBehoerdenLabel = isThirdPartyActive
+    ? `${thirdPartyRecipient?.rolle || 'Dritter'}: ${thirdPartyRecipient?.name || 'Unbekannter Dritter'}`
+    : (gegnerName || 'die eingetragene Behörde / Gegenpartei');
   const demoKanalLabel = pendingDemoKanal === 'email' ? 'E-Mail' : 'E-Fax';
   const testerLoginEmailPreview = session?.user?.email ? String(session.user.email).trim() : '';
 
@@ -1557,191 +1635,215 @@ export default function AktenFormular({
         {/* --- VERSAND-COCKPIT & SCHREIBFENSTER --- */}
         <div style={{ background: theme.inputBg, padding: '20px', border: `1px solid ${theme.border}`, borderRadius: '8px', marginTop: '25px', textAlign: 'left' }}>
 
-          {/* --- EMPFÄNGER-ROUTING (E-MAIL, FAX & Z. HD. INKL. PROAKTIVER SELBSTHILFE & CRM-AUTOFILL) --- */}
+          {/* --- EMPFÄNGER-ROUTING (GEGNER VS. DRITTE STUFE 6.5b + E-MAIL, FAX & Z. HD. INKL. CRM-AUTOFILL) --- */}
           <div
             data-help="akten_versand_adressen"
             style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: '15px', marginBottom: '20px', padding: '15px', background: theme.cardBg, borderRadius: '8px', border: `1px dashed ${theme.border}` }}
           >
-            {(() => {
-              const hasEmail = Boolean((gegnerEmail || '').trim());
-              const hasFax = Boolean((gegnerFax || '').trim());
-              const draftStarted =
-                typ === 'Ausgang' || (briefEntwurf || '').trim().length >= 25 || isLegalConfirmed;
-              const canFillEmailFromCrm = !hasEmail && Boolean(crmChannelMatch.suggestedEmail);
-              const canFillFaxFromCrm = !hasFax && Boolean(crmChannelMatch.suggestedFax);
+            {/* STUFE 6.5b: UMSCHALTER GEGNER VS. DRITTE / BETEILIGTE */}
+            <RecipientSwitcherPanel
+              theme={theme}
+              btnTextColor={btnTextColor}
+              inputStyle={inputStyle}
+              labelStyle={labelStyle}
+              modus={modus}
+              selectedAkteId={selectedAkteId}
+              activeAkteObj={activeAkteObj}
+              gegnerName={gegnerName}
+              formatRufnummer={formatRufnummer}
+              isDemoMode={isDemoMode}
+              thirdPartyRecipient={thirdPartyRecipient}
+              setThirdPartyRecipient={setThirdPartyRecipient}
+              ladeDaten={ladeDaten}
+              showToast={showToast}
+              emailInputRef={thirdPartyEmailInputRef}
+              faxInputRef={thirdPartyFaxInputRef}
+            />
 
-              if (!hasEmail && !hasFax && (draftStarted || canFillEmailFromCrm || canFillFaxFromCrm)) {
-                return (
-                  <div
-                    style={{
-                      gridColumn: '1 / -1',
-                      padding: '10px 12px',
-                      borderRadius: '6px',
-                      background: 'rgba(245, 158, 11, 0.12)',
-                      border: '1px solid #f59e0b',
-                      color: theme.textMain,
-                      fontSize: '12.5px',
-                      lineHeight: '1.5',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      flexWrap: 'wrap',
-                      gap: '10px'
-                    }}
-                  >
-                    <span style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
-                      <Icon name="alert" size={15} style={{ color: '#f59e0b', flexShrink: 0 }} />
-                      <span>
-                        <strong>Kein digitaler Empfängerkanal eingetragen:</strong> Für Direktversand per E-Mail oder Cloud-Fax bitte unten E-Mail oder Faxnummer der Gegenseite ergänzen <em>(für Post-/Portalversand genügt unten „+ In Akte abheften“)</em>.
-                      </span>
-                    </span>
+            {!isThirdPartyActive && (
+              <>
+                {(() => {
+                  const hasEmail = Boolean((gegnerEmail || '').trim());
+                  const hasFax = Boolean((gegnerFax || '').trim());
+                  const draftStarted =
+                    typ === 'Ausgang' || (briefEntwurf || '').trim().length >= 25 || isLegalConfirmed;
+                  const canFillEmailFromCrm = !hasEmail && Boolean(crmChannelMatch.suggestedEmail);
+                  const canFillFaxFromCrm = !hasFax && Boolean(crmChannelMatch.suggestedFax);
 
-                    {(canFillEmailFromCrm || canFillFaxFromCrm) && (
-                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                        {canFillEmailFromCrm && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setGegnerEmail(crmChannelMatch.suggestedEmail);
-                              if (typeof showToast === 'function') {
-                                showToast(`CRM-E-Mail übernommen: ${crmChannelMatch.suggestedEmail}`, 'success');
-                              }
-                            }}
-                            style={{
-                              background: '#f59e0b',
-                              color: '#000000',
-                              border: 'none',
-                              borderRadius: '999px',
-                              padding: '4px 11px',
-                              fontSize: '11.5px',
-                              fontWeight: 800,
-                              cursor: 'pointer'
-                            }}
-                          >
-                            + E-Mail aus CRM übernehmen ({crmChannelMatch.suggestedEmail})
-                          </button>
-                        )}
-                        {canFillFaxFromCrm && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setGegnerFax(crmChannelMatch.suggestedFax);
-                              if (!faxZhd && crmChannelMatch.suggestedZhd) {
-                                setFaxZhd(crmChannelMatch.suggestedZhd);
-                              }
-                              if (typeof showToast === 'function') {
-                                showToast(`CRM-Faxnummer übernommen: ${crmChannelMatch.suggestedFax}`, 'success');
-                              }
-                            }}
-                            style={{
-                              background: theme.accent,
-                              color: btnTextColor,
-                              border: 'none',
-                              borderRadius: '999px',
-                              padding: '4px 11px',
-                              fontSize: '11.5px',
-                              fontWeight: 800,
-                              cursor: 'pointer'
-                            }}
-                          >
-                            + Fax aus CRM übernehmen ({crmChannelMatch.suggestedFax})
-                          </button>
+                  if (!hasEmail && !hasFax && (draftStarted || canFillEmailFromCrm || canFillFaxFromCrm)) {
+                    return (
+                      <div
+                        style={{
+                          gridColumn: '1 / -1',
+                          padding: '10px 12px',
+                          borderRadius: '6px',
+                          background: 'rgba(245, 158, 11, 0.12)',
+                          border: '1px solid #f59e0b',
+                          color: theme.textMain,
+                          fontSize: '12.5px',
+                          lineHeight: '1.5',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          flexWrap: 'wrap',
+                          gap: '10px'
+                        }}
+                      >
+                        <span style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
+                          <Icon name="alert" size={15} style={{ color: '#f59e0b', flexShrink: 0 }} />
+                          <span>
+                            <strong>Kein digitaler Empfängerkanal eingetragen:</strong> Für Direktversand per E-Mail oder Cloud-Fax bitte unten E-Mail oder Faxnummer der Gegenseite ergänzen <em>(für Post-/Portalversand genügt unten „+ In Akte abheften“)</em>.
+                          </span>
+                        </span>
+
+                        {(canFillEmailFromCrm || canFillFaxFromCrm) && (
+                          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                            {canFillEmailFromCrm && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setGegnerEmail(crmChannelMatch.suggestedEmail);
+                                  if (typeof showToast === 'function') {
+                                    showToast(`CRM-E-Mail übernommen: ${crmChannelMatch.suggestedEmail}`, 'success');
+                                  }
+                                }}
+                                style={{
+                                  background: '#f59e0b',
+                                  color: '#000000',
+                                  border: 'none',
+                                  borderRadius: '999px',
+                                  padding: '4px 11px',
+                                  fontSize: '11.5px',
+                                  fontWeight: 800,
+                                  cursor: 'pointer'
+                                }}
+                              >
+                                + E-Mail aus CRM übernehmen ({crmChannelMatch.suggestedEmail})
+                              </button>
+                            )}
+                            {canFillFaxFromCrm && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setGegnerFax(crmChannelMatch.suggestedFax);
+                                  if (!faxZhd && crmChannelMatch.suggestedZhd) {
+                                    setFaxZhd(crmChannelMatch.suggestedZhd);
+                                  }
+                                  if (typeof showToast === 'function') {
+                                    showToast(`CRM-Faxnummer übernommen: ${crmChannelMatch.suggestedFax}`, 'success');
+                                  }
+                                }}
+                                style={{
+                                  background: theme.accent,
+                                  color: btnTextColor,
+                                  border: 'none',
+                                  borderRadius: '999px',
+                                  padding: '4px 11px',
+                                  fontSize: '11.5px',
+                                  fontWeight: 800,
+                                  cursor: 'pointer'
+                                }}
+                              >
+                                + Fax aus CRM übernehmen ({crmChannelMatch.suggestedFax})
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
-                    )}
-                  </div>
-                );
-              }
+                    );
+                  }
 
-              if ((hasEmail || hasFax) && (canFillEmailFromCrm || canFillFaxFromCrm)) {
-                return (
-                  <div
-                    style={{
-                      gridColumn: '1 / -1',
-                      padding: '8px 12px',
-                      borderRadius: '6px',
-                      background: 'rgba(14, 165, 233, 0.08)',
-                      border: `1px dashed ${theme.accent}`,
-                      color: theme.textMain,
-                      fontSize: '12px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      flexWrap: 'wrap',
-                      gap: '8px'
-                    }}
-                  >
-                    <span>
-                      <strong>CRM-Ergänzung verfügbar</strong> für „{crmChannelMatch.matchedGegner?.name || gegnerName}“:
-                    </span>
-                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                      {canFillEmailFromCrm && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setGegnerEmail(crmChannelMatch.suggestedEmail);
-                            if (typeof showToast === 'function') {
-                              showToast(`CRM-E-Mail ergänzt: ${crmChannelMatch.suggestedEmail}`, 'success');
-                            }
-                          }}
-                          style={quickBtnStyle}
-                        >
-                          + E-Mail ergänzen ({crmChannelMatch.suggestedEmail})
-                        </button>
-                      )}
-                      {canFillFaxFromCrm && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setGegnerFax(crmChannelMatch.suggestedFax);
-                            if (!faxZhd && crmChannelMatch.suggestedZhd) {
-                              setFaxZhd(crmChannelMatch.suggestedZhd);
-                            }
-                            if (typeof showToast === 'function') {
-                              showToast(`CRM-Faxnummer ergänzt: ${crmChannelMatch.suggestedFax}`, 'success');
-                            }
-                          }}
-                          style={quickBtnStyle}
-                        >
-                          + Faxnummer ergänzen ({crmChannelMatch.suggestedFax})
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              }
+                  if ((hasEmail || hasFax) && (canFillEmailFromCrm || canFillFaxFromCrm)) {
+                    return (
+                      <div
+                        style={{
+                          gridColumn: '1 / -1',
+                          padding: '8px 12px',
+                          borderRadius: '6px',
+                          background: 'rgba(14, 165, 233, 0.08)',
+                          border: `1px dashed ${theme.accent}`,
+                          color: theme.textMain,
+                          fontSize: '12px',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          flexWrap: 'wrap',
+                          gap: '8px'
+                        }}
+                      >
+                        <span>
+                          <strong>CRM-Ergänzung verfügbar</strong> für „{crmChannelMatch.matchedGegner?.name || gegnerName}“:
+                        </span>
+                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                          {canFillEmailFromCrm && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setGegnerEmail(crmChannelMatch.suggestedEmail);
+                                if (typeof showToast === 'function') {
+                                  showToast(`CRM-E-Mail ergänzt: ${crmChannelMatch.suggestedEmail}`, 'success');
+                                }
+                              }}
+                              style={quickBtnStyle}
+                            >
+                              + E-Mail ergänzen ({crmChannelMatch.suggestedEmail})
+                            </button>
+                          )}
+                          {canFillFaxFromCrm && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setGegnerFax(crmChannelMatch.suggestedFax);
+                                if (!faxZhd && crmChannelMatch.suggestedZhd) {
+                                  setFaxZhd(crmChannelMatch.suggestedZhd);
+                                }
+                                if (typeof showToast === 'function') {
+                                  showToast(`CRM-Faxnummer ergänzt: ${crmChannelMatch.suggestedFax}`, 'success');
+                                }
+                              }}
+                              style={quickBtnStyle}
+                            >
+                              + Faxnummer ergänzen ({crmChannelMatch.suggestedFax})
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  }
 
-              return null;
-            })()}
+                  return null;
+                })()}
 
-            <div>
-              <label style={{ ...labelStyle, color: theme.textMain }}>Versand-E-Mail (Gegner – mehrere mit , oder ; trennen)</label>
-              <input
-                ref={versandEmailInputRef}
-                type="text"
-                spellCheck={false}
-                value={gegnerEmail}
-                onChange={(e) => setGegnerEmail(e.target.value)}
-                placeholder="z.B. poststelle@..., sb@... (Komma oder Semikolon)"
-                style={{ ...inputStyle, padding: '8px' }}
-              />
-            </div>
-            <div>
-              <label style={{ ...labelStyle, color: theme.textMain }}>Versand-Faxnummer (Gegner)</label>
-              <input
-                ref={versandFaxInputRef}
-                type="text"
-                value={gegnerFax}
-                onChange={(e) => setGegnerFax(e.target.value)}
-                onBlur={(e) => setGegnerFax(formatRufnummer(e.target.value))}
-                placeholder="z.B. 0351 123456"
-                style={{ ...inputStyle, padding: '8px' }}
-              />
-            </div>
-            <div>
-              <label style={{ ...labelStyle, color: theme.textMain }}>z. Hd. (Fax-Deckblatt)</label>
-              <input type="text" value={faxZhd} onChange={(e) => setFaxZhd(e.target.value)} placeholder="z.B. Frau Klemmer" style={{ ...inputStyle, padding: '8px' }} title="Dieser Name wird exklusiv für den Fax-Versand genutzt und überschreibt nicht das CRM." />
-            </div>
+                <div>
+                  <label style={{ ...labelStyle, color: theme.textMain }}>Versand-E-Mail (Gegner – mehrere mit , oder ; trennen)</label>
+                  <input
+                    ref={versandEmailInputRef}
+                    type="text"
+                    spellCheck={false}
+                    value={gegnerEmail}
+                    onChange={(e) => setGegnerEmail(e.target.value)}
+                    placeholder="z.B. poststelle@..., sb@... (Komma oder Semikolon)"
+                    style={{ ...inputStyle, padding: '8px' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ ...labelStyle, color: theme.textMain }}>Versand-Faxnummer (Gegner)</label>
+                  <input
+                    ref={versandFaxInputRef}
+                    type="text"
+                    value={gegnerFax}
+                    onChange={(e) => setGegnerFax(e.target.value)}
+                    onBlur={(e) => setGegnerFax(formatRufnummer(e.target.value))}
+                    placeholder="z.B. 0351 123456"
+                    style={{ ...inputStyle, padding: '8px' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ ...labelStyle, color: theme.textMain }}>z. Hd. (Fax-Deckblatt)</label>
+                  <input type="text" value={faxZhd} onChange={(e) => setFaxZhd(e.target.value)} placeholder="z.B. Frau Klemmer" style={{ ...inputStyle, padding: '8px' }} title="Dieser Name wird exklusiv für den Fax-Versand genutzt und überschreibt nicht das CRM." />
+                </div>
+              </>
+            )}
           </div>
 
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '15px', flexWrap: 'wrap', gap: '10px' }}>
@@ -1823,8 +1925,8 @@ export default function AktenFormular({
                   className={!isLegalConfirmed ? 'opacity-50 cursor-not-allowed' : ''}
                   style={{
                     width: '100%',
-                    background: theme.accent,
-                    color: btnTextColor,
+                    background: isThirdPartyActive ? '#0ea5e9' : theme.accent,
+                    color: isThirdPartyActive ? '#ffffff' : btnTextColor,
                     border: 'none',
                     borderRadius: '6px',
                     padding: '12px 14px',
@@ -1843,11 +1945,21 @@ export default function AktenFormular({
                       ? 'Bitte bestätigen Sie zuerst die eigenverantwortliche Prüfung des Entwurfs.'
                       : isScheduledModeActive && scheduleConfig.scheduleLabel
                         ? `E-Mail zeitgesteuert einplanen für ${scheduleConfig.scheduleLabel}`
-                        : 'Schreiben per E-Mail versenden'
+                        : isThirdPartyActive
+                          ? `Schreiben per E-Mail an Dritten (${thirdPartyRecipient?.name || 'Beteiligter'}) versenden`
+                          : 'Schreiben per E-Mail versenden'
                   }
                 >
                   <Icon name="send" size={16} />
-                  <span>{isScheduledModeActive ? 'E-Mail einplanen' : 'E-Mail senden'}</span>
+                  <span>
+                    {isScheduledModeActive
+                      ? isThirdPartyActive
+                        ? 'E-Mail (Dritte) einplanen'
+                        : 'E-Mail einplanen'
+                      : isThirdPartyActive
+                        ? 'E-Mail an Dritte senden'
+                        : 'E-Mail senden'}
+                  </span>
                 </button>
               </div>
 
@@ -1859,8 +1971,8 @@ export default function AktenFormular({
                   className={!isLegalConfirmed ? 'opacity-50 cursor-not-allowed' : ''}
                   style={{
                     width: '100%',
-                    background: theme.accent,
-                    color: btnTextColor,
+                    background: isThirdPartyActive ? '#0ea5e9' : theme.accent,
+                    color: isThirdPartyActive ? '#ffffff' : btnTextColor,
                     border: 'none',
                     borderRadius: '6px',
                     padding: '12px 14px',
@@ -1879,11 +1991,21 @@ export default function AktenFormular({
                       ? 'Bitte bestätigen Sie zuerst die eigenverantwortliche Prüfung des Entwurfs.'
                       : isScheduledModeActive && scheduleConfig.scheduleLabel
                         ? `Cloud-Fax zeitgesteuert einplanen für ${scheduleConfig.scheduleLabel}`
-                        : 'Schreiben per E-Fax versenden'
+                        : isThirdPartyActive
+                          ? `Schreiben per E-Fax an Dritten (${thirdPartyRecipient?.name || 'Beteiligter'}) versenden`
+                          : 'Schreiben per E-Fax versenden'
                   }
                 >
                   <Icon name="phone" size={16} />
-                  <span>{isScheduledModeActive ? 'E-Fax einplanen' : 'E-Fax'}</span>
+                  <span>
+                    {isScheduledModeActive
+                      ? isThirdPartyActive
+                        ? 'E-Fax (Dritte) einplanen'
+                        : 'E-Fax einplanen'
+                      : isThirdPartyActive
+                        ? 'E-Fax an Dritte'
+                        : 'E-Fax'}
+                  </span>
                 </button>
               </div>
 
