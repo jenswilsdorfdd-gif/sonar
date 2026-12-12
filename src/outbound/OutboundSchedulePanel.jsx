@@ -2,6 +2,103 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import Icon from '../Icon';
 import { supabase } from '../supabaseClient';
 
+// Schlichte, einfarbige SVG-Line-Icons (passend zu Icon.jsx, ohne bunte System-Emojis)
+function ScheduleLineIcon({ name, size = 13 }) {
+  const commonProps = {
+    width: size,
+    height: size,
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: '2',
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    style: { flexShrink: 0, display: 'inline-block' }
+  };
+
+  switch (name) {
+    case 'zap':
+      return (
+        <svg {...commonProps}>
+          <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+        </svg>
+      );
+    case 'clock':
+      return (
+        <svg {...commonProps}>
+          <circle cx="12" cy="12" r="10" />
+          <polyline points="12 6 12 12 16 14" />
+        </svg>
+      );
+    case 'calendar':
+      return (
+        <svg {...commonProps}>
+          <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+          <line x1="16" y1="2" x2="16" y2="6" />
+          <line x1="8" y1="2" x2="8" y2="6" />
+          <line x1="3" y1="10" x2="21" y2="10" />
+        </svg>
+      );
+    case 'settings':
+      return (
+        <svg {...commonProps}>
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </svg>
+      );
+    case 'queue':
+      return (
+        <svg {...commonProps}>
+          <path d="M5 22h14" />
+          <path d="M5 2h14" />
+          <path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22" />
+          <path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2" />
+        </svg>
+      );
+    case 'pause':
+      return (
+        <svg {...commonProps}>
+          <rect x="6" y="4" width="4" height="16" rx="1" />
+          <rect x="14" y="4" width="4" height="16" rx="1" />
+        </svg>
+      );
+    case 'play':
+      return (
+        <svg {...commonProps}>
+          <polygon points="6 4 20 12 6 20 6 4" />
+        </svg>
+      );
+    case 'edit':
+      return (
+        <svg {...commonProps}>
+          <path d="M12 20h9" />
+          <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z" />
+        </svg>
+      );
+    case 'x':
+      return (
+        <svg {...commonProps}>
+          <line x1="18" y1="6" x2="6" y2="18" />
+          <line x1="6" y1="6" x2="18" y2="18" />
+        </svg>
+      );
+    case 'chevronUp':
+      return (
+        <svg {...commonProps}>
+          <polyline points="18 15 12 9 6 15" />
+        </svg>
+      );
+    case 'chevronDown':
+      return (
+        <svg {...commonProps}>
+          <polyline points="6 9 12 15 18 9" />
+        </svg>
+      );
+    default:
+      return null;
+  }
+}
+
 // Formatiert ein Date-Objekt für <input type="datetime-local" /> in lokaler Browserzeit
 function toLocalDateTimeInput(dateObj) {
   const d = dateObj instanceof Date && !isNaN(dateObj.getTime()) ? dateObj : new Date(Date.now() + 3600 * 1000);
@@ -485,8 +582,9 @@ export default function OutboundSchedulePanel({
             color: theme.textMain
           }}
         >
-          <span>
-            <strong>⏸ Korrektur-Modus aktiv:</strong> Auftrag „{editingQueueJob.subject}“ ist aktuell angehalten. Beim erneuten Senden/Einplanen wird der bisherige Warteschlangen-Eintrag sauber ersetzt.
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+            <ScheduleLineIcon name="pause" size={13} />
+            <strong>Korrektur-Modus aktiv:</strong> Auftrag „{editingQueueJob.subject}“ ist aktuell angehalten. Beim erneuten Senden/Einplanen wird der bisherige Warteschlangen-Eintrag sauber ersetzt.
           </span>
           <button
             type="button"
@@ -530,13 +628,17 @@ export default function OutboundSchedulePanel({
               color: sendMode === 'immediate' ? btnTextColor : theme.textMuted,
               border: `1px solid ${sendMode === 'immediate' ? theme.accent : theme.border}`,
               borderRadius: '999px',
-              padding: '4px 11px',
+              padding: '5px 12px',
               fontSize: '11.5px',
               fontWeight: 800,
-              cursor: 'pointer'
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px'
             }}
           >
-            ⚡ Sofort senden
+            <ScheduleLineIcon name="zap" size={13} />
+            <span>Sofort senden</span>
           </button>
 
           <button
@@ -548,11 +650,14 @@ export default function OutboundSchedulePanel({
               color: sendMode === 'next_window' ? btnTextColor : theme.textMuted,
               border: `1px solid ${sendMode === 'next_window' ? theme.accent : theme.border}`,
               borderRadius: '999px',
-              padding: '4px 11px',
+              padding: '5px 12px',
               fontSize: '11.5px',
               fontWeight: 800,
               cursor: isDemoMode ? 'not-allowed' : 'pointer',
-              opacity: isDemoMode ? 0.5 : 1
+              opacity: isDemoMode ? 0.5 : 1,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px'
             }}
             title={
               isDemoMode
@@ -560,7 +665,8 @@ export default function OutboundSchedulePanel({
                 : `Nächstes festes Versandfenster (${windowSummaryText})`
             }
           >
-            🕒 Versandfenster ({formatBerlinDateTime(nextWindowIso)})
+            <ScheduleLineIcon name="clock" size={13} />
+            <span>Versandfenster ({formatBerlinDateTime(nextWindowIso)})</span>
           </button>
 
           <button
@@ -572,11 +678,14 @@ export default function OutboundSchedulePanel({
               color: sendMode === 'custom' ? btnTextColor : theme.textMuted,
               border: `1px solid ${sendMode === 'custom' ? theme.accent : theme.border}`,
               borderRadius: '999px',
-              padding: '4px 11px',
+              padding: '5px 12px',
               fontSize: '11.5px',
               fontWeight: 800,
               cursor: isDemoMode ? 'not-allowed' : 'pointer',
-              opacity: isDemoMode ? 0.5 : 1
+              opacity: isDemoMode ? 0.5 : 1,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px'
             }}
             title={
               isDemoMode
@@ -584,7 +693,8 @@ export default function OutboundSchedulePanel({
                 : 'Individuelles Datum und Uhrzeit für den Versand festlegen'
             }
           >
-            📅 Wunschtermin
+            <ScheduleLineIcon name="calendar" size={13} />
+            <span>Wunschtermin</span>
           </button>
         </div>
 
@@ -598,14 +708,18 @@ export default function OutboundSchedulePanel({
                 color: showWindowEditor ? theme.accent : theme.textMuted,
                 border: `1px dashed ${showWindowEditor ? theme.accent : theme.border}`,
                 borderRadius: '6px',
-                padding: '4px 9px',
+                padding: '5px 10px',
                 fontSize: '11.5px',
                 fontWeight: 'bold',
-                cursor: 'pointer'
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px'
               }}
               title="Feste Mandanten-Versandfenster (z. B. 08:00 & 16:30 Uhr) einstellen"
             >
-              ⚙ Fenster ({windowSummaryText})
+              <ScheduleLineIcon name="settings" size={13} />
+              <span>Fenster ({windowSummaryText})</span>
             </button>
           )}
 
@@ -619,13 +733,18 @@ export default function OutboundSchedulePanel({
                 color: activeAkteJobsCount > 0 ? '#fbbf24' : theme.textMain,
                 border: `1px solid ${activeAkteJobsCount > 0 ? '#f59e0b' : theme.border}`,
                 borderRadius: '6px',
-                padding: '4px 10px',
+                padding: '5px 10px',
                 fontSize: '11.5px',
                 fontWeight: 800,
-                cursor: 'pointer'
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px'
               }}
             >
-              ⏳ Warteschlange ({queueItems.length}) {showQueueList ? '▲' : '▼'}
+              <ScheduleLineIcon name="queue" size={13} />
+              <span>Warteschlange ({queueItems.length})</span>
+              <ScheduleLineIcon name={showQueueList ? 'chevronUp' : 'chevronDown'} size={13} />
             </button>
           )}
         </div>
@@ -722,10 +841,14 @@ export default function OutboundSchedulePanel({
               fontSize: '12px',
               fontWeight: 900,
               cursor: 'pointer',
-              whiteSpace: 'nowrap'
+              whiteSpace: 'nowrap',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px'
             }}
           >
-            ⚡ Auf „Sofort senden“ umschalten
+            <ScheduleLineIcon name="zap" size={13} />
+            <span>Auf „Sofort senden“ umschalten</span>
           </button>
         </div>
       )}
@@ -866,14 +989,16 @@ export default function OutboundSchedulePanel({
                         {formatBerlinDateTime(q.scheduled_for)}
                       </strong>
                       {isPaused && (
-                        <span style={{ color: '#fbbf24', fontWeight: 'bold' }}>• ⏸ Angehalten</span>
+                        <span style={{ color: '#fbbf24', fontWeight: 'bold', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                          • <ScheduleLineIcon name="pause" size={11} /> Angehalten
+                        </span>
                       )}
                       {isProcessing && (
                         <span style={{ color: '#10b981', fontWeight: 'bold' }}>• Sende gerade...</span>
                       )}
                       {isFailed && (
-                        <span style={{ color: '#f87171', fontWeight: 'bold' }}>
-                          • ⚠️ {q.status === 'quota_blocked' ? 'Kontingent erschöpft' : 'Fehler'}
+                        <span style={{ color: '#f87171', fontWeight: 'bold', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                          • <Icon name="alert" size={12} /> {q.status === 'quota_blocked' ? 'Kontingent erschöpft' : 'Fehler'}
                         </span>
                       )}
                     </div>
@@ -903,10 +1028,14 @@ export default function OutboundSchedulePanel({
                             padding: '5px 9px',
                             fontSize: '11.5px',
                             fontWeight: 'bold',
-                            cursor: 'pointer'
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px'
                           }}
                         >
-                          ⏸ Anhalten
+                          <ScheduleLineIcon name="pause" size={12} />
+                          <span>Anhalten</span>
                         </button>
                       ) : (
                         <button
@@ -921,10 +1050,14 @@ export default function OutboundSchedulePanel({
                             padding: '5px 9px',
                             fontSize: '11.5px',
                             fontWeight: 'bold',
-                            cursor: 'pointer'
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px'
                           }}
                         >
-                          ▶ Fortsetzen
+                          <ScheduleLineIcon name="play" size={12} />
+                          <span>Fortsetzen</span>
                         </button>
                       )}
 
@@ -940,11 +1073,15 @@ export default function OutboundSchedulePanel({
                           padding: '5px 9px',
                           fontSize: '11.5px',
                           fontWeight: 'bold',
-                          cursor: 'pointer'
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px'
                         }}
                         title="Hält den Auftrag sofort an und lädt Text & Empfänger zur Überarbeitung in die Maske"
                       >
-                        ✎ Korrigieren
+                        <ScheduleLineIcon name="edit" size={12} />
+                        <span>Korrigieren</span>
                       </button>
 
                       <button
@@ -959,10 +1096,14 @@ export default function OutboundSchedulePanel({
                           padding: '5px 9px',
                           fontSize: '11.5px',
                           fontWeight: 800,
-                          cursor: 'pointer'
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px'
                         }}
                       >
-                        ⚡ Sofort senden
+                        <ScheduleLineIcon name="zap" size={12} />
+                        <span>Sofort senden</span>
                       </button>
 
                       <button
@@ -977,10 +1118,14 @@ export default function OutboundSchedulePanel({
                           padding: '5px 9px',
                           fontSize: '11.5px',
                           fontWeight: 'bold',
-                          cursor: 'pointer'
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px'
                         }}
                       >
-                        ✕ Storno
+                        <ScheduleLineIcon name="x" size={12} />
+                        <span>Storno</span>
                       </button>
                     </div>
                   )}
