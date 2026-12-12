@@ -1,5 +1,5 @@
 // src/hooks/useAktenActions.js
-// KAPSELT SPEICHERN (TWIN-STORAGE + AUTO-FALLAKTE), RESEND-VERSAND (E-MAIL/FAX + SCHEDULED OUTBOUND STUFE 5.3), ADMIN-SCHLOSS-LOGIK, DUPLIKAT-SCHUTZ, MERGE & NACHTRAGS-UPLOADS
+// KAPSELT SPEICHERN (TWIN-STORAGE + AUTO-FALLAKTE), RESEND-VERSAND (E-MAIL/FAX + SCHEDULED OUTBOUND STUFE 5.3 + DRITT-EMPFÄNGER STUFE 6.5b), ADMIN-SCHLOSS-LOGIK, DUPLIKAT-SCHUTZ, MERGE & NACHTRAGS-UPLOADS
 // Saubere Isolierung zwischen primärem Owner (Jens) und Partner-Vollzugang (Nico).
 
 import { supabase } from '../supabaseClient';
@@ -978,6 +978,7 @@ export function useAktenActions({
       autoSaveOverrides && autoSaveOverrides.overrideAktion !== undefined ? autoSaveOverrides.overrideAktion : aktion;
     const activeKanalEarly =
       autoSaveOverrides && autoSaveOverrides.overrideKanal !== undefined ? autoSaveOverrides.overrideKanal : kanal;
+    const overrideRecipientLabel = autoSaveOverrides?.overrideRecipientLabel || null;
 
     // 1. Mitgelieferte Dateien & E-Mail-/Fax-Anhänge im Storage + Wissensspeicher + GitHub sichern
     if (zuSpeicherndeDateien && zuSpeicherndeDateien.length > 0) {
@@ -988,10 +989,13 @@ export function useAktenActions({
           activeTyp === 'Ausgang'
             ? `Anhang zu ${activeKanalEarly || 'Ausgangsschreiben'}`
             : 'Upload via Akten-Cockpit';
+        const recipientInfoLine = overrideRecipientLabel
+          ? `Empfänger (Dritter): ${overrideRecipientLabel} | Akten-Gegner: ${gegnerName || 'Unbekannt'}`
+          : `Gegner: ${gegnerName || 'Unbekannt'}`;
 
         if (isMd) {
           const fileInhalt = await f.text();
-          const baseInfo = `${herkunftLabel}. Akte: ${unserZeichen || 'Neu'} | Gegner: ${gegnerName || 'Unbekannt'} | Gegenstand: ${thema || 'Ohne Gegenstand'}`;
+          const baseInfo = `${herkunftLabel}. Akte: ${unserZeichen || 'Neu'} | ${recipientInfoLine} | Gegenstand: ${thema || 'Ohne Gegenstand'}`;
           const finalDbText = `${baseInfo}\n\n${fileInhalt}`.substring(0, 8000);
           const sichererDateiname = f.name.replace(/[^a-zA-Z0-9.-]/g, '_');
           const dateiName = `${Date.now()}_${sichererDateiname}`;
@@ -1040,7 +1044,7 @@ export function useAktenActions({
               (d) => d.name.toLowerCase() === f.name.toLowerCase().replace('.pdf', '.md')
             );
             let extrahierterText = '';
-            let finalDbText = `${herkunftLabel}. Akte: ${unserZeichen || 'Neu'} | Gegner: ${gegnerName || 'Unbekannt'} | Gegenstand: ${thema || 'Ohne Gegenstand'}`;
+            let finalDbText = `${herkunftLabel}. Akte: ${unserZeichen || 'Neu'} | ${recipientInfoLine} | Gegenstand: ${thema || 'Ohne Gegenstand'}`;
 
             if (isPdf && !hatMdGegenstueck) {
               showToast(`Lese digitalen Text aus PDF (${f.name}) aus...`, 'success');
@@ -1061,7 +1065,7 @@ export function useAktenActions({
                 : '';
 
             if (textFuerWissen) {
-              finalDbText = `${herkunftLabel} (Text-Extraktion). Akte: ${unserZeichen || 'Neu'} | Gegner: ${gegnerName || 'Unbekannt'} | Gegenstand: ${thema || 'Ohne Gegenstand'}\n\n${textFuerWissen}`.substring(
+              finalDbText = `${herkunftLabel} (Text-Extraktion). Akte: ${unserZeichen || 'Neu'} | ${recipientInfoLine} | Gegenstand: ${thema || 'Ohne Gegenstand'}\n\n${textFuerWissen}`.substring(
                 0,
                 8000
               );
@@ -1131,12 +1135,16 @@ export function useAktenActions({
           ? rawText
           : briefEntwurf || '';
 
+      const metaRecipientBlock = overrideRecipientLabel
+        ? `Empfänger (Dritter): ${overrideRecipientLabel}\nAkten-Gegner: ${gegnerName || 'Unbekannt'}`
+        : `Empfänger / Gegner: ${gegnerName || 'Unbekannt'}`;
+
       const metaHeader =
         `${activeTyp}-Dokument (${activeKanalEarly || 'Direktversand'})\n` +
         `Datum: ${datum || new Date().toISOString().split('T')[0]}\n` +
         `Unser Zeichen: ${unserZeichen || 'Neu'} | Aktenzeichen Gegner: ${aktenzeichen || '-'}\n` +
         `Mandant / Firma: ${zugewieseneFirma}\n` +
-        `Empfänger / Gegner: ${gegnerName || 'Unbekannt'}` +
+        `${metaRecipientBlock}` +
         `${activeAktionEarly ? `\nVorgang: ${activeAktionEarly}` : ''}` +
         `\nGegenstand: ${thema || 'Ohne Gegenstand'}`;
 
@@ -1190,7 +1198,9 @@ export function useAktenActions({
         `Datum: ${datum || new Date().toISOString().split('T')[0]}\n` +
         `Unser Zeichen: ${unserZeichen || 'Neu'} | Aktenzeichen Gegner: ${aktenzeichen || '-'}\n` +
         `Mandant / Firma: ${zugewieseneFirma}\n` +
-        `Gegner: ${gegnerName || 'Unbekannt'}\n` +
+        (overrideRecipientLabel
+          ? `Empfänger (Dritter): ${overrideRecipientLabel}\nAkten-Gegner: ${gegnerName || 'Unbekannt'}\n`
+          : `Gegner: ${gegnerName || 'Unbekannt'}\n`) +
         `Gegenstand: ${thema || 'Ohne Gegenstand'}\n\n` +
         `Zusammenfassung / Text:\n${briefEntwurf}`;
       if (rawText) {
@@ -1430,18 +1440,58 @@ export function useAktenActions({
     }
   };
 
-  // --- SOFORTIGER RESEND-/FAX-VERSAND ODER ZEITGESTEUERTE EINREIHUNG IN OUTBOUND_QUEUE (STUFE 5.3) ---
+  // --- SOFORTIGER RESEND-/FAX-VERSAND ODER ZEITGESTEUERTE EINREIHUNG IN OUTBOUND_QUEUE (STUFE 5.3 + 6.5b DRITT-EMPFÄNGER) ---
   const handleResendVersand = async (versandArt, scheduleOptions = null) => {
     if (!briefEntwurf || briefEntwurf.trim() === '') {
       showToast('Bitte gib zuerst einen Text im Schreibfenster ein!', 'warning');
       return;
     }
-    if (!gegnerEmail && versandArt === 'email') {
-      showToast('Bitte trage zuerst eine E-Mail-Adresse der Gegenseite / Behörde ein!', 'warning');
+
+    // Stufe 6.5b: Optionaler Dritt-Empfänger (Anwalt, Steuerberater, Gericht etc.) ohne Überschreiben der Gegner-Stammdaten
+    const thirdParty =
+      scheduleOptions?.recipientOverride && scheduleOptions.recipientOverride.isThirdParty
+        ? scheduleOptions.recipientOverride
+        : null;
+    const isThirdPartySend = Boolean(thirdParty);
+
+    const effectiveRecipientName = isThirdPartySend
+      ? String(thirdParty.name || '').trim() || 'Dritter'
+      : gegnerName;
+    const effectiveRecipientRole = isThirdPartySend
+      ? String(thirdParty.rolle || 'Dritter').trim()
+      : '';
+    const effectiveRecipientAp = isThirdPartySend
+      ? String(thirdParty.ansprechpartner || '').trim()
+      : faxZhd || gegnerAnsprechpartner;
+    const effectiveRecipientEmail = isThirdPartySend
+      ? String(thirdParty.email || '').trim()
+      : gegnerEmail;
+    const effectiveRecipientFaxRaw = isThirdPartySend
+      ? String(thirdParty.fax || '').trim()
+      : gegnerFax;
+    const thirdPartyTag = isThirdPartySend
+      ? `[An Dritte: ${effectiveRecipientRole} – ${effectiveRecipientName}] `
+      : '';
+    const thirdPartyMetaLabel = isThirdPartySend
+      ? `${effectiveRecipientRole}: ${effectiveRecipientName}${effectiveRecipientAp ? ` (${effectiveRecipientAp})` : ''}`
+      : null;
+
+    if (!effectiveRecipientEmail && versandArt === 'email') {
+      showToast(
+        isThirdPartySend
+          ? 'Bitte trage zuerst eine E-Mail-Adresse des gewählten Dritten ein!'
+          : 'Bitte trage zuerst eine E-Mail-Adresse der Gegenseite / Behörde ein!',
+        'warning'
+      );
       return;
     }
-    if (!gegnerFax && versandArt === 'fax') {
-      showToast('Bitte trage zuerst eine Faxnummer der Gegenseite ein!', 'warning');
+    if (!effectiveRecipientFaxRaw && versandArt === 'fax') {
+      showToast(
+        isThirdPartySend
+          ? 'Bitte trage zuerst eine Faxnummer des gewählten Dritten ein!'
+          : 'Bitte trage zuerst eine Faxnummer der Gegenseite ein!',
+        'warning'
+      );
       return;
     }
 
@@ -1475,15 +1525,15 @@ export function useAktenActions({
 
     setLaedt(true);
     try {
-      const formattedFax = formatRufnummer(gegnerFax);
+      const formattedFax = formatRufnummer(effectiveRecipientFaxRaw);
       const rawFax = formattedFax ? formattedFax.replace(/[^0-9+]/g, '') : '';
-      const targetAddress = versandArt === 'email' ? gegnerEmail : `${rawFax}@simple-fax.de`;
+      const targetAddress = versandArt === 'email' ? effectiveRecipientEmail : `${rawFax}@simple-fax.de`;
       const betreff = `Unser Zeichen: ${unserZeichen || 'Neu'} / AZ: ${aktenzeichen || 'Neu'} — ${thema || 'Schreiben'}`;
 
       const safeUnserAnsprechpartner = sanitizeOwnContactName(
         unserAnsprechpartner,
-        faxZhd || gegnerAnsprechpartner,
-        gegnerName
+        effectiveRecipientAp || gegnerAnsprechpartner,
+        effectiveRecipientName || gegnerName
       );
 
       const firmaSearch = (unsereFirma || '').toLowerCase().trim();
@@ -1546,7 +1596,11 @@ export function useAktenActions({
             email: resolvedMandantEmail || matchedMandant.email || unserEmail || null,
             signatur_url: effectiveSignatureUrl,
             ansprechpartner:
-              sanitizeOwnContactName(matchedMandant.ansprechpartner, faxZhd || gegnerAnsprechpartner, gegnerName) ||
+              sanitizeOwnContactName(
+                matchedMandant.ansprechpartner,
+                effectiveRecipientAp || gegnerAnsprechpartner,
+                effectiveRecipientName || gegnerName
+              ) ||
               safeUnserAnsprechpartner ||
               null
           }
@@ -1575,6 +1629,19 @@ export function useAktenActions({
         (f) => f && f.name && !f.name.toLowerCase().endsWith('.md')
       );
 
+      const serializedThirdPartyContext = isThirdPartySend
+        ? {
+            isThirdParty: true,
+            id: thirdParty.id || null,
+            rolle: effectiveRecipientRole,
+            name: effectiveRecipientName,
+            ansprechpartner: effectiveRecipientAp,
+            email: effectiveRecipientEmail,
+            fax: formattedFax || rawFax || '',
+            notiz: String(thirdParty.notiz || '').trim()
+          }
+        : null;
+
       // =======================================================================
       // STUFE 5.3 – PFAD A: ZEITGESTEUERTE EINREIHUNG IN PUBLIC.OUTBOUND_QUEUE
       // =======================================================================
@@ -1590,8 +1657,8 @@ export function useAktenActions({
 
         const plannedAktion =
           versandArt === 'fax'
-            ? `⏳ Cloud-Fax eingeplant für ${schedDisplayDe} Uhr an ${formattedFax || rawFax} (bis Versand anhaltbar)`
-            : `⏳ E-Mail eingeplant für ${schedDisplayDe} Uhr an ${targetAddress} (bis Versand anhaltbar)`;
+            ? `⏳ ${thirdPartyTag}Cloud-Fax eingeplant für ${schedDisplayDe} Uhr an ${formattedFax || rawFax} (bis Versand anhaltbar)`
+            : `⏳ ${thirdPartyTag}E-Mail eingeplant für ${schedDisplayDe} Uhr an ${targetAddress} (bis Versand anhaltbar)`;
 
         const plannedKanal =
           versandArt === 'fax' ? 'Cloud-Fax (Zeitgesteuert)' : 'E-Mail (Zeitgesteuert)';
@@ -1668,12 +1735,12 @@ export function useAktenActions({
               unser_ansprechpartner: safeUnserAnsprechpartner || null,
               unser_telefon: unserTelefon || null,
               unser_email: resolvedMandantEmail || unserEmail || null,
-              gegner_name: gegnerName || null,
-              gegner_ansprechpartner: gegnerAnsprechpartner || null,
-              gegner_telefon: gegnerTelefon || null,
-              gegner_email: gegnerEmail || null,
+              gegner_name: effectiveRecipientName || null,
+              gegner_ansprechpartner: effectiveRecipientAp || null,
+              gegner_telefon: isThirdPartySend ? null : gegnerTelefon || null,
+              gegner_email: effectiveRecipientEmail || null,
               gegner_fax: formattedFax || rawFax || null,
-              fax_zhd: faxZhd || gegnerAnsprechpartner || null,
+              fax_zhd: effectiveRecipientAp || null,
               recipient_address: versandArt === 'fax' ? formattedFax || rawFax : targetAddress,
               subject: betreff,
               body_text: cleanTextForPdf,
@@ -1684,7 +1751,8 @@ export function useAktenActions({
                 mandantCopyEmail: resolvedMandantEmail,
                 signatureUrl: effectiveSignatureUrl,
                 isOwnerAccount: Boolean(isOwnerAccount),
-                isFullAccessAccount: Boolean(effectiveFullAccess)
+                isFullAccessAccount: Boolean(effectiveFullAccess),
+                recipientOverride: serializedThirdPartyContext
               },
               attachments_meta: mergedMeta,
               legal_confirmed_at: new Date().toISOString(),
@@ -1707,6 +1775,9 @@ export function useAktenActions({
           if (typeof scheduleOptions.onAfterQueueSuccess === 'function') {
             scheduleOptions.onAfterQueueSuccess();
           }
+          if (typeof scheduleOptions.onAfterSendSuccess === 'function') {
+            scheduleOptions.onAfterSendSuccess();
+          }
           showToast(
             `Korrigierter Auftrag für ${schedDisplayDe} Uhr wieder eingeplant!`,
             'success'
@@ -1720,6 +1791,7 @@ export function useAktenActions({
           overrideTyp: 'Ausgang',
           overrideAktion: plannedAktion,
           overrideKanal: plannedKanal,
+          overrideRecipientLabel: thirdPartyMetaLabel,
           extraExistingUrls: carriedUrls,
           skipDraftTwinBecauseQueued: true,
           deferReset: true,
@@ -1750,12 +1822,12 @@ export function useAktenActions({
             unser_ansprechpartner: safeUnserAnsprechpartner || null,
             unser_telefon: unserTelefon || null,
             unser_email: resolvedMandantEmail || unserEmail || null,
-            gegner_name: gegnerName || null,
-            gegner_ansprechpartner: gegnerAnsprechpartner || null,
-            gegner_telefon: gegnerTelefon || null,
-            gegner_email: gegnerEmail || null,
+            gegner_name: effectiveRecipientName || null,
+            gegner_ansprechpartner: effectiveRecipientAp || null,
+            gegner_telefon: isThirdPartySend ? null : gegnerTelefon || null,
+            gegner_email: effectiveRecipientEmail || null,
             gegner_fax: formattedFax || rawFax || null,
-            fax_zhd: faxZhd || gegnerAnsprechpartner || null,
+            fax_zhd: effectiveRecipientAp || null,
             recipient_address: versandArt === 'fax' ? formattedFax || rawFax : targetAddress,
             subject: betreff,
             body_text: cleanTextForPdf,
@@ -1766,7 +1838,8 @@ export function useAktenActions({
               mandantCopyEmail: resolvedMandantEmail,
               signatureUrl: effectiveSignatureUrl,
               isOwnerAccount: Boolean(isOwnerAccount),
-              isFullAccessAccount: Boolean(effectiveFullAccess)
+              isFullAccessAccount: Boolean(effectiveFullAccess),
+              recipientOverride: serializedThirdPartyContext
             },
             attachments_meta: mergedMeta,
             legal_confirmed_at: new Date().toISOString()
@@ -1797,6 +1870,9 @@ export function useAktenActions({
         ladeDaten();
         if (typeof scheduleOptions.onAfterQueueSuccess === 'function') {
           scheduleOptions.onAfterQueueSuccess();
+        }
+        if (typeof scheduleOptions.onAfterSendSuccess === 'function') {
+          scheduleOptions.onAfterSendSuccess();
         }
         showToast(
           `${versandArt === 'fax' ? 'Cloud-Fax' : 'E-Mail'} für ${schedDisplayDe} Uhr eingeplant & in Akte vermerkt!`,
@@ -1888,8 +1964,8 @@ export function useAktenActions({
             unsereFirma: resolvedSenderFirma,
             mandantProfil: mandantProfil,
             mandantCopyEmail: resolvedMandantEmail,
-            gegnerName: gegnerName,
-            gegnerAnsprechpartner: faxZhd || gegnerAnsprechpartner,
+            gegnerName: effectiveRecipientName,
+            gegnerAnsprechpartner: effectiveRecipientAp,
             unserZeichen: unserZeichen || null,
             akteId: modus !== 'neu' && selectedAkteId ? selectedAkteId : null,
             signatureUrl: effectiveSignatureUrl,
@@ -1963,8 +2039,8 @@ export function useAktenActions({
             signatureUrl: effectiveSignatureUrl,
             unsereFirma: resolvedSenderFirma,
             mandantProfil: mandantProfil,
-            gegnerName: gegnerName,
-            gegnerAnsprechpartner: faxZhd || gegnerAnsprechpartner,
+            gegnerName: effectiveRecipientName,
+            gegnerAnsprechpartner: effectiveRecipientAp,
             gegnerFax: rawFax,
             extraAttachments: extraAttachments.length > 0 ? extraAttachments : undefined
           })
@@ -2000,26 +2076,28 @@ export function useAktenActions({
               minute: '2-digit'
             })
           : 'in 5 Min.';
-        successAktion = `Gepuffert (Auto-Retry aktiv ab ${retryInfo} Uhr) für ${targetAddress}`;
+        successAktion = `${thirdPartyTag}Gepuffert (Auto-Retry aktiv ab ${retryInfo} Uhr) für ${targetAddress}`;
         successKanal = versandArt === 'fax' ? 'Cloud-Fax (Gepuffert)' : 'E-Mail (Gepuffert)';
         toastMessage = resData.warning || `Versand wegen Gateway-Störung gepuffert (Auto-Retry ab ${retryInfo} Uhr).`;
         toastType = 'warning';
       } else if (versandArt === 'fax') {
         if (resData.simulated) {
-          successAktion = `Demo-Fax-Vorschau (${resData.pageCount || 1} S.) erstellt für ${formattedFax || rawFax}`;
+          successAktion = `${thirdPartyTag}Demo-Fax-Vorschau (${resData.pageCount || 1} S.) erstellt für ${formattedFax || rawFax}`;
           successKanal = 'Cloud-Fax (Demo-Simulation)';
           toastMessage = resData.message || 'Demo-Fax-Vorschau erstellt! Auto-Save wird ausgeführt...';
         } else {
           const tagSuffix = resData.faxTrackingTag ? ` [${resData.faxTrackingTag}]` : '';
           const pagesSuffix = resData.pageCount ? ` (${resData.pageCount} S.)` : '';
-          successAktion = `Cloud-Fax${tagSuffix}${pagesSuffix} versendet an ${formattedFax || rawFax} (Sendebericht folgt automatisch)`;
+          successAktion = `${thirdPartyTag}Cloud-Fax${tagSuffix}${pagesSuffix} versendet an ${formattedFax || rawFax} (Sendebericht folgt automatisch)`;
           successKanal = 'Cloud-Fax (Simple-Fax)';
           toastMessage = `Cloud-Fax${tagSuffix}${pagesSuffix} an Simple-Fax übergeben! Auto-Save wird ausgeführt...`;
         }
       } else {
-        successAktion = `E-Mail versendet an ${targetAddress}`;
+        successAktion = `${thirdPartyTag}E-Mail versendet an ${targetAddress}`;
         successKanal = 'E-Mail (Resend)';
-        toastMessage = 'E-Mail erfolgreich versendet! Auto-Save wird ausgeführt...';
+        toastMessage = isThirdPartySend
+          ? `E-Mail an ${effectiveRecipientRole} (${effectiveRecipientName}) erfolgreich versendet! Auto-Save wird ausgeführt...`
+          : 'E-Mail erfolgreich versendet! Auto-Save wird ausgeführt...';
       }
 
       setAktion(successAktion);
@@ -2032,8 +2110,13 @@ export function useAktenActions({
         overrideAktion: successAktion,
         overrideKanal: successKanal,
         overrideTyp: 'Ausgang',
+        overrideRecipientLabel: thirdPartyMetaLabel,
         extraExistingUrls: carriedImmediateUrls
       });
+
+      if (typeof scheduleOptions?.onAfterSendSuccess === 'function') {
+        scheduleOptions.onAfterSendSuccess();
+      }
 
       // Falls zuvor ein angehaltener Queue-Auftrag in Korrektur war, diesen nach erfolgreichem Sofortversand sauber bereinigen
       if (editingQueueJob?.id) {
