@@ -5,15 +5,85 @@ export const INBOUND_FILTER_ALL = '__all__';
 export const INBOUND_FILTER_UNLABELED = '__unlabeled__';
 
 // 7 feste, unlöschbare Standard-Labels im ruhigen SONAR-3-Farben-System (Blau/Schiefer = Standard, Orange = Hinweis/Rechnung, Rot = Behörde/Frist)
+// Stufe 6.5a: Labels markieren ausnahmslos nur noch (keine automatische Buchung/Verschiebung/Löschung).
 export const STANDARD_INBOUND_LABELS = [
-  { key: 'ablage', name: 'Ablage', color: '#64748B', isSystem: true },
-  { key: 'rechnung', name: 'Rechnung', color: '#C2410C', isSystem: true },
-  { key: 'behoerde_frist', name: 'Behörde / Frist', color: '#DC2626', isSystem: true },
-  { key: 'vertrag', name: 'Vertrag', color: '#0F3D6E', isSystem: true },
-  { key: 'steuer', name: 'Steuer', color: '#1E4F8A', isSystem: true },
-  { key: 'technik', name: 'Technik', color: '#0284C7', isSystem: true },
-  { key: 'info', name: 'Info', color: '#475569', isSystem: true }
+  {
+    key: 'ablage',
+    name: 'Ablage',
+    color: '#64748B',
+    isSystem: true,
+    description:
+      'Markiert die E-Mail als reine Ablage / Dokumentation. Verschiebt, löscht oder bucht nichts automatisch (0 KI-Scans).'
+  },
+  {
+    key: 'rechnung',
+    name: 'Rechnung',
+    color: '#C2410C',
+    isSystem: true,
+    description:
+      'Markiert die E-Mail als Rechnung. Löst keine automatische Buchung oder Archivierung aus – Übergabe an Finanzen erfolgt erst per Klick auf „→ Rechnung“ (0 KI-Scans).'
+  },
+  {
+    key: 'behoerde_frist',
+    name: 'Behörde / Frist',
+    color: '#DC2626',
+    isSystem: true,
+    description:
+      'Markiert frist- oder behördenrelevante Post. Besonderheit: E-Mails mit diesem Label bleiben auch nach einer Aufgaben- oder Rechnungs-Übergabe im offenen Posteingang (0 KI-Scans).'
+  },
+  {
+    key: 'vertrag',
+    name: 'Vertrag',
+    color: '#0F3D6E',
+    isSystem: true,
+    description:
+      'Markiert Vertragsunterlagen und Nachträge zur schnellen Filterung. Verschiebt, löscht oder bucht nichts automatisch (0 KI-Scans).'
+  },
+  {
+    key: 'steuer',
+    name: 'Steuer',
+    color: '#1E4F8A',
+    isSystem: true,
+    description:
+      'Markiert steuer- und finanzamtsrelevante Vorgänge zur schnellen Filterung. Verschiebt, löscht oder bucht nichts automatisch (0 KI-Scans).'
+  },
+  {
+    key: 'technik',
+    name: 'Technik',
+    color: '#0284C7',
+    isSystem: true,
+    description:
+      'Markiert IT-, Technik- oder System-Meldungen zur schnellen Filterung. Verschiebt, löscht oder bucht nichts automatisch (0 KI-Scans).'
+  },
+  {
+    key: 'info',
+    name: 'Info',
+    color: '#475569',
+    isSystem: true,
+    description:
+      'Markiert allgemeine Informationen und Hinweise zur schnellen Filterung. Verschiebt, löscht oder bucht nichts automatisch (0 KI-Scans).'
+  }
 ];
+
+// Liefert einheitliche, selbsterklärende Hover-Tooltips für Filterleiste, Chips & Picker (Stufe 6.5a)
+export function getInboundLabelTooltip(lbl, mode = 'toggle', isActive = false) {
+  const name = String(lbl?.name || lbl?.key || 'Label').trim();
+  const baseDesc =
+    lbl?.description ||
+    (lbl?.unsere_firma
+      ? `Eigenes Mandanten-Label (${lbl.unsere_firma}): Markiert die E-Mail nur zur Filterung. Verschiebt, löscht oder bucht nichts automatisch (0 KI-Scans).`
+      : 'Eigenes Label: Markiert die E-Mail nur zur Filterung. Verschiebt, löscht oder bucht nichts automatisch (0 KI-Scans).');
+
+  if (mode === 'filter') {
+    return `Filter „${name}“: ${baseDesc}`;
+  }
+  if (mode === 'chip') {
+    return `${name}: ${baseDesc}`;
+  }
+  return isActive
+    ? `Label „${name}“ entfernen – ${baseDesc}`
+    : `Label „${name}“ setzen – ${baseDesc}`;
+}
 
 // Ruhige SONAR-Farbpalette für eigene Labels (kein Jahrmarkt-Regenbogen)
 export const CUSTOM_LABEL_PALETTE = [
@@ -185,6 +255,7 @@ export function InboundLabelFilterBar({
           <button
             type="button"
             onClick={() => onSelectLabelFilter(INBOUND_FILTER_ALL)}
+            title="Alle E-Mails dieser Ansicht anzeigen (ohne Label-Filter)"
             style={{
               background:
                 activeLabelFilter === INBOUND_FILTER_ALL ? primaryBlue : theme.cardBg,
@@ -207,6 +278,7 @@ export function InboundLabelFilterBar({
           <button
             type="button"
             onClick={() => onSelectLabelFilter(INBOUND_FILTER_UNLABELED)}
+            title="Nur E-Mails anzeigen, denen noch kein Label zugewiesen wurde (0 KI-Scans)"
             style={{
               background:
                 activeLabelFilter === INBOUND_FILTER_UNLABELED
@@ -255,11 +327,7 @@ export function InboundLabelFilterBar({
                   alignItems: 'center',
                   gap: '6px'
                 }}
-                title={
-                  lbl.unsere_firma
-                    ? `Mandanten-Label für ${lbl.unsere_firma} (0 KI-Scans)`
-                    : `${lbl.name} filtern (0 KI-Scans)`
-                }
+                title={getInboundLabelTooltip(lbl, 'filter', isSelected)}
               >
                 <span
                   style={{
@@ -569,6 +637,7 @@ export function InboundEmailLabelRow({
         return (
           <span
             key={key}
+            title={getInboundLabelTooltip(meta, 'chip', true)}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -625,7 +694,7 @@ export function InboundEmailLabelRow({
           fontWeight: 700,
           cursor: 'pointer'
         }}
-        title="Postfach-Label vergeben oder entfernen (0 KI-Scans)"
+        title="Postfach-Label vergeben oder entfernen – Labels markieren nur und lösen keine automatische Verschiebung, Löschung oder Buchung aus (0 KI-Scans)"
       >
         {isPickerOpen ? 'Labels schließen' : '+ Label'}
       </button>
@@ -651,6 +720,7 @@ export function InboundEmailLabelRow({
                 key={lbl.key}
                 type="button"
                 onClick={() => onToggleEmailLabel(mail, lbl.key, !active)}
+                title={getInboundLabelTooltip(lbl, 'toggle', active)}
                 style={{
                   background: active ? softBlueBg : theme.inputBg,
                   color: active ? accentBlue : theme.textMain,
