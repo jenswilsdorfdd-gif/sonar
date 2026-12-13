@@ -100,11 +100,11 @@ export function resolveDefaultWorkspaceIdForMail(mail, bridgeContext) {
   return String(workspaces[0].id);
 }
 
-// Löst Ziel-Workspace + Zuständigkeit für Aufgaben (Technik=Jens) & Finanzen (Rechnung=Nico) auf
+// Stufe 6.5a: Löst nur noch den Ziel-Workspace auf – Zuständigkeit wird zentral im Managercockpit geregelt
 export function resolveEffectiveHandoffTargets(
   mail,
   bridgeContext,
-  routingDefaults = { hqTaskAssignee: 'jens', hqFinanceAssignee: 'nico' },
+  _routingDefaults = null,
   mailOverride = null
 ) {
   const workspaces = Array.isArray(bridgeContext?.workspaces) ? bridgeContext.workspaces : [];
@@ -119,245 +119,18 @@ export function resolveEffectiveHandoffTargets(
   const isJensPrivate = chosenWsId === JENS_PRIVATE_WORKSPACE_ID;
   const isNicoPrivate = chosenWsId === NICO_PRIVATE_WORKSPACE_ID;
 
-  let taskAssignee = routingDefaults?.hqTaskAssignee || 'jens';
-  let financeAssignee = routingDefaults?.hqFinanceAssignee || 'nico';
-
-  if (isJensPrivate) {
-    taskAssignee = 'jens';
-    financeAssignee = 'jens';
-  } else if (isNicoPrivate) {
-    taskAssignee = 'nico';
-    financeAssignee = 'nico';
-  } else {
-    if (mailOverride?.taskAssignee) {
-      taskAssignee = mailOverride.taskAssignee;
-    } else if (mail?.handoff_task_assignee) {
-      taskAssignee = mail.handoff_task_assignee;
-    }
-
-    if (mailOverride?.financeAssignee) {
-      financeAssignee = mailOverride.financeAssignee;
-    } else if (mail?.handoff_tx_assignee) {
-      financeAssignee = mail.handoff_tx_assignee;
-    }
-  }
-
   return {
     workspaceId: chosenWsId,
     workspaceShortLabel: formatShortWorkspaceLabel(chosenWsId, workspaces),
     isPrivateLocked: isJensPrivate || isNicoPrivate,
-    taskAssignee,
-    financeAssignee
+    taskAssignee: null,
+    financeAssignee: null
   };
 }
 
-// Kompakte Steuerleiste oben im Posteingang: Grundausrichtung (Jens Technik / Nico Finanzen) + 1-Klick-Urlaubsschalter
-export function InboundBridgeHeaderBar({
-  theme,
-  bridgeContext,
-  routingDefaults,
-  onChangeRoutingDefaults
-}) {
-  if (!bridgeContext?.enabled) return null;
-
-  const palette = getBridgePalette(theme);
-  const workspaces = Array.isArray(bridgeContext.workspaces) ? bridgeContext.workspaces : [];
-  const hasHqAccess = workspaces.some((w) => String(w.id) === HQ_WORKSPACE_ID);
-  const taskAssignee = routingDefaults?.hqTaskAssignee || 'jens';
-  const financeAssignee = routingDefaults?.hqFinanceAssignee || 'nico';
-
-  const isStandard = taskAssignee === 'jens' && financeAssignee === 'nico';
-  const isAllJens = taskAssignee === 'jens' && financeAssignee === 'jens';
-  const isAllNico = taskAssignee === 'nico' && financeAssignee === 'nico';
-
-  return (
-    <div
-      style={{
-        padding: '9px 12px',
-        borderRadius: '8px',
-        background: theme.inputBg,
-        border: `1px solid ${theme.border}`,
-        display: 'flex',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        flexWrap: 'wrap',
-        gap: '8px',
-        fontSize: '11.5px'
-      }}
-    >
-      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-        <strong style={{ color: theme.textMain, display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-          <Icon name="brain" size={14} style={{ color: palette.accentBlue, flexShrink: 0 }} />
-          <span>Brücke Managercockpit:</span>
-        </strong>
-
-        {hasHqAccess ? (
-          <>
-            <span style={{ color: theme.textMuted }}>SONAR HQ Zuständigkeit:</span>
-
-            <button
-              type="button"
-              onClick={() =>
-                onChangeRoutingDefaults({
-                  ...routingDefaults,
-                  hqTaskAssignee: taskAssignee === 'jens' ? 'nico' : 'jens'
-                })
-              }
-              style={{
-                background: theme.cardBg,
-                color: palette.accentBlue,
-                border: `1px solid ${palette.accentBlue}`,
-                borderRadius: '999px',
-                padding: '3px 10px',
-                fontSize: '11px',
-                fontWeight: 700,
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '5px'
-              }}
-              title="Klicken, um Standard-Zuständigkeit für Aufgaben/Technik im SONAR HQ umzuschalten"
-            >
-              <Icon name="settings" size={11} />
-              <span>Aufgaben/Tech: {formatAssigneeShortLabel(taskAssignee)} ⇄</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() =>
-                onChangeRoutingDefaults({
-                  ...routingDefaults,
-                  hqFinanceAssignee: financeAssignee === 'nico' ? 'jens' : 'nico'
-                })
-              }
-              style={{
-                background: palette.orangeSoftBg,
-                color: palette.orangeAccent,
-                border: `1px solid ${palette.orangeBorder}`,
-                borderRadius: '999px',
-                padding: '3px 10px',
-                fontSize: '11px',
-                fontWeight: 700,
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '5px'
-              }}
-              title="Klicken, um Standard-Zuständigkeit für Rechnungen/Finanzen im SONAR HQ umzuschalten (greift auch bei Klick auf Label Rechnung!)"
-            >
-              <Icon name="file" size={11} />
-              <span>Rechnungen: {formatAssigneeShortLabel(financeAssignee)} ⇄</span>
-            </button>
-
-            {/* 1-Klick-Schnellschalter für Standard vs. Urlaubsvertretung */}
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-              {!isStandard && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onChangeRoutingDefaults({
-                      hqTaskAssignee: 'jens',
-                      hqFinanceAssignee: 'nico'
-                    })
-                  }
-                  style={{
-                    background: theme.cardBg,
-                    color: palette.accentBlue,
-                    border: `1px dashed ${palette.accentBlue}`,
-                    borderRadius: '999px',
-                    padding: '3px 9px',
-                    fontSize: '10.5px',
-                    fontWeight: 700,
-                    cursor: 'pointer'
-                  }}
-                >
-                  Standard
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() =>
-                  onChangeRoutingDefaults(
-                    isAllJens
-                      ? { hqTaskAssignee: 'jens', hqFinanceAssignee: 'nico' }
-                      : { hqTaskAssignee: 'jens', hqFinanceAssignee: 'jens' }
-                  )
-                }
-                style={{
-                  background: isAllJens ? palette.softBlueBg : theme.cardBg,
-                  color: isAllJens ? palette.accentBlue : theme.textMuted,
-                  border: `1px solid ${isAllJens ? palette.accentBlue : theme.border}`,
-                  borderRadius: '999px',
-                  padding: '3px 9px',
-                  fontSize: '10.5px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '4px'
-                }}
-                title="Urlaubsmodus: Alle neuen HQ-Aufgaben & HQ-Rechnungen vorübergehend Jens zuweisen"
-              >
-                {isAllJens && <Icon name="check" size={10} />}
-                <span>{isAllJens ? 'Alles → Jens aktiv' : 'Urlaub Nico (→ Jens)'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  onChangeRoutingDefaults(
-                    isAllNico
-                      ? { hqTaskAssignee: 'jens', hqFinanceAssignee: 'nico' }
-                      : { hqTaskAssignee: 'nico', hqFinanceAssignee: 'nico' }
-                  )
-                }
-                style={{
-                  background: isAllNico ? palette.softBlueBg : theme.cardBg,
-                  color: isAllNico ? palette.accentBlue : theme.textMuted,
-                  border: `1px solid ${isAllNico ? palette.accentBlue : theme.border}`,
-                  borderRadius: '999px',
-                  padding: '3px 9px',
-                  fontSize: '10.5px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '4px'
-                }}
-                title="Urlaubsmodus: Alle neuen HQ-Aufgaben & HQ-Rechnungen vorübergehend Nico zuweisen"
-              >
-                {isAllNico && <Icon name="check" size={10} />}
-                <span>{isAllNico ? 'Alles → Nico aktiv' : 'Urlaub Jens (→ Nico)'}</span>
-              </button>
-            </div>
-          </>
-        ) : (
-          <span style={{ color: theme.textMuted }}>
-            Aktive Workspaces: {workspaces.map((w) => formatShortWorkspaceLabel(w)).join(', ')}
-          </span>
-        )}
-      </div>
-
-      <a
-        href={MANAGEMENT_COCKPIT_URL}
-        target="_blank"
-        rel="noopener noreferrer"
-        style={{
-          color: palette.accentBlue,
-          background: theme.cardBg,
-          fontWeight: 700,
-          textDecoration: 'none',
-          border: `1px solid ${palette.accentBlue}`,
-          borderRadius: '6px',
-          padding: '4px 10px',
-          fontSize: '11px',
-          whiteSpace: 'nowrap'
-        }}
-        title="SONAR Managercockpit in neuem Tab öffnen"
-      >
-        ↗ Managercockpit öffnen
-      </a>
-    </div>
-  );
+// Stufe 6.5a: Zuständigkeits-Leiste (Jens/Nico) entfällt im Cockpit-Posteingang (Regelung direkt im Managercockpit)
+export function InboundBridgeHeaderBar() {
+  return null;
 }
 
 // Status-Badges an der E-Mail-Zeile nach erfolgter Übergabe (Blau = Aufgabe, Orange = Prüfbeleg Finanzen)
@@ -430,7 +203,7 @@ export function InboundEmailHandoffBadges({ mail, bridgeContext, theme }) {
   );
 }
 
-// 1-Klick-Übergabe-Buttons je E-Mail (inkl. 1-Klick-Workspace- & Personen-Wechsel für Einzelfälle)
+// Stufe 6.5a: Explizite 1-Klick-Übergabe-Buttons (Aufgabe / Rechnung) ohne Jens/Nico-Schalter, mit klaren Hover-Erklärungen
 export function InboundEmailBridgeActions({
   mail,
   theme,
@@ -468,7 +241,7 @@ export function InboundEmailBridgeActions({
   const isTxBusy = busyState === 'tx';
   const anyBusy = Boolean(busyState) || disabled;
 
-  // Schaltet per 1-Klick zwischen den freigegebenen Workspaces des Nutzers um (z. B. Jens Privat <-> SONAR HQ)
+  // Schaltet per 1-Klick zwischen den freigegebenen Workspaces des Nutzers um
   const cycleWorkspace = () => {
     if (workspaces.length <= 1 || anyBusy) return;
     const idx = workspaces.findIndex((w) => String(w.id) === String(targets.workspaceId));
@@ -479,30 +252,11 @@ export function InboundEmailBridgeActions({
     });
   };
 
-  // Schaltet im gemeinsamen SONAR HQ per 1-Klick den Empfänger für genau diese Mail um (Jens <-> Nico)
-  const toggleSingleTaskAssignee = () => {
-    if (targets.isPrivateLocked || anyBusy) return;
-    onChangeMailOverride(mail.id, {
-      ...(mailOverride || {}),
-      workspaceId: targets.workspaceId,
-      taskAssignee: targets.taskAssignee === 'jens' ? 'nico' : 'jens'
-    });
-  };
-
-  const toggleSingleFinanceAssignee = () => {
-    if (targets.isPrivateLocked || anyBusy) return;
-    onChangeMailOverride(mail.id, {
-      ...(mailOverride || {}),
-      workspaceId: targets.workspaceId,
-      financeAssignee: targets.financeAssignee === 'nico' ? 'jens' : 'nico'
-    });
-  };
-
   const triggerTask = async (customOpts = null) => {
     if (anyBusy) return;
     await onHandoffToTask(mail, {
       workspaceId: targets.workspaceId,
-      assigneeKey: targets.taskAssignee,
+      assigneeKey: null,
       priority: customOpts?.priority || 'normal',
       dueDays: customOpts?.dueDays ?? 2,
       customNote: customOpts?.customNote || ''
@@ -517,7 +271,7 @@ export function InboundEmailBridgeActions({
     if (anyBusy) return;
     await onHandoffToTransaction(mail, {
       workspaceId: targets.workspaceId,
-      assigneeKey: targets.financeAssignee
+      assigneeKey: null
     });
   };
 
@@ -531,7 +285,7 @@ export function InboundEmailBridgeActions({
       }}
     >
       <div style={{ display: 'inline-flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' }}>
-        {/* 1-Klick-Ziel-Workspace-Umschalter (ruhiges SONAR-Blau, kein Lila, keine Emojis) */}
+        {/* 1-Klick-Ziel-Workspace-Umschalter */}
         <button
           type="button"
           disabled={anyBusy || workspaces.length <= 1}
@@ -551,8 +305,8 @@ export function InboundEmailBridgeActions({
           }}
           title={
             workspaces.length > 1
-              ? `Ziel-Workspace im Managercockpit: ${targets.workspaceShortLabel} (Klicken zum Umschalten)`
-              : `Ziel-Workspace: ${targets.workspaceShortLabel}`
+              ? `Ziel-Workspace im Managercockpit: ${targets.workspaceShortLabel} (Klicken zum Umschalten). Zuständigkeiten werden direkt im Managercockpit geregelt.`
+              : `Ziel-Workspace im Managercockpit: ${targets.workspaceShortLabel}. Zuständigkeiten werden direkt im Managercockpit geregelt.`
           }
         >
           <Icon
@@ -580,40 +334,15 @@ export function InboundEmailBridgeActions({
               borderBottomLeftRadius: '6px',
               borderTopRightRadius: '0px',
               borderBottomRightRadius: '0px',
-              padding: '6px 9px',
+              padding: '6px 10px',
               fontSize: '11.5px',
               fontWeight: 700,
               cursor: anyBusy ? 'wait' : 'pointer'
             }}
-            title={`1-Klick: Als Aufgabe für ${formatAssigneeShortLabel(targets.taskAssignee)} in „${targets.workspaceShortLabel}“ anlegen`}
+            title={`Legt diese E-Mail als Aufgabe im Managercockpit (${targets.workspaceShortLabel}) an (Standard: Priorität normal, Frist +2 Tage; Zuständigkeit gemäß Managercockpit). Archiviert die Mail danach – außer bei Label „Behörde / Frist“.`}
           >
-            {isTaskBusy
-              ? 'Übergebe...'
-              : `→ Aufgabe (${formatAssigneeShortLabel(targets.taskAssignee)})`}
+            {isTaskBusy ? 'Übergebe...' : '→ Aufgabe'}
           </button>
-
-          {!targets.isPrivateLocked && (
-            <button
-              type="button"
-              disabled={anyBusy}
-              onClick={toggleSingleTaskAssignee}
-              style={{
-                background: theme.cardBg,
-                color: palette.accentBlue,
-                borderTop: `1px solid ${palette.accentBlue}`,
-                borderBottom: `1px solid ${palette.accentBlue}`,
-                borderLeft: 'none',
-                borderRight: `1px solid ${palette.accentBlue}`,
-                padding: '6px 6px',
-                fontSize: '11px',
-                fontWeight: 700,
-                cursor: anyBusy ? 'wait' : 'pointer'
-              }}
-              title="Zuständigkeit für diese Aufgabe zwischen Jens und Nico wechseln"
-            >
-              ⇄
-            </button>
-          )}
 
           <button
             type="button"
@@ -628,68 +357,36 @@ export function InboundEmailBridgeActions({
               borderLeft: 'none',
               borderTopRightRadius: '6px',
               borderBottomRightRadius: '6px',
-              padding: '6px 6px',
+              padding: '6px 7px',
               fontSize: '11px',
               fontWeight: 700,
               cursor: anyBusy ? 'wait' : 'pointer'
             }}
-            title="Optional: Priorität, Fälligkeit oder kurze Arbeitsnotiz vor Übergabe wählen"
+            title="Optional: Priorität, Fälligkeit oder kurze Arbeitsanweisung für die Aufgabe im Managercockpit mitgeben"
           >
             ▾
           </button>
         </div>
 
         {/* BUTTON 2: -> ALS RECHNUNG / PRÜFBELEG IN FINANZEN (WEBSEITEN-ORANGE) */}
-        <div style={{ display: 'inline-flex', alignItems: 'center' }}>
-          <button
-            type="button"
-            disabled={anyBusy}
-            onClick={triggerTransaction}
-            style={{
-              background: mail.handoff_transaction_id ? palette.orangeSoftBg : theme.cardBg,
-              color: palette.orangeAccent,
-              border: `1px solid ${palette.orangeBorder}`,
-              borderTopLeftRadius: '6px',
-              borderBottomLeftRadius: '6px',
-              borderTopRightRadius: targets.isPrivateLocked ? '6px' : '0px',
-              borderBottomRightRadius: targets.isPrivateLocked ? '6px' : '0px',
-              padding: '6px 9px',
-              fontSize: '11.5px',
-              fontWeight: 700,
-              cursor: anyBusy ? 'wait' : 'pointer'
-            }}
-            title={`1-Klick (ohne Rückfrage): Als offenen Prüfbeleg in Finanzen (${targets.workspaceShortLabel} • ${formatAssigneeShortLabel(targets.financeAssignee)}) übergeben & Label Rechnung setzen`}
-          >
-            {isTxBusy
-              ? 'Buche...'
-              : `→ Rechnung (${formatAssigneeShortLabel(targets.financeAssignee)})`}
-          </button>
-
-          {!targets.isPrivateLocked && (
-            <button
-              type="button"
-              disabled={anyBusy}
-              onClick={toggleSingleFinanceAssignee}
-              style={{
-                background: theme.cardBg,
-                color: palette.orangeAccent,
-                borderTop: `1px solid ${palette.orangeBorder}`,
-                borderBottom: `1px solid ${palette.orangeBorder}`,
-                borderRight: `1px solid ${palette.orangeBorder}`,
-                borderLeft: 'none',
-                borderTopRightRadius: '6px',
-                borderBottomRightRadius: '6px',
-                padding: '6px 6px',
-                fontSize: '11px',
-                fontWeight: 700,
-                cursor: anyBusy ? 'wait' : 'pointer'
-              }}
-              title="Rechnungs-Prüfer für diese E-Mail zwischen Nico und Jens wechseln"
-            >
-              ⇄
-            </button>
-          )}
-        </div>
+        <button
+          type="button"
+          disabled={anyBusy}
+          onClick={triggerTransaction}
+          style={{
+            background: mail.handoff_transaction_id ? palette.orangeSoftBg : theme.cardBg,
+            color: palette.orangeAccent,
+            border: `1px solid ${palette.orangeBorder}`,
+            borderRadius: '6px',
+            padding: '6px 10px',
+            fontSize: '11.5px',
+            fontWeight: 700,
+            cursor: anyBusy ? 'wait' : 'pointer'
+          }}
+          title={`Übergibt diese E-Mail als offenen Prüfbeleg (inkl. Betragserkennung) an Finanzen im Managercockpit (${targets.workspaceShortLabel}) und archiviert die Mail danach – außer bei Label „Behörde / Frist“.`}
+        >
+          {isTxBusy ? 'Buche...' : '→ Rechnung'}
+        </button>
       </div>
 
       {/* OPTIONALES MINI-MENÜ FÜR PRIORITÄT / FÄLLIGKEIT / KURZNOTIZ BEI AUFGABEN */}
@@ -704,13 +401,14 @@ export function InboundEmailBridgeActions({
             flexWrap: 'wrap',
             alignItems: 'center',
             gap: '6px',
-            maxWidth: '420px',
+            maxWidth: '440px',
             fontSize: '11.5px'
           }}
         >
           <select
             value={prioDraft}
             onChange={(e) => setPrioDraft(e.target.value)}
+            title="Priorität der Aufgabe im Managercockpit"
             style={{
               background: theme.inputBg,
               color: theme.textMain,
@@ -728,6 +426,7 @@ export function InboundEmailBridgeActions({
           <select
             value={dueDaysDraft}
             onChange={(e) => setDueDaysDraft(Number(e.target.value))}
+            title="Fälligkeitsdatum der Aufgabe"
             style={{
               background: theme.inputBg,
               color: theme.textMain,
@@ -769,6 +468,7 @@ export function InboundEmailBridgeActions({
                 customNote: noteDraft
               })
             }
+            title="Aufgabe mit gewählter Priorität, Fälligkeit und Anweisung ins Managercockpit übergeben"
             style={{
               background: palette.primaryBlue,
               color: '#FFFFFF',
