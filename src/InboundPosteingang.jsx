@@ -13,7 +13,7 @@ import {
   createPrivacySession,
   PRIVACY_TOKEN_AI_INSTRUCTION
 } from './utils/privacyMasker';
-import { PRIMARY_OWNER_USER_ID } from './config/authRoles';
+import { PRIMARY_OWNER_USER_ID, isPrimaryOwnerSession, isFullAccessSession } from './config/authRoles';
 import {
   INBOUND_FILTER_ALL,
   INBOUND_FILTER_UNLABELED,
@@ -35,9 +35,7 @@ import {
   InboundBlocklistManagerPanel
 } from './inbound/InboundJunkModule';
 import {
-  resolveEffectiveHandoffTargets,
   formatShortWorkspaceLabel,
-  InboundBridgeHeaderBar,
   InboundEmailHandoffBadges,
   InboundEmailBridgeActions
 } from './inbound/InboundManagementBridgeModule';
@@ -87,7 +85,10 @@ export default function InboundPosteingang({
   gegnerListe,
   showToast,
   activeInboundEmailId,
-  onImportInboundPayload
+  onImportInboundPayload,
+  externalIsOpen,
+  onRequestClose,
+  onCountsChange
 }) {
   const [mailboxes, setMailboxes] = useState([]);
   const [openEmails, setOpenEmails] = useState([]);
@@ -120,16 +121,27 @@ export default function InboundPosteingang({
   const [openJunkMenuMailId, setOpenJunkMenuMailId] = useState(null);
   const [showBlocklistPanel, setShowBlocklistPanel] = useState(false);
 
-  // Stufe 5.6: 1-Klick- & Auto-Korrespondenz-Brücke ans SONAR_MANAGERCOCKPIT
+  // Stufe 5.6 + 6.5a: Explizite Übergabe-Brücke ans SONAR_MANAGERCOCKPIT (Zuständigkeit im Managercockpit)
   const [bridgeContext, setBridgeContext] = useState({ enabled: false, workspaces: [] });
-  const [routingDefaults, setRoutingDefaults] = useState({
-    hqTaskAssignee: 'jens',
-    hqFinanceAssignee: 'nico'
-  });
   const [mailBridgeOverrides, setMailBridgeOverrides] = useState({});
   const [bridgeBusyMap, setBridgeBusyMap] = useState({});
 
+  // Stufe 6.5a: Direkt-Antwort & Mitarbeiter-Weiterleitung im Posteingang
+  const [composeState, setComposeState] = useState(null);
+  const [isSendingQuickMail, setIsSendingQuickMail] = useState(false);
+
   const [isOpen, setIsOpen] = useState(false);
+  const isExternallyControlled = typeof externalIsOpen === 'boolean';
+  const effectiveIsOpen = isExternallyControlled ? externalIsOpen : isOpen;
+  const handleToggleOpenPanel = () => {
+    if (isExternallyControlled) {
+      if (effectiveIsOpen && typeof onRequestClose === 'function') {
+        onRequestClose();
+      }
+      return;
+    }
+    setIsOpen((prev) => !prev);
+  };
   const [expandedPreviewId, setExpandedPreviewId] = useState(null);
   const [processingId, setProcessingId] = useState(null);
   const [processingStatus, setProcessingStatus] = useState('');
@@ -158,46 +170,7 @@ export default function InboundPosteingang({
     activeLabelFilterRef.current = activeLabelFilter;
   }, [activeLabelFilter]);
 
-  // Stufe 5.6: Gespeicherte HQ-Zuständigkeits-/Urlaubs-Präferenz pro User laden
-  useEffect(() => {
-    if (!userId || typeof window === 'undefined') {
-      setRoutingDefaults({ hqTaskAssignee: 'jens', hqFinanceAssignee: 'nico' });
-      return;
-    }
-    try {
-      const saved = window.localStorage.getItem(`sonar_bridge_routing_${userId}`);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        setRoutingDefaults({
-          hqTaskAssignee: parsed?.hqTaskAssignee === 'nico' ? 'nico' : 'jens',
-          hqFinanceAssignee: parsed?.hqFinanceAssignee === 'jens' ? 'jens' : 'nico'
-        });
-      } else {
-        setRoutingDefaults({ hqTaskAssignee: 'jens', hqFinanceAssignee: 'nico' });
-      }
-    } catch (_e) {
-      setRoutingDefaults({ hqTaskAssignee: 'jens', hqFinanceAssignee: 'nico' });
-    }
-  }, [userId]);
 
-  const handleChangeRoutingDefaults = useCallback(
-    (nextDefaults) => {
-      const normalized = {
-        hqTaskAssignee: nextDefaults?.hqTaskAssignee === 'nico' ? 'nico' : 'jens',
-        hqFinanceAssignee: nextDefaults?.hqFinanceAssignee === 'jens' ? 'jens' : 'nico'
-      };
-      setRoutingDefaults(normalized);
-      if (userId && typeof window !== 'undefined') {
-        try {
-          window.localStorage.setItem(
-            `sonar_bridge_routing_${userId}`,
-            JSON.stringify(normalized)
-          );
-        } catch (_e) {}
-      }
-    },
-    [userId]
-  );
 
   const handleChangeMailBridgeOverride = useCallback((mailId, nextOverride) => {
     if (!mailId) return;
@@ -1106,37 +1079,11 @@ export default function InboundPosteingang({
     setActiveLabelFilter(resolved);
   };
 
-  // Stufe 5.2 + 5.6 (Beschluss 2B): 1-Klick-Label umschalten (bei Label "Rechnung" mit Auto-Finanz-Übergabe!)
+  // Stufe 5.2 + 6.5a: 1-Klick-Label umschalten – Labels markieren ausnahmslos nur noch (keine automatische Buchung/Archivierung)
   const handleToggleEmailLabel = async (emailRow, labelKey, forceAdd = null) => {
     if (!userId || !emailRow?.id || !labelKey) return;
 
-    const currentLabels = Array.isArray(emailRow.labels) ? emailRow.labels : [];
     const normalizedKey = String(labelKey).trim().toLowerCase();
-    const willAddLabel =
-      typeof forceAdd === 'boolean' ? forceAdd : !currentLabels.includes(normalizedKey);
-
-    // Beschluss 2B: Jedes Anklicken des Labels "Rechnung" schiebt die E-Mail für Management-Mitglieder
-    // sofort ohne Rückfrage als offenen Prüfbeleg nach public.transactions!
-    if (
-      normalizedKey === 'rechnung' &&
-      willAddLabel &&
-      bridgeContext?.enabled &&
-      emailRow.status !== 'junk'
-    ) {
-      const targets = resolveEffectiveHandoffTargets(
-        emailRow,
-        bridgeContext,
-        routingDefaults,
-        mailBridgeOverrides[emailRow.id] || null
-      );
-      const handedOff = await handleHandoffToTransaction(emailRow, {
-        workspaceId: targets.workspaceId,
-        assigneeKey: targets.financeAssignee,
-        triggeredByLabel: true
-      });
-      if (handedOff) return;
-      // Falls die RPC ausnahmsweise scheitert, setzen wir unten zumindest das Postfach-Label normal
-    }
 
     labelMutationInFlightRef.current = true;
     try {
@@ -2566,6 +2513,230 @@ export default function InboundPosteingang({
     }
   };
 
+  // Stufe 6.5a: Ermittelt interne Schnellauswahl-Empfänger für die Weiterleitung (mit Loop-Schutz)
+  const getForwardQuickTargets = (mail) => {
+    const currentToLow = String(mail?.to_address || '').trim().toLowerCase();
+    const quickTargets = [];
+    const seen = new Set();
+
+    (Array.isArray(mandanten) ? mandanten : []).forEach((m) => {
+      const em = String(m?.email || '').trim();
+      const low = em.toLowerCase();
+      if (em && !low.endsWith('@in.sonar-hub.de') && low !== currentToLow && !seen.has(low)) {
+        seen.add(low);
+        quickTargets.push({
+          email: em,
+          label: `${m.ansprechpartner || m.firmenname || em} (${em})`
+        });
+      }
+    });
+
+    (Array.isArray(mailboxes) ? mailboxes : []).forEach((mb) => {
+      const em = String(mb?.inbound_address || '').trim();
+      const low = em.toLowerCase();
+      if (em && low !== currentToLow && !seen.has(low)) {
+        seen.add(low);
+        quickTargets.push({
+          email: em,
+          label: `${mb.abteilung_oder_nutzer || mb.unsere_firma || 'Postfach'} (${em})`
+        });
+      }
+    });
+
+    return quickTargets;
+  };
+
+  // Stufe 6.5a: Öffnet das Inline-Panel für Direkt-Antwort oder Mitarbeiter-Weiterleitung
+  const handleOpenQuickCompose = (mail, mode) => {
+    if (!mail?.id) return;
+    if (composeState && composeState.mailId === mail.id && composeState.mode === mode) {
+      setComposeState(null);
+      return;
+    }
+
+    const origSubject = String(mail.subject || '(Ohne Betreff)').trim();
+    const isReply = mode === 'reply';
+    const nextSubject = isReply
+      ? /^re\s*:/i.test(origSubject)
+        ? origSubject
+        : `Re: ${origSubject}`
+      : /^(fwd|wg)\s*:/i.test(origSubject)
+        ? origSubject
+        : `Fwd: ${origSubject}`;
+
+    const defaultTo = isReply ? String(mail.reply_to_email || mail.from_email || '').trim() : '';
+
+    setComposeState({
+      mailId: mail.id,
+      mode,
+      to: defaultTo,
+      subject: nextSubject,
+      body: '',
+      archiveAfterSend: false
+    });
+  };
+
+  // Stufe 6.5a: Versendet Direkt-Antwort oder Mitarbeiter-Weiterleitung sicher über sonar-send-email (inkl. Loop-Schutz & Mandanten-Isolation)
+  const handleSendQuickMail = async (mail) => {
+    if (!composeState || composeState.mailId !== mail.id || isSendingQuickMail) return;
+
+    const targetEmail = String(composeState.to || '').trim();
+    const subjectVal = String(composeState.subject || '').trim() || 'Nachricht aus SONAR Cockpit';
+    const userMsg = String(composeState.body || '').trim();
+
+    if (!targetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
+      showToast('Bitte gib eine gültige Empfänger-E-Mail-Adresse ein.', 'warning');
+      return;
+    }
+
+    // Loop-Schutz: Keine Selbst-Weiterleitung an exakt dasselbe Empfangspostfach
+    const currentMailboxAddr = String(mail.to_address || '').trim().toLowerCase();
+    if (currentMailboxAddr && targetEmail.toLowerCase() === currentMailboxAddr) {
+      showToast(
+        `Weiterleitung blockiert (Loop-Schutz): „${targetEmail}“ ist bereits das aktuelle Empfangspostfach dieser E-Mail.`,
+        'warning'
+      );
+      return;
+    }
+
+    if (composeState.mode === 'reply' && !userMsg) {
+      showToast('Bitte gib zuerst einen Antworttext ein.', 'warning');
+      return;
+    }
+
+    setIsSendingQuickMail(true);
+    try {
+      const isPrimaryOwner = isPrimaryOwnerSession(session);
+      const effectiveFullAccess = isFullAccessSession(session);
+      const userLoginEmail = session?.user?.email ? String(session.user.email).trim() : '';
+
+
+
+      // Mandanten-Profil für sauberen Absender auflösen (analog useAktenActions.js mit harter Signatur-Isolation)
+      const mailFirmaLow = String(mail.unsere_firma || '').trim().toLowerCase();
+      const mandantenList = Array.isArray(mandanten) ? mandanten : [];
+      const matchedMandant =
+        mandantenList.find((m) => {
+          const fLow = String(m?.firmenname || '').trim().toLowerCase();
+          return fLow && mailFirmaLow && (fLow === mailFirmaLow || fLow.includes(mailFirmaLow) || mailFirmaLow.includes(fLow));
+        }) ||
+        (mandantenList.length === 1 ? mandantenList[0] : null);
+
+      const isBamActive =
+        isPrimaryOwner &&
+        (/\bbam\b/i.test(mailFirmaLow) ||
+          (mailFirmaLow.includes('market') && (mailFirmaLow.includes('brand') || mailFirmaLow.includes('brenn'))) ||
+          currentMailboxAddr === 'bam@in.sonar-hub.de');
+
+      let resolvedMandantEmail = String(matchedMandant?.email || '').trim() || null;
+      if (isBamActive) {
+        if (
+          !resolvedMandantEmail ||
+          resolvedMandantEmail.toLowerCase() === 'jenswilsdorfdd@gmail.com' ||
+          resolvedMandantEmail.toLowerCase().endsWith('@in.sonar-hub.de')
+        ) {
+          resolvedMandantEmail = 'bamgmbhdd@gmail.com';
+        }
+      } else if (resolvedMandantEmail && resolvedMandantEmail.toLowerCase().endsWith('@in.sonar-hub.de')) {
+        resolvedMandantEmail = userLoginEmail || null;
+      }
+
+      const rawCandidateSig = String(matchedMandant?.signatur_url || '').trim();
+      const effectiveSignatureUrl =
+        !isPrimaryOwner && rawCandidateSig.toLowerCase().includes('jw-signum')
+          ? null
+          : rawCandidateSig || null;
+
+      const resolvedSenderFirma =
+        mail.unsere_firma ||
+        matchedMandant?.firmenname ||
+        (isPrimaryOwner ? (isBamActive ? 'Brand & Market GmbH i.L.' : 'Jens Wilsdorf') : 'Mandant');
+
+      const mandantProfil = matchedMandant
+        ? {
+            ...matchedMandant,
+            email: resolvedMandantEmail || matchedMandant.email || null,
+            signatur_url: effectiveSignatureUrl
+          }
+        : {
+            firmenname: resolvedSenderFirma,
+            email: resolvedMandantEmail || userLoginEmail || null,
+            signatur_url: effectiveSignatureUrl
+          };
+
+      const dtOrigin = mail.received_at
+        ? new Date(mail.received_at).toLocaleString('de-DE', {
+            day: '2-digit',
+            month: '2-digit',
+            year: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit'
+          })
+        : '-';
+      const origSender = mail.from_name ? `${mail.from_name} <${mail.from_email}>` : mail.from_email || '-';
+      const origBodySnippet = String(mail.body_text || '(Kein reiner Nachrichtentext – siehe Anhänge im Posteingang)').trim();
+
+      const finalText =
+        composeState.mode === 'forward'
+          ? [
+              userMsg ? `${userMsg}\n` : 'Zur Kenntnisnahme / weiteren Bearbeitung weitergeleitet:\n',
+              '--- WEITERGELEITETE E-MAIL ---',
+              `Von: ${origSender}`,
+              `Empfangen: ${dtOrigin}`,
+              `An Postfach: ${mail.to_address || '-'}`,
+              `Betreff: ${mail.subject || '(Ohne Betreff)'}`,
+              '',
+              origBodySnippet
+            ].join('\n')
+          : [
+              userMsg,
+              '',
+              `--- Ursprüngliche Nachricht vom ${dtOrigin} (${origSender}) ---`,
+              origBodySnippet.slice(0, 3000)
+            ].join('\n');
+
+      const { data: resData, error: invokeErr } = await supabase.functions.invoke('sonar-send-email', {
+        body: {
+          to: targetEmail,
+          subject: subjectVal,
+          text: finalText,
+          versandArt: 'email',
+          isOwnerAccount: isPrimaryOwner,
+          isFullAccessAccount: effectiveFullAccess,
+          userLoginEmail,
+          mandantCopyEmail: resolvedMandantEmail,
+          signatureUrl: effectiveSignatureUrl,
+          unsereFirma: resolvedSenderFirma,
+          mandantProfil,
+          gegnerName: composeState.mode === 'reply' ? mail.from_name || mail.from_email || '' : targetEmail
+        }
+      });
+
+      if (invokeErr || resData?.error) {
+        throw new Error(resData?.error || resData?.message || invokeErr?.message || 'E-Mail konnte nicht versendet werden.');
+      }
+
+      const shouldArchive = Boolean(composeState.archiveAfterSend);
+      setComposeState(null);
+
+      if (shouldArchive && (mail.status === 'neu' || mail.status === 'in_pruefung')) {
+        await handleStatusChange(mail, 'uebernommen');
+      }
+
+      showToast(
+        composeState.mode === 'forward'
+          ? `E-Mail erfolgreich an ${targetEmail} weitergeleitet.`
+          : `Antwort erfolgreich an ${targetEmail} gesendet.`,
+        'success'
+      );
+    } catch (err) {
+      console.error('Fehler beim Direkt-Mailversand aus Posteingang:', err);
+      showToast('Versand fehlgeschlagen: ' + (err?.message || err), 'error');
+    } finally {
+      setIsSendingQuickMail(false);
+    }
+  };
+
   const copyAddressToClipboard = async (addr) => {
     try {
       await navigator.clipboard.writeText(addr);
@@ -2575,7 +2746,18 @@ export default function InboundPosteingang({
     }
   };
 
-  // Wenn weder Postfächer noch E-Mails (inkl. Ruhe-Puffer & Junk) für diesen Account existieren, dezent ausblenden
+  // Stufe 6.5a: Live-Zähler an das Start-Menü in AktenCockpit.jsx melden
+  useEffect(() => {
+    if (typeof onCountsChange === 'function') {
+      onCountsChange({
+        openTotal: effectiveGlobalOpenTotal,
+        unreadNeu: effectiveNeuCount
+      });
+    }
+  }, [effectiveGlobalOpenTotal, effectiveNeuCount, onCountsChange]);
+
+  // Wenn weder Postfächer noch E-Mails (inkl. Ruhe-Puffer & Junk) für diesen Account existieren:
+  // Im eigenständigen Modus dezent ausblenden; bei aktivem Start-Menü-Klick sauberen Leer-Hinweis zeigen
   if (
     mailboxes.length === 0 &&
     openEmails.length === 0 &&
@@ -2586,7 +2768,49 @@ export default function InboundPosteingang({
     globalJunkTotal === 0 &&
     heldCount === 0
   ) {
-    return null;
+    if (!isExternallyControlled) {
+      return null;
+    }
+    return (
+      <div
+        data-help="akten_inbound_posteingang"
+        style={{
+          background: theme.cardBg,
+          borderRadius: '12px',
+          border: `1px solid ${theme.border}`,
+          padding: '16px 20px',
+          width: '100%',
+          boxSizing: 'border-box',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '10px'
+        }}
+      >
+        <span style={{ fontSize: '13px', color: theme.textMuted }}>
+          Aktuell sind für dieses Konto noch keine E-Mail-Postfächer oder Eingänge vorhanden.
+        </span>
+        {typeof onRequestClose === 'function' && (
+          <button
+            type="button"
+            onClick={onRequestClose}
+            style={{
+              background: 'transparent',
+              color: theme.textMain,
+              border: `1px solid ${theme.border}`,
+              borderRadius: '6px',
+              padding: '5px 11px',
+              fontSize: '12px',
+              fontWeight: 800,
+              cursor: 'pointer'
+            }}
+          >
+            Zuklappen ▲
+          </button>
+        )}
+      </div>
+    );
   }
 
   const hasNewUnread = effectiveNeuCount > 0;
@@ -2630,7 +2854,7 @@ export default function InboundPosteingang({
         }}
       >
         <div
-          onClick={() => setIsOpen((prev) => !prev)}
+          onClick={handleToggleOpenPanel}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -2849,11 +3073,11 @@ export default function InboundPosteingang({
 
           <button
             type="button"
-            onClick={() => setIsOpen((prev) => !prev)}
+            onClick={handleToggleOpenPanel}
             style={{
-              background: isOpen ? 'transparent' : theme.accent,
-              color: isOpen ? theme.textMain : btnTextColor,
-              border: `1px solid ${isOpen ? theme.border : theme.accent}`,
+              background: effectiveIsOpen ? 'transparent' : theme.accent,
+              color: effectiveIsOpen ? theme.textMain : btnTextColor,
+              border: `1px solid ${effectiveIsOpen ? theme.border : theme.accent}`,
               borderRadius: '6px',
               padding: '6px 12px',
               fontSize: '12px',
@@ -2861,7 +3085,7 @@ export default function InboundPosteingang({
               cursor: 'pointer'
             }}
           >
-            {isOpen ? 'Zuklappen ▲' : `Posteingang öffnen (${effectiveGlobalOpenTotal}) ▼`}
+            {effectiveIsOpen ? 'Zuklappen ▲' : `Posteingang öffnen (${effectiveGlobalOpenTotal}) ▼`}
           </button>
         </div>
       </div>
@@ -2959,7 +3183,7 @@ export default function InboundPosteingang({
       )}
 
       {/* AUFGEKLAPPTE POSTEINGANGS-LISTE */}
-      {isOpen && (
+      {effectiveIsOpen && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '4px' }}>
           <div
             style={{
@@ -3036,13 +3260,7 @@ export default function InboundPosteingang({
             )}
           </div>
 
-          {/* STUFE 5.6: ZUSTÄNDIGKEITS- & URLAUBSLEISTE FÜR DIE MANAGERCOCKPIT-BRÜCKE */}
-          <InboundBridgeHeaderBar
-            theme={theme}
-            bridgeContext={bridgeContext}
-            routingDefaults={routingDefaults}
-            onChangeRoutingDefaults={handleChangeRoutingDefaults}
-          />
+
 
           {/* STUFE 5.2: SCHNELLFILTER-LEISTE & EDITOR FÜR EIGENE MANDANTEN-LABELS */}
           <InboundLabelFilterBar
@@ -3243,6 +3461,7 @@ export default function InboundPosteingang({
                           <InboundEmailHandoffBadges
                             mail={mail}
                             bridgeContext={bridgeContext}
+                            theme={theme}
                           />
                         </div>
 
@@ -3258,7 +3477,7 @@ export default function InboundPosteingang({
                           {' • '}An: <span style={{ fontFamily: 'monospace' }}>{mail.to_address}</span>
                         </div>
 
-                        {/* STUFE 5.2 + 5.6: LABEL-CHIPS & 1-KLICK-LABEL-PICKER (BEI "RECHNUNG" MIT AUTO-BRÜCKE!) */}
+                        {/* STUFE 5.2 + 6.5a: LABEL-CHIPS & 1-KLICK-LABEL-PICKER (MARKIERT NUR – KEINE AUTO-BUCHUNG) */}
                         <InboundEmailLabelRow
                           mail={mail}
                           theme={theme}
@@ -3305,6 +3524,7 @@ export default function InboundPosteingang({
                         <button
                           type="button"
                           onClick={() => setExpandedPreviewId(isExpanded ? null : mail.id)}
+                          title="Nachrichtentext dieser E-Mail direkt hier im Posteingang ein- oder ausblenden (0 KI-Scans)"
                           style={{
                             background: 'transparent',
                             color: theme.textMain,
@@ -3318,6 +3538,54 @@ export default function InboundPosteingang({
                         >
                           {isExpanded ? 'Vorschau schließen' : 'Vorschau'}
                         </button>
+
+                        {!isJunkMail && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={Boolean(processingId) || Boolean(mailBridgeBusy) || isSendingQuickMail}
+                              onClick={() => handleOpenQuickCompose(mail, 'reply')}
+                              title="Direkt per E-Mail an den Absender antworten – ohne eine Akte anlegen zu müssen"
+                              style={{
+                                background:
+                                  composeState?.mailId === mail.id && composeState?.mode === 'reply'
+                                    ? theme.accentSoft || theme.cardBg
+                                    : 'transparent',
+                                color: theme.accent,
+                                border: `1px solid ${theme.accent}`,
+                                borderRadius: '6px',
+                                padding: '7px 10px',
+                                fontSize: '12px',
+                                fontWeight: 'bold',
+                                cursor: 'pointer'
+                              }}
+                            >
+                              Antworten
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={Boolean(processingId) || Boolean(mailBridgeBusy) || isSendingQuickMail}
+                              onClick={() => handleOpenQuickCompose(mail, 'forward')}
+                              title="Diese E-Mail direkt ins Postfach eines Mitarbeiters oder Empfängers weiterleiten (optional mit kurzer Anweisung)"
+                              style={{
+                                background:
+                                  composeState?.mailId === mail.id && composeState?.mode === 'forward'
+                                    ? theme.accentSoft || theme.cardBg
+                                    : 'transparent',
+                                color: theme.textMain,
+                                border: `1px solid ${theme.border}`,
+                                borderRadius: '6px',
+                                padding: '7px 10px',
+                                fontSize: '12px',
+                                fontWeight: 'bold',
+                                cursor: 'pointer'
+                              }}
+                            >
+                              Weiterleiten
+                            </button>
+                          </>
+                        )}
 
                         {activeViewTab === 'junk' ? (
                           <InboundJunkRestoreActions
@@ -3348,7 +3616,7 @@ export default function InboundPosteingang({
                                 gap: '6px',
                                 opacity: processingId && !isThisProcessing ? 0.6 : 1
                               }}
-                              title="Schwärzt sensible Stammdaten lokal im Browser, prüft E-Mail & PDF-Anhänge per KI und füllt die Akten-Maske aus"
+                              title="Schwärzt sensible Stammdaten lokal im Browser, prüft E-Mail & PDF-Anhänge per KI, speichert den .md-Zwilling und füllt die Akten-Maske vor (erst mit „+ In Akte abheften“ gespeichert)"
                             >
                               <Icon name="brain" size={14} />
                               <span>
@@ -3370,7 +3638,7 @@ export default function InboundPosteingang({
                                 fontWeight: 'bold',
                                 cursor: 'pointer'
                               }}
-                              title="Ohne KI-Aufruf direkt 1:1 in die Akten-Maske übernehmen"
+                              title="Lädt die E-Mail ohne KI-Aufruf (0 KI-Scans) direkt in die Akten-Maske und erkennt Bestandsakten regelbasiert"
                             >
                               Ohne KI laden
                             </button>
@@ -3389,7 +3657,7 @@ export default function InboundPosteingang({
                                   fontWeight: 800,
                                   cursor: 'pointer'
                                 }}
-                                title="Manuell als erledigt/übernommen abhaken"
+                                title="Markiert die E-Mail als erledigt / übernommen und verschiebt sie ins Archiv (jederzeit wiederherstellbar)"
                               >
                                 ✓ Erledigt
                               </button>
@@ -3419,7 +3687,7 @@ export default function InboundPosteingang({
                                 fontWeight: 'bold',
                                 cursor: 'pointer'
                               }}
-                              title="Werbung / Unwichtiges ohne KI-Kosten verwerfen"
+                              title="Verschiebt unwichtige E-Mails ohne KI-Kosten in „Übernommen / Verworfen“ – wird NICHT endgültig gelöscht und ist jederzeit wiederherstellbar"
                             >
                               Verwerfen
                             </button>
@@ -3428,6 +3696,7 @@ export default function InboundPosteingang({
                           <button
                             type="button"
                             onClick={() => handleStatusChange(mail, 'neu')}
+                            title="Legt diese E-Mail wieder als offen in den aktiven Posteingang zurück"
                             style={{
                               background: 'transparent',
                               color: theme.accent,
@@ -3445,7 +3714,191 @@ export default function InboundPosteingang({
                       </div>
                     </div>
 
-                    {/* STUFE 5.6: DIREKTE 1-KLICK-KORRESPONDENZ-ÜBERGABE ANS MANAGERCOCKPIT */}
+                    {/* STUFE 6.5a: INLINE-COMPOSER FÜR DIREKT-ANTWORT & MITARBEITER-WEITERLEITUNG */}
+                    {composeState && composeState.mailId === mail.id && (
+                      <div
+                        style={{
+                          marginTop: '4px',
+                          padding: '12px 14px',
+                          borderRadius: '8px',
+                          background: theme.cardBg,
+                          border: `1.5px solid ${theme.accent}`,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '8px'
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                          <strong style={{ fontSize: '12.5px', color: theme.accent }}>
+                            {composeState.mode === 'forward'
+                              ? 'E-Mail direkt an Mitarbeiter / Empfänger weiterleiten'
+                              : 'Direkt auf E-Mail antworten (ohne Aktenanlage)'}
+                          </strong>
+                          <button
+                            type="button"
+                            onClick={() => setComposeState(null)}
+                            style={{
+                              background: 'transparent',
+                              border: 'none',
+                              color: theme.textMuted,
+                              cursor: 'pointer',
+                              fontSize: '12px',
+                              fontWeight: 700
+                            }}
+                          >
+                            ✕ Schließen
+                          </button>
+                        </div>
+
+                        {composeState.mode === 'forward' && getForwardQuickTargets(mail).length > 0 && (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px', fontSize: '11.5px' }}>
+                            <span style={{ color: theme.textMuted, fontWeight: 700 }}>Schnellauswahl:</span>
+                            {getForwardQuickTargets(mail).map((qt) => (
+                              <button
+                                key={qt.email}
+                                type="button"
+                                onClick={() => setComposeState((prev) => (prev ? { ...prev, to: qt.email } : prev))}
+                                style={{
+                                  background:
+                                    String(composeState.to || '').trim().toLowerCase() === qt.email.toLowerCase()
+                                      ? theme.accentSoft || theme.inputBg
+                                      : theme.inputBg,
+                                  color: theme.textMain,
+                                  border: `1px solid ${theme.border}`,
+                                  borderRadius: '999px',
+                                  padding: '2px 9px',
+                                  fontSize: '11px',
+                                  fontWeight: 700,
+                                  cursor: 'pointer'
+                                }}
+                              >
+                                {qt.label}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '8px' }}>
+                          <input
+                            type="email"
+                            value={composeState.to}
+                            onChange={(e) =>
+                              setComposeState((prev) => (prev ? { ...prev, to: e.target.value } : prev))
+                            }
+                            placeholder={
+                              composeState.mode === 'forward'
+                                ? 'Empfänger-E-Mail (z. B. mitarbeiter@firma.de)...'
+                                : 'Antwort an...'
+                            }
+                            style={{
+                              background: theme.inputBg,
+                              color: theme.textMain,
+                              border: `1px solid ${theme.border}`,
+                              borderRadius: '6px',
+                              padding: '7px 10px',
+                              fontSize: '12.5px'
+                            }}
+                          />
+                          <input
+                            type="text"
+                            value={composeState.subject}
+                            onChange={(e) =>
+                              setComposeState((prev) => (prev ? { ...prev, subject: e.target.value } : prev))
+                            }
+                            placeholder="Betreff..."
+                            style={{
+                              background: theme.inputBg,
+                              color: theme.textMain,
+                              border: `1px solid ${theme.border}`,
+                              borderRadius: '6px',
+                              padding: '7px 10px',
+                              fontSize: '12.5px'
+                            }}
+                          />
+                        </div>
+
+                        <textarea
+                          rows={4}
+                          value={composeState.body}
+                          onChange={(e) =>
+                            setComposeState((prev) => (prev ? { ...prev, body: e.target.value } : prev))
+                          }
+                          placeholder={
+                            composeState.mode === 'forward'
+                              ? 'Kurze Arbeitsanweisung / Info für den Mitarbeiter (Original-E-Mail wird automatisch angehängt)...'
+                              : 'Deine Antwort eingeben...'
+                          }
+                          style={{
+                            background: theme.inputBg,
+                            color: theme.textMain,
+                            border: `1px solid ${theme.border}`,
+                            borderRadius: '6px',
+                            padding: '8px 10px',
+                            fontSize: '12.5px',
+                            fontFamily: 'inherit',
+                            resize: 'vertical'
+                          }}
+                        />
+
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '11.5px', color: theme.textMuted, cursor: 'pointer' }}>
+                            <input
+                              type="checkbox"
+                              checked={Boolean(composeState.archiveAfterSend)}
+                              onChange={(e) =>
+                                setComposeState((prev) =>
+                                  prev ? { ...prev, archiveAfterSend: e.target.checked } : prev
+                                )
+                              }
+                            />
+                            <span>E-Mail nach dem Versand als erledigt archivieren</span>
+                          </label>
+
+                          <div style={{ display: 'inline-flex', gap: '8px', alignItems: 'center' }}>
+                            <button
+                              type="button"
+                              disabled={isSendingQuickMail}
+                              onClick={() => setComposeState(null)}
+                              style={{
+                                background: 'transparent',
+                                color: theme.textMuted,
+                                border: `1px solid ${theme.border}`,
+                                borderRadius: '6px',
+                                padding: '6px 11px',
+                                fontSize: '12px',
+                                fontWeight: 700,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              Abbrechen
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSendingQuickMail}
+                              onClick={() => handleSendQuickMail(mail)}
+                              style={{
+                                background: theme.accent,
+                                color: btnTextColor,
+                                border: 'none',
+                                borderRadius: '6px',
+                                padding: '6px 14px',
+                                fontSize: '12px',
+                                fontWeight: 800,
+                                cursor: isSendingQuickMail ? 'wait' : 'pointer'
+                              }}
+                            >
+                              {isSendingQuickMail
+                                ? 'Sende...'
+                                : composeState.mode === 'forward'
+                                  ? 'Jetzt weiterleiten'
+                                  : 'Antwort senden'}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* STUFE 5.6 + 6.5a: EXPLIZITE ÜBERGABE ANS MANAGERCOCKPIT (AUFGABE / RECHNUNG) */}
                     {bridgeContext?.enabled && !isJunkMail && (
                       <div
                         style={{
@@ -3459,14 +3912,13 @@ export default function InboundPosteingang({
                         }}
                       >
                         <span style={{ fontSize: '11px', color: theme.textMuted, fontWeight: 600 }}>
-                          1-Klick-Brücke Managercockpit (Tipp: Auch Klick auf Label „Rechnung“ übergibt automatisch):
+                          Übergabe ins Managercockpit (Zuständigkeit wird direkt im Managercockpit geregelt):
                         </span>
 
                         <InboundEmailBridgeActions
                           mail={mail}
                           theme={theme}
                           bridgeContext={bridgeContext}
-                          routingDefaults={routingDefaults}
                           mailOverride={mailBridgeOverrides[mail.id] || null}
                           onChangeMailOverride={handleChangeMailBridgeOverride}
                           onHandoffToTask={handleHandoffToTask}
