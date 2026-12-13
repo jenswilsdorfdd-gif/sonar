@@ -46,7 +46,9 @@ export default function AktenCockpit({
   globalUrlText,
   setGlobalUrlText,
   viewMode = 'akten',
-  setActiveTab
+  setActiveTab,
+  activeStartPanel = null,
+  setActiveStartPanel
 }) {
   const OWNER_USER_ID = PRIMARY_OWNER_USER_ID;
   const isPrimaryOwner = isPrimaryOwnerSession(session);
@@ -135,9 +137,23 @@ export default function AktenCockpit({
   const [fokussierterHistId, setFokussierterHistId] = useState(null);
 
   const [openMenuId, setOpenMenuId] = useState(null);
-  // Stufe 6.4a: Auf der Tages-Startseite sind auflaufende Fristen direkt sichtbar; in der entschlackten Aktenverwaltung ist die Aktenliste direkt geöffnet
-  const [isAlarmsOpen, setIsAlarmsOpen] = useState(true);
   const [isAktenListeOpen, setIsAktenListeOpen] = useState(true);
+
+  // --- STUFE 6.5a: EXKLUSIV-TOGGLE FÜR STARTSEITE ('scanner' | 'posteingang' | 'fristen' | 'schnellanalyse' | null) ---
+  const [localStartPanel, setLocalStartPanel] = useState(null);
+  const effectiveStartPanel =
+    typeof setActiveStartPanel === 'function' ? activeStartPanel : localStartPanel;
+  const setStartPanel = (nextVal) => {
+    if (typeof setActiveStartPanel === 'function') {
+      setActiveStartPanel(nextVal);
+    } else {
+      setLocalStartPanel(nextVal);
+    }
+  };
+  const toggleStartPanel = (panelKey) => {
+    setStartPanel((prev) => (prev === panelKey ? null : panelKey));
+  };
+  const [inboundBadgeCounts, setInboundBadgeCounts] = useState({ openTotal: 0, unreadNeu: 0 });
 
   const [isWarRoomOpen, setIsWarRoomOpen] = useState(false);
   const [activeWarRoomDossier, setActiveWarRoomDossier] = useState(null);
@@ -148,18 +164,6 @@ export default function AktenCockpit({
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [showOwnerJsonBox, setShowOwnerJsonBox] = useState(false);
 
-  // --- STUFE 6.4b: SCANNER-ERSTEINRICHTUNG AUSBLENDEN + SCHNELL-ANALYSE DIREKT AUF DER STARTSEITE ---
-  const scannerSetupStorageKey = `sonar_scanner_setup_done_${session?.user?.id || 'anon'}`;
-  const [scannerSetupDone, setScannerSetupDone] = useState(() => {
-    if (typeof window === 'undefined') return false;
-    try {
-      return window.localStorage.getItem(`sonar_scanner_setup_done_${session?.user?.id || 'anon'}`) === '1';
-    } catch {
-      return false;
-    }
-  });
-  const [showScannerSetupBox, setShowScannerSetupBox] = useState(false);
-
   const [quickFile, setQuickFile] = useState(null);
   const [quickLoading, setQuickLoading] = useState(false);
   const [quickStatus, setQuickStatus] = useState('');
@@ -168,18 +172,6 @@ export default function AktenCockpit({
   const [analyseDirectFile, setAnalyseDirectFile] = useState(null);
   const [analyseDirectLoading, setAnalyseDirectLoading] = useState(false);
   const [analyseDirectStatus, setAnalyseDirectStatus] = useState('');
-
-  const handleMarkScannerSetupDone = (doneFlag) => {
-    setScannerSetupDone(doneFlag);
-    setShowScannerSetupBox(!doneFlag);
-    try {
-      if (doneFlag) {
-        window.localStorage.setItem(scannerSetupStorageKey, '1');
-      } else {
-        window.localStorage.removeItem(scannerSetupStorageKey);
-      }
-    } catch {}
-  };
 
   // Schnell-Analyse direkt auf der Startseite (ohne Zwangssprung nach AKTEN)
   const handleRunQuickAnalysis = async () => {
@@ -1326,13 +1318,6 @@ export default function AktenCockpit({
     return { total, acute };
   })();
 
-  const todayFormatted = new Intl.DateTimeFormat('de-DE', {
-    weekday: 'long',
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric'
-  }).format(new Date());
-
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', minWidth: 0 }}>
       <AktenModals
@@ -1375,174 +1360,183 @@ export default function AktenCockpit({
       />
 
       {/* ========================================================================
-          STUFE 6.4a/6.4b: VORGESCHALTETE TAGES-STARTSEITE ('start')
-          Bleibt per display:none gemountet, damit der aktive Scanner-Ordner-Watcher
-          (LocalScannerBridge) beim Wechsel nach AKTEN/ANALYSE niemals seine Verbindung verliert.
+          STUFE 6.5a: CLEANES START-MENÜ MIT EXKLUSIV-TOGGLE ('start')
+          Struktur: Top-Menü (inkl. Scanner Setup) → Modul-Menü → Overall-Suche →
+          Start-Menü (Posteingang – Fristen – Schnellanalyse).
+          Erst nach Klick erscheint der jeweilige Bereich (und nur der).
+          Beim Zuklappen wird er komplett ausgeblendet; Hintergrund-Listener
+          (LocalScannerBridge & InboundPosteingang) bleiben per display:none gemountet.
          ======================================================================== */}
       <div
         style={{
           display: isStartView ? 'flex' : 'none',
           flexDirection: 'column',
-          gap: '20px',
+          gap: '16px',
           minWidth: 0
         }}
       >
-        {/* --- KOMPAKTE TAGES-KOPFZEILE --- */}
+        {/* --- 4. START-MENÜ: POSTEINGANG – FRISTEN – SCHNELLANALYSE (EXKLUSIV-TOGGLE) --- */}
         <section
-          aria-label="Tages-Startseite Übersicht"
+          aria-label="Start-Menü"
           data-help="start_tagesuebersicht"
           style={{
-            ...panelStyle,
-            padding: '18px 20px',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: '14px',
-            border: `1px solid ${theme.border}`
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+            gap: '12px',
+            width: '100%'
           }}
         >
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', textAlign: 'left', minWidth: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              <Icon name="signal" size={18} style={{ color: theme.accent, flexShrink: 0 }} />
-              <h2 style={{ margin: 0, fontSize: '17px', fontWeight: 800, color: theme.textMain }}>
-                Tages-Startseite &amp; Dokumenten-Eingang
-              </h2>
-              <span style={{ fontSize: '12px', color: theme.textMuted, fontWeight: 600 }}>
-                {todayFormatted}
-              </span>
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                onClick={() => {
-                  setIsAlarmsOpen(true);
-                  setTimeout(() => {
-                    alarmsWrapperRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                  }, 60);
-                }}
-                style={{
-                  background: alarmHeaderStats.acute > 0 ? '#DC2626' : theme.inputBg,
-                  color: alarmHeaderStats.acute > 0 ? '#FFFFFF' : (alarmHeaderStats.total > 0 ? theme.complianceAccent : theme.textMuted),
-                  border: `1px solid ${alarmHeaderStats.acute > 0 ? '#DC2626' : (alarmHeaderStats.total > 0 ? theme.complianceAccent : theme.border)}`,
-                  borderRadius: '999px',
-                  padding: '5px 12px',
-                  fontSize: '12px',
-                  fontWeight: 800,
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px'
-                }}
+          {/* BUTTON 1: POSTEINGANG */}
+          <button
+            type="button"
+            aria-expanded={effectiveStartPanel === 'posteingang'}
+            onClick={() => toggleStartPanel('posteingang')}
+            style={{
+              background: effectiveStartPanel === 'posteingang' ? theme.accentSoft : theme.cardBg,
+              color: effectiveStartPanel === 'posteingang' ? (isDarkMode ? '#E8ECF2' : theme.accent) : theme.textMain,
+              border: effectiveStartPanel === 'posteingang' ? `2px solid ${theme.accent}` : `1px solid ${theme.border}`,
+              borderRadius: '12px',
+              padding: '15px 18px',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '10px',
+              fontSize: '14.5px',
+              fontWeight: 800,
+              textAlign: 'left',
+              transition: 'background-color 0.15s ease, border-color 0.15s ease'
+            }}
+            title="E-Mail-Posteingang ein- oder ausblenden"
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '10px' }}>
+              <svg
+                width="19"
+                height="19"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.1"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                style={{ color: theme.accent, flexShrink: 0 }}
               >
-                <Icon name="alert" size={13} />
-                <span>
-                  {alarmHeaderStats.total === 0
-                    ? 'Keine fälligen Fristen'
-                    : alarmHeaderStats.acute > 0
-                      ? `${alarmHeaderStats.total} Fristen/Alarme (${alarmHeaderStats.acute} akut)`
-                      : `${alarmHeaderStats.total} anstehende Fristen/Alarme`}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={goToAktenTab}
-                style={{
-                  background: theme.inputBg,
-                  color: theme.textMain,
-                  border: `1px solid ${theme.border}`,
-                  borderRadius: '999px',
-                  padding: '5px 12px',
-                  fontSize: '12px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px'
-                }}
-              >
-                <Icon name="cabinet" size={13} style={{ color: theme.accent }} />
-                <span>{offeneAktenCount} offene Akten</span>
-              </button>
-
-              {hasActiveFormPayload && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsFormOpen(true);
-                    goToAktenTab();
-                  }}
+                <rect x="2" y="4" width="20" height="16" rx="2" />
+                <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
+              </svg>
+              <span>Posteingang</span>
+            </span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+              {inboundBadgeCounts.openTotal > 0 && (
+                <span
                   style={{
-                    background: theme.accentSoft || theme.inputBg,
-                    color: theme.accent,
-                    border: `1px solid ${theme.accent}`,
+                    background: inboundBadgeCounts.unreadNeu > 0 ? theme.accent : theme.inputBg,
+                    color: inboundBadgeCounts.unreadNeu > 0 ? btnTextColor : theme.textMuted,
+                    border: inboundBadgeCounts.unreadNeu > 0 ? 'none' : `1px solid ${theme.border}`,
                     borderRadius: '999px',
-                    padding: '5px 12px',
-                    fontSize: '12px',
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px'
+                    padding: '2px 9px',
+                    fontSize: '11.5px',
+                    fontWeight: 800
                   }}
                 >
-                  <Icon name="folder" size={13} />
-                  <span>Vorgang in AKTEN weiterbearbeiten →</span>
-                </button>
+                  {inboundBadgeCounts.openTotal}
+                </span>
               )}
-            </div>
-          </div>
+              <span style={{ fontSize: '11px', color: theme.textMuted }}>
+                {effectiveStartPanel === 'posteingang' ? '▲' : '▼'}
+              </span>
+            </span>
+          </button>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              onClick={() => {
-                setIsFormOpen(true);
-                goToAktenTab();
-              }}
-              style={{
-                background: theme.accent,
-                color: btnTextColor,
-                border: `1px solid ${theme.accent}`,
-                borderRadius: '8px',
-                padding: '9px 14px',
-                fontSize: '13px',
-                fontWeight: 800,
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px'
-              }}
-            >
-              <Icon name="folder" size={15} />
-              <span>{hasActiveFormPayload ? 'Vorgang weiterbearbeiten' : '+ Neuer Vorgang'}</span>
-            </button>
+          {/* BUTTON 2: FRISTEN */}
+          <button
+            type="button"
+            aria-expanded={effectiveStartPanel === 'fristen'}
+            onClick={() => toggleStartPanel('fristen')}
+            style={{
+              background: effectiveStartPanel === 'fristen' ? theme.accentSoft : theme.cardBg,
+              color: effectiveStartPanel === 'fristen' ? (isDarkMode ? '#E8ECF2' : theme.accent) : theme.textMain,
+              border: effectiveStartPanel === 'fristen' ? `2px solid ${theme.accent}` : `1px solid ${theme.border}`,
+              borderRadius: '12px',
+              padding: '15px 18px',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '10px',
+              fontSize: '14.5px',
+              fontWeight: 800,
+              textAlign: 'left',
+              transition: 'background-color 0.15s ease, border-color 0.15s ease'
+            }}
+            title="Fristen, Wiedervorlagen & Compliance-Alarme ein- oder ausblenden"
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '10px' }}>
+              <Icon
+                name="alert"
+                size={19}
+                style={{
+                  color: alarmHeaderStats.acute > 0 ? '#DC2626' : theme.accent,
+                  flexShrink: 0
+                }}
+              />
+              <span>Fristen</span>
+            </span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+              {alarmHeaderStats.total > 0 && (
+                <span
+                  style={{
+                    background: alarmHeaderStats.acute > 0 ? '#DC2626' : theme.hintBg,
+                    color: alarmHeaderStats.acute > 0 ? '#FFFFFF' : theme.complianceAccent,
+                    border: alarmHeaderStats.acute > 0 ? 'none' : `1px solid ${theme.complianceAccent}`,
+                    borderRadius: '999px',
+                    padding: '2px 9px',
+                    fontSize: '11.5px',
+                    fontWeight: 800
+                  }}
+                >
+                  {alarmHeaderStats.acute > 0
+                    ? `${alarmHeaderStats.total} (${alarmHeaderStats.acute} akut)`
+                    : alarmHeaderStats.total}
+                </span>
+              )}
+              <span style={{ fontSize: '11px', color: theme.textMuted }}>
+                {effectiveStartPanel === 'fristen' ? '▲' : '▼'}
+              </span>
+            </span>
+          </button>
 
-
-
-            <button
-              type="button"
-              onClick={goToAktenTab}
-              style={{
-                background: theme.cardBg,
-                color: theme.textMain,
-                border: `1px solid ${theme.border}`,
-                borderRadius: '8px',
-                padding: '9px 14px',
-                fontSize: '13px',
-                fontWeight: 700,
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px'
-              }}
-            >
-              <Icon name="cabinet" size={15} style={{ color: theme.accent }} />
-              <span>Zur Aktenverwaltung →</span>
-            </button>
-          </div>
+          {/* BUTTON 3: SCHNELLANALYSE */}
+          <button
+            type="button"
+            aria-expanded={effectiveStartPanel === 'schnellanalyse'}
+            onClick={() => toggleStartPanel('schnellanalyse')}
+            style={{
+              background: effectiveStartPanel === 'schnellanalyse' ? orangeAccent : orangeSoftBg,
+              color: effectiveStartPanel === 'schnellanalyse' ? '#FFFFFF' : orangeAccent,
+              border: `1.5px solid ${orangeAccent}`,
+              borderRadius: '12px',
+              padding: '15px 18px',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '10px',
+              fontSize: '14.5px',
+              fontWeight: 800,
+              textAlign: 'left',
+              transition: 'background-color 0.15s ease, border-color 0.15s ease'
+            }}
+            title="Schnellanalyse & Dokumenten-Upload ein- oder ausblenden"
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '10px' }}>
+              <Icon name="brain" size={19} style={{ flexShrink: 0 }} />
+              <span>Schnellanalyse</span>
+            </span>
+            <span style={{ fontSize: '11px', opacity: 0.9 }}>
+              {effectiveStartPanel === 'schnellanalyse' ? '▲' : '▼'}
+            </span>
+          </button>
         </section>
 
         {/* --- SUCH-HINWEIS AUF DER STARTSEITE, WENN OBEN EIN SUCHBEGRIFF AKTIV IST --- */}
@@ -1587,181 +1581,169 @@ export default function AktenCockpit({
           </div>
         )}
 
-        {/* --- MANDANTENFÄHIGER E-MAIL-POSTEINGANG (STÜCK-FÜR-STÜCK-PRÜFUNG MIT LOKALER KI-SCHWÄRZUNG) --- */}
-        <InboundPosteingang
-          session={session}
-          theme={theme}
-          btnTextColor={btnTextColor}
-          mandanten={mandanten}
-          gegnerListe={gegnerListe}
-          showToast={showToast}
-          activeInboundEmailId={activeInboundEmailId}
-          onImportInboundPayload={handleImportInboundPayload}
-        />
-
-        {/* --- KOMPAKTE DOKUMENTEN-ERFASSUNGSLEISTE & SCANNER-HEIMAT (SAAS-CLEAN OHNE JSON-BOX FÜR TESTER/MANDANTEN) --- */}
+        {/* --- EXKLUSIV-BEREICH 1: SCANNER SETUP (ÜBER TOP-MENÜ „SCANNER SETUP“ GESTEUERT; BLEIBT GEMOUNTET) --- */}
         <div
-          data-help="akten_web_scanner"
+          data-help="akten_scanner_setup"
           style={{
             ...panelStyle,
             margin: 0,
             padding: '16px 20px',
-            display: 'flex',
+            display: effectiveStartPanel === 'scanner' ? 'flex' : 'none',
             flexDirection: 'column',
             gap: '12px',
-            border: `1px solid ${theme.border}`
+            border: `1.5px solid ${theme.accent}`
           }}
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-            <label style={{ ...labelStyle, color: theme.accent, display: 'flex', alignItems: 'center', gap: '8px', margin: 0, fontSize: '13px' }}>
-              <Icon name="file" size={16} /> DOKUMENT HOCHLADEN &amp; AUTOMATISCH ERFASSEN (PDF / MD)
-            </label>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                onClick={() => setShowScannerSetupBox((prev) => !prev)}
-                style={{
-                  background: showScannerSetupBox ? theme.inputBg : 'transparent',
-                  color: scannerSetupDone ? theme.accent : theme.textMuted,
-                  border: `1px dashed ${scannerSetupDone || showScannerSetupBox ? theme.accent : theme.border}`,
-                  borderRadius: '6px',
-                  padding: '6px 10px',
-                  fontSize: '11.5px',
-                  fontWeight: 'bold',
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '5px'
-                }}
-                title="Lokale Scanner-Anbindung einrichten oder verwalten"
-              >
-                <Icon name={scannerSetupDone ? 'check' : 'folder'} size={13} />
-                <span>
-                  {showScannerSetupBox
-                    ? 'Scanner-Setup schließen'
-                    : scannerSetupDone
-                      ? 'Scanner eingerichtet'
-                      : 'Scanner einrichten'}
-                </span>
-              </button>
-
-              {hasFullAccess && (
-                <button
-                  type="button"
-                  onClick={() => setShowOwnerJsonBox((prev) => !prev)}
-                  style={{
-                    background: 'transparent',
-                    color: theme.textMuted,
-                    border: `1px dashed ${theme.border}`,
-                    borderRadius: '6px',
-                    padding: '6px 10px',
-                    fontSize: '11.5px',
-                    fontWeight: 'bold',
-                    cursor: 'pointer'
-                  }}
-                  title="Externen JSON-Import ein-/ausblenden (exklusiv für Vollzugänge)"
-                >
-                  {showOwnerJsonBox ? 'JSON-Import schließen' : 'JSON-Import'}
-                </button>
-              )}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <Icon name="folder" size={17} style={{ color: theme.accent }} />
+              <strong style={{ fontSize: '14px', color: theme.textMain }}>
+                Scanner Setup (Scannereinrichtung &amp; Ordner-Überwachung)
+              </strong>
             </div>
+            <button
+              type="button"
+              onClick={() => setStartPanel(null)}
+              style={{
+                background: 'transparent',
+                color: theme.textMain,
+                border: `1px solid ${theme.border}`,
+                borderRadius: '6px',
+                padding: '5px 11px',
+                fontSize: '12px',
+                fontWeight: 800,
+                cursor: 'pointer'
+              }}
+            >
+              Zuklappen ▲
+            </button>
           </div>
 
-          <input
-            id="datei-upload-manuell"
-            type="file"
-            multiple
-            disabled={webScanLaedt}
-            onChange={(e) => {
-              const chosen = Array.from(e.target.files || []);
-              setDateien(chosen);
+          <LocalScannerBridge
+            theme={theme}
+            btnTextColor={btnTextColor}
+            isBusy={webScanLaedt || laedt}
+            hasActiveFormPayload={hasActiveFormPayload}
+            hasFullAccess={hasFullAccess}
+            onDetectedFile={async (pdfFile) => {
+              setIsFormOpen(true);
+              await handleWebScannerIngest([pdfFile]);
+              goToAktenTab();
             }}
-            style={{ ...inputStyle, border: `1px dashed ${theme.accent}`, cursor: 'pointer', padding: '10px', fontSize: '13px', transition: 'border-color 0.2s ease' }}
+            showToast={showToast}
           />
+        </div>
 
-          {dateien.length > 0 && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              <span style={{ fontSize: '13px', color: theme.accent, fontWeight: 'bold' }}>
-                <Icon name="folder" size={12} /> {dateien.length} Datei(en) gewählt ({dateien.map((d) => d.name).join(', ')})
-              </span>
-              <button
-                type="button"
-                disabled={webScanLaedt}
-                onClick={async () => {
-                  setIsFormOpen(true);
-                  await handleWebScannerIngest(dateien);
-                  goToAktenTab();
-                }}
-                style={{
-                  background: theme.accent,
-                  color: btnTextColor,
-                  border: 'none',
-                  borderRadius: '6px',
-                  padding: '10px 14px',
-                  fontSize: '13px',
-                  fontWeight: 'bold',
-                  cursor: webScanLaedt ? 'wait' : 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '8px'
-                }}
-              >
-                <Icon name="brain" size={16} />
-                <span>{webScanLaedt ? webScanStatus : 'Dokument per KI auslesen & Akte öffnen'}</span>
-              </button>
-            </div>
-          )}
+        {/* --- EXKLUSIV-BEREICH 2: POSTEINGANG (BLEIBT PER DISPLAY:NONE FÜR ECHTZEIT-ZÄHLER GEMOUNTET) --- */}
+        <div
+          style={{
+            display: effectiveStartPanel === 'posteingang' ? 'flex' : 'none',
+            flexDirection: 'column',
+            width: '100%'
+          }}
+        >
+          <InboundPosteingang
+            session={session}
+            theme={theme}
+            btnTextColor={btnTextColor}
+            mandanten={mandanten}
+            gegnerListe={gegnerListe}
+            showToast={showToast}
+            activeInboundEmailId={activeInboundEmailId}
+            onImportInboundPayload={handleImportInboundPayload}
+            externalIsOpen={effectiveStartPanel === 'posteingang'}
+            onRequestClose={() => setStartPanel(null)}
+            onCountsChange={setInboundBadgeCounts}
+          />
+        </div>
 
-          {webScanLaedt && dateien.length === 0 && (
-            <span style={{ fontSize: '12px', color: theme.accent, fontWeight: 'bold' }}>
-              {webScanStatus}
-            </span>
-          )}
-
-          {/* --- 1-KNOPF LOKALER SCAN-ORDNER-WATCHER (BLEIBT GEMOUNTET, NACH ERSTEINRICHTUNG PER BUTTON AUFKLAPPBAR) --- */}
-          <div style={{ display: !scannerSetupDone || showScannerSetupBox ? 'flex' : 'none', flexDirection: 'column', gap: '8px' }}>
-            <LocalScannerBridge
+        {/* --- EXKLUSIV-BEREICH 3: FRISTEN (ERSCHEINT NUR BEI AKTIVEM FRISTEN-BUTTON) --- */}
+        {effectiveStartPanel === 'fristen' && (
+          <div ref={alarmsWrapperRef} data-help="akten_alarme_panel" style={{ width: '100%' }}>
+            <AktenAlarme
               theme={theme}
+              isDarkMode={isDarkMode}
               btnTextColor={btnTextColor}
-              isBusy={webScanLaedt || laedt}
-              hasActiveFormPayload={hasActiveFormPayload}
-              hasFullAccess={hasFullAccess}
-              onDetectedFile={async (pdfFile) => {
-                setIsFormOpen(true);
-                await handleWebScannerIngest([pdfFile]);
-                goToAktenTab();
+              akten={akten}
+              mandanten={mandanten}
+              isAlarmsOpen={true}
+              setIsAlarmsOpen={(val) => {
+                const next = typeof val === 'function' ? val(true) : val;
+                if (!next) setStartPanel(null);
               }}
+              openMenuId={openMenuId}
+              setOpenMenuId={setOpenMenuId}
+              handleAlarmKlick={openMaskeWithAlarm}
+              ladeVorgangInMaske={openMaskeWithVorgang}
+              handleInlineEdit={handleInlineEdit}
+              handleTerminVerschieben={handleTerminVerschieben}
+              handleNachhaken={openMaskeWithNachhaken}
+              formatDatum={formatDatum}
+              ladeDaten={ladeDaten}
               showToast={showToast}
             />
-            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-              <button
-                type="button"
-                onClick={() => handleMarkScannerSetupDone(!scannerSetupDone)}
-                style={{
-                  background: 'transparent',
-                  color: theme.textMuted,
-                  border: `1px solid ${theme.border}`,
-                  borderRadius: '6px',
-                  padding: '5px 10px',
-                  fontSize: '11.5px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '5px'
-                }}
-              >
-                <Icon name="check" size={12} style={{ color: theme.accent }} />
-                <span>
-                  {scannerSetupDone
-                    ? 'Scanner-Box wieder ausblenden'
-                    : 'Scanner-Ersteinrichtung abgeschlossen (ausblenden)'}
-                </span>
-              </button>
-            </div>
           </div>
+        )}
+
+        {/* --- EXKLUSIV-BEREICH 4: SCHNELLANALYSE & DOKUMENTEN-UPLOAD --- */}
+        {effectiveStartPanel === 'schnellanalyse' && (
+          <div
+            data-help="akten_web_scanner"
+            style={{
+              ...panelStyle,
+              margin: 0,
+              padding: '16px 20px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '14px',
+              border: `1.5px solid ${orangeAccent}`
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Icon name="brain" size={17} style={{ color: orangeAccent }} />
+                <strong style={{ fontSize: '14px', color: theme.textMain }}>
+                  Schnellanalyse &amp; Dokumenten-Upload
+                </strong>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                {hasFullAccess && (
+                  <button
+                    type="button"
+                    onClick={() => setShowOwnerJsonBox((prev) => !prev)}
+                    style={{
+                      background: 'transparent',
+                      color: theme.textMuted,
+                      border: `1px dashed ${theme.border}`,
+                      borderRadius: '6px',
+                      padding: '5px 10px',
+                      fontSize: '11.5px',
+                      fontWeight: 'bold',
+                      cursor: 'pointer'
+                    }}
+                    title="Externen JSON-Import ein-/ausblenden (exklusiv für Vollzugänge)"
+                  >
+                    {showOwnerJsonBox ? 'JSON-Import schließen' : 'JSON-Import'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setStartPanel(null)}
+                  style={{
+                    background: 'transparent',
+                    color: theme.textMain,
+                    border: `1px solid ${theme.border}`,
+                    borderRadius: '6px',
+                    padding: '5px 11px',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    cursor: 'pointer'
+                  }}
+                >
+                  Zuklappen ▲
+                </button>
+              </div>
+            </div>
 
           {/* --- STUFE 6.4b: SCHNELL-ANALYSE DIREKT AUF DER STARTSEITE (ORANGES KI-HIGHLIGHT) --- */}
           <div
@@ -2092,6 +2074,73 @@ export default function AktenCockpit({
             )}
           </div>
 
+            {/* DIREKTER DOKUMENTEN-UPLOAD IN DIE AKTEN-MASKE (PDF / MD) */}
+            <div
+              style={{
+                paddingTop: '12px',
+                borderTop: `1px dashed ${theme.border}`,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px'
+              }}
+            >
+              <label style={{ ...labelStyle, color: theme.accent, display: 'flex', alignItems: 'center', gap: '8px', margin: 0, fontSize: '12.5px' }}>
+                <Icon name="file" size={15} /> ODER DIREKT IN AKTEN-MASKE ERFASSEN (PDF / MD)
+              </label>
+
+              <input
+                id="datei-upload-manuell"
+                type="file"
+                multiple
+                disabled={webScanLaedt}
+                onChange={(e) => {
+                  const chosen = Array.from(e.target.files || []);
+                  setDateien(chosen);
+                }}
+                style={{ ...inputStyle, border: `1px dashed ${theme.accent}`, cursor: 'pointer', padding: '10px', fontSize: '13px', transition: 'border-color 0.2s ease' }}
+              />
+
+              {dateien.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <span style={{ fontSize: '13px', color: theme.accent, fontWeight: 'bold' }}>
+                    <Icon name="folder" size={12} /> {dateien.length} Datei(en) gewählt ({dateien.map((d) => d.name).join(', ')})
+                  </span>
+                  <button
+                    type="button"
+                    disabled={webScanLaedt}
+                    onClick={async () => {
+                      setIsFormOpen(true);
+                      await handleWebScannerIngest(dateien);
+                      goToAktenTab();
+                    }}
+                    style={{
+                      background: theme.accent,
+                      color: btnTextColor,
+                      border: 'none',
+                      borderRadius: '6px',
+                      padding: '10px 14px',
+                      fontSize: '13px',
+                      fontWeight: 'bold',
+                      cursor: webScanLaedt ? 'wait' : 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '8px'
+                    }}
+                  >
+                    <Icon name="brain" size={16} />
+                    <span>{webScanLaedt ? webScanStatus : 'Dokument per KI auslesen & Akte öffnen'}</span>
+                  </button>
+                </div>
+              )}
+
+              {webScanLaedt && dateien.length === 0 && (
+                <span style={{ fontSize: '12px', color: theme.accent, fontWeight: 'bold' }}>
+                  {webScanStatus}
+                </span>
+              )}
+            </div>
+
           {/* Einklappbares JSON-Feld exklusiv für Vollzugänge (Jens & Nico) */}
           {hasFullAccess && showOwnerJsonBox && (
             <div
@@ -2131,30 +2180,8 @@ export default function AktenCockpit({
               />
             </div>
           )}
-        </div>
-
-        {/* --- FRISTEN-, WIEDERVORLAGE- & UST-RADAR (HEIMAT AUF DER TAGES-STARTSEITE) --- */}
-        <div ref={alarmsWrapperRef} data-help="akten_alarme_panel" style={{ width: '100%' }}>
-          <AktenAlarme
-            theme={theme}
-            isDarkMode={isDarkMode}
-            btnTextColor={btnTextColor}
-            akten={akten}
-            mandanten={mandanten}
-            isAlarmsOpen={isAlarmsOpen}
-            setIsAlarmsOpen={setIsAlarmsOpen}
-            openMenuId={openMenuId}
-            setOpenMenuId={setOpenMenuId}
-            handleAlarmKlick={openMaskeWithAlarm}
-            ladeVorgangInMaske={openMaskeWithVorgang}
-            handleInlineEdit={handleInlineEdit}
-            handleTerminVerschieben={handleTerminVerschieben}
-            handleNachhaken={openMaskeWithNachhaken}
-            formatDatum={formatDatum}
-            ladeDaten={ladeDaten}
-            showToast={showToast}
-          />
-        </div>
+          </div>
+        )}
       </div>
 
       {/* ========================================================================
@@ -2383,7 +2410,7 @@ export default function AktenCockpit({
                 <button
                   type="button"
                   onClick={() => {
-                    setIsAlarmsOpen(true);
+                    setStartPanel('fristen');
                     goToStartTab();
                   }}
                   title="Zu den fälligen Fristen & Alarmen auf der Startseite wechseln"
@@ -2412,7 +2439,10 @@ export default function AktenCockpit({
 
               <button
                 type="button"
-                onClick={goToStartTab}
+                onClick={() => {
+                  setStartPanel('schnellanalyse');
+                  goToStartTab();
+                }}
                 style={{
                   background: theme.cardBg,
                   color: theme.textMain,
@@ -2428,7 +2458,7 @@ export default function AktenCockpit({
                 }}
               >
                 <Icon name="file" size={14} style={{ color: theme.accent }} />
-                <span>Eingang &amp; Scanner</span>
+                <span>Eingang &amp; Schnellanalyse</span>
               </button>
 
               <button
