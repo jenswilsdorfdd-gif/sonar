@@ -66,6 +66,19 @@ export default function Dashboard({ session }) {
   const [isDarkMode, setIsDarkMode] = useState(false);
   const [resetLoading, setResetLoading] = useState(false);
 
+  // --- STUFE 6.5a: EXKLUSIV-TOGGLE FÜR STARTSEITEN-BEREICHE & TOP-MENÜ SCANNER-SETUP ---
+  // Werte: null | 'scanner' | 'posteingang' | 'fristen' | 'schnellanalyse'
+  const [activeStartPanel, setActiveStartPanel] = useState(null);
+  const isScannerSetupOpen = activeTab === 'start' && activeStartPanel === 'scanner';
+  const handleToggleScannerSetup = () => {
+    if (activeTab === 'start' && activeStartPanel === 'scanner') {
+      setActiveStartPanel(null);
+    } else {
+      setActiveTab('start');
+      setActiveStartPanel('scanner');
+    }
+  };
+
   // --- LIVE-BEDIENHILFE (2/3 DESKTOP-DOCK & SMARTPHONE "i"-BADGES) ---
   const [isHelpOpen, setIsHelpOpen] = useState(false);
 
@@ -1165,6 +1178,24 @@ export default function Dashboard({ session }) {
               <span>{isMobile ? (isHelpOpen ? 'Hilfe AN' : 'Hilfe') : (isHelpOpen ? 'Live-Hilfe aktiv' : 'Live-Hilfe')}</span>
             </button>
 
+            {/* 1b. SCANNER SETUP (SCANNEREINRICHTUNG – EXKLUSIV-TOGGLE AUF DER STARTSEITE) */}
+            <button
+              type="button"
+              data-help="header_scanner_setup"
+              className={isScannerSetupOpen ? 'sonar-pill-btn-active' : 'sonar-pill-btn'}
+              aria-pressed={isScannerSetupOpen}
+              aria-label={isScannerSetupOpen ? 'Scanner-Einrichtung zuklappen' : 'Scanner Setup (Scannereinrichtung) öffnen'}
+              title={isScannerSetupOpen ? 'Scanner-Einrichtung zuklappen' : 'Scanner Setup (Scannereinrichtung) öffnen'}
+              onClick={handleToggleScannerSetup}
+              style={{
+                ...getHeaderActionPillStyle(isScannerSetupOpen),
+                gap: isMobile ? '0' : '7px'
+              }}
+            >
+              <Icon name="folder" size={17} />
+              {!isMobile && <span>Scanner Setup</span>}
+            </button>
+
             {/* OPTIONAL FÜR REINE TESTER: DEMO ZURÜCKSETZEN */}
             {isDemoUser && (
               <button
@@ -1606,6 +1637,8 @@ export default function Dashboard({ session }) {
               setGlobalUrlText={setGlobalUrlText}
               viewMode={activeTab === 'start' ? 'start' : activeTab === 'analyse' ? 'analyse' : 'akten'}
               setActiveTab={setActiveTab}
+              activeStartPanel={activeStartPanel}
+              setActiveStartPanel={setActiveStartPanel}
             />
           )}
 
