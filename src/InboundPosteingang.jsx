@@ -71,6 +71,114 @@ function applyLabelFilterToQuery(query, filterKey) {
   return query.contains('labels', [filterKey]);
 }
 
+const INBOX_ZERO_STORAGE_KEY = 'sonar_inbound_inbox_zero_v1';
+
+// Bereinigt Suchbegriffe für PostgREST .or()-Filter (keine Syntax-Sonderzeichen)
+function sanitizePostgrestSearchTerm(raw) {
+  return String(raw || '')
+    .trim()
+    .replace(/[,()%*"]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// Ermittelt passende Label-Keys zu einem Suchbegriff (Standard- & eigene Mandanten-Labels)
+function findMatchingLabelKeysForSearch(cleanTerm, customLabels = []) {
+  const low = String(cleanTerm || '').toLowerCase();
+  if (!low || low.length < 2) return [];
+  const keys = new Set();
+
+  const standardHints = [
+    { key: 'rechnung', terms: ['rechnung', 'beleg', 'finanzen', 'zahlung'] },
+    { key: 'frist', terms: ['frist', 'behoerde', 'behörde', 'termin', 'mahnung', 'gericht'] },
+    { key: 'dringend', terms: ['dringend', 'wichtig', 'eilig', 'prio'] },
+    { key: 'kunde', terms: ['kunde', 'mandant', 'anfrage', 'interessent'] },
+    { key: 'vertrag', terms: ['vertrag', 'angebot', 'vollmacht'] },
+    { key: 'info', terms: ['info', 'kenntnis', 'intern'] }
+  ];
+
+  standardHints.forEach((entry) => {
+    if (entry.key.includes(low) || entry.terms.some((t) => t.includes(low) || low.includes(t))) {
+      keys.add(entry.key);
+    }
+  });
+
+  (Array.isArray(customLabels) ? customLabels : []).forEach((lbl) => {
+    const key = String(lbl?.label_key || '').trim().toLowerCase();
+    const name = String(lbl?.name || '').trim().toLowerCase();
+    if (!key || !/^[a-z0-9_-]+$/.test(key)) return;
+    if (key.includes(low) || name.includes(low)) {
+      keys.add(key);
+    }
+  });
+
+  return Array.from(keys);
+}
+
+// Stufe 5.10: Wendet die serverseitige Mail-Direktsuche auf eine Supabase-Abfrage an
+function applyMailSearchFilterToQuery(query, rawSearch, customLabels = []) {
+  const clean = sanitizePostgrestSearchTerm(rawSearch);
+  if (!clean) return query;
+
+  const pattern = `%${clean}%`;
+  const orClauses = [
+    `subject.ilike.${pattern}`,
+    `from_email.ilike.${pattern}`,
+    `from_name.ilike.${pattern}`,
+    `to_address.ilike.${pattern}`,
+    `body_text.ilike.${pattern}`,
+    `unsere_firma.ilike.${pattern}`,
+    `abteilung_oder_nutzer.ilike.${pattern}`
+  ];
+
+  const matchedLabelKeys = findMatchingLabelKeysForSearch(clean, customLabels);
+  matchedLabelKeys.forEach((k) => {
+    if (/^[a-z0-9_-]+$/.test(k)) {
+      orClauses.push(`labels.cs.{${k}}`);
+    }
+  });
+
+  return query.or(orClauses.join(','));
+}
+
+// Stufe 5.10: Lokaler Suchabgleich (für Realtime-Inserts bei aktivem Suchbegriff)
+function matchesMailSearchLocal(emailRow, rawSearch, customLabels = []) {
+  const clean = sanitizePostgrestSearchTerm(rawSearch).toLowerCase();
+  if (!clean) return true;
+  if (!emailRow) return false;
+
+  const haystack = [
+    emailRow.subject,
+    emailRow.from_email,
+    emailRow.from_name,
+    emailRow.to_address,
+    emailRow.body_text,
+    emailRow.unsere_firma,
+    emailRow.abteilung_oder_nutzer
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+
+  if (haystack.includes(clean)) return true;
+
+  const rowLabels = Array.isArray(emailRow.labels)
+    ? emailRow.labels.map((l) => String(l || '').toLowerCase())
+    : [];
+  if (rowLabels.some((l) => l.includes(clean))) return true;
+
+  const matchedKeys = findMatchingLabelKeysForSearch(clean, customLabels);
+  return matchedKeys.some((k) => rowLabels.includes(k));
+}
+
+// Stufe 5.9: Ermittelt den effektiven Label-Filter für den offenen Posteingang im Inbox-Zero-Modus
+function getEffectiveOpenLabelFilter(activeLabelFilter, inboxZeroMode) {
+  if (inboxZeroMode && (!activeLabelFilter || activeLabelFilter === INBOUND_FILTER_ALL)) {
+    return INBOUND_FILTER_UNLABELED;
+  }
+  return activeLabelFilter || INBOUND_FILTER_ALL;
+}
+
 function getStatusFilterForView(viewTab) {
   if (viewTab === 'junk') return ['junk'];
   if (viewTab === 'archiv') return ['uebernommen', 'verworfen'];
@@ -88,7 +196,10 @@ export default function InboundPosteingang({
   onImportInboundPayload,
   externalIsOpen,
   onRequestClose,
-  onCountsChange
+  onCountsChange,
+  externalSearchQuery = '',
+  onClearExternalSearch,
+  focusMailId = null
 }) {
   const [mailboxes, setMailboxes] = useState([]);
   const [openEmails, setOpenEmails] = useState([]);
@@ -109,6 +220,20 @@ export default function InboundPosteingang({
   const [labelCounts, setLabelCounts] = useState(EMPTY_LABEL_COUNTS);
   const [activeLabelFilter, setActiveLabelFilter] = useState(INBOUND_FILTER_ALL);
   const [openLabelPickerMailId, setOpenLabelPickerMailId] = useState(null);
+
+  // Stufe 5.9: Inbox-Zero-Modus beim Labeln (blendet gelabelte offene Mails aus, inkl. Undo-Banner)
+  const [inboxZeroMode, setInboxZeroMode] = useState(() => {
+    try {
+      return typeof window !== 'undefined' && window.localStorage.getItem(INBOX_ZERO_STORAGE_KEY) === '1';
+    } catch (_e) {
+      return false;
+    }
+  });
+  const [lastInboxZeroHidden, setLastInboxZeroHidden] = useState(null);
+
+  // Stufe 5.10: Mail-Direktsuche (300 ms Debounce + optionaler Sync mit globaler Hauptsuche)
+  const [searchInput, setSearchInput] = useState(() => String(externalSearchQuery || ''));
+  const [debouncedSearch, setDebouncedSearch] = useState(() => String(externalSearchQuery || '').trim());
 
   // Stufe 5.4: Quiet Hours / Gebündelter Posteingang
   const [heldCount, setHeldCount] = useState(0);
@@ -160,6 +285,10 @@ export default function InboundPosteingang({
   const heldCountRef = useRef(0);
   const nextDeliverAtRef = useRef(null);
   const activeLabelFilterRef = useRef(INBOUND_FILTER_ALL);
+  const inboxZeroModeRef = useRef(inboxZeroMode);
+  const debouncedSearchRef = useRef(debouncedSearch);
+  const customLabelsRef = useRef([]);
+  const undoBannerTimerRef = useRef(null);
   const hasInitialLoadedRef = useRef(false);
   const manualSyncInFlightRef = useRef(false);
   const labelMutationInFlightRef = useRef(false);
@@ -169,6 +298,70 @@ export default function InboundPosteingang({
   useEffect(() => {
     activeLabelFilterRef.current = activeLabelFilter;
   }, [activeLabelFilter]);
+
+  useEffect(() => {
+    inboxZeroModeRef.current = inboxZeroMode;
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(INBOX_ZERO_STORAGE_KEY, inboxZeroMode ? '1' : '0');
+      }
+    } catch (_e) {}
+  }, [inboxZeroMode]);
+
+  useEffect(() => {
+    debouncedSearchRef.current = debouncedSearch;
+  }, [debouncedSearch]);
+
+  useEffect(() => {
+    customLabelsRef.current = customLabels;
+  }, [customLabels]);
+
+  // Stufe 5.10: 300 ms Debounce für die Mail-Direktsuche
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      const nextTrimmed = String(searchInput || '').trim();
+      setDebouncedSearch((prev) => {
+        if (prev !== nextTrimmed) {
+          openLimitRef.current = INBOUND_PAGE_STEP;
+          archivLimitRef.current = INBOUND_PAGE_STEP;
+          junkLimitRef.current = INBOUND_PAGE_STEP;
+        }
+        return nextTrimmed;
+      });
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
+
+  // Stufe 5.10: Synchronisation mit dem Schalter in der globalen Hauptsuche
+  useEffect(() => {
+    const ext = String(externalSearchQuery || '');
+    setSearchInput(ext);
+    setDebouncedSearch(ext.trim());
+    openLimitRef.current = INBOUND_PAGE_STEP;
+    archivLimitRef.current = INBOUND_PAGE_STEP;
+    junkLimitRef.current = INBOUND_PAGE_STEP;
+  }, [externalSearchQuery]);
+
+  // Stufe 5.10: Direktfokus auf eine aus der Hauptsuche ausgewählte E-Mail
+  useEffect(() => {
+    if (!focusMailId) return;
+    setExpandedPreviewId(focusMailId);
+    if (openEmails.some((m) => m.id === focusMailId)) {
+      setActiveViewTab('open');
+    } else if (archivEmails.some((m) => m.id === focusMailId)) {
+      setActiveViewTab('archiv');
+    } else if (junkEmails.some((m) => m.id === focusMailId)) {
+      setActiveViewTab('junk');
+    }
+  }, [focusMailId, openEmails, archivEmails, junkEmails]);
+
+  useEffect(() => {
+    return () => {
+      if (undoBannerTimerRef.current) {
+        clearTimeout(undoBannerTimerRef.current);
+      }
+    };
+  }, []);
 
 
 
@@ -267,6 +460,23 @@ export default function InboundPosteingang({
     );
   };
 
+  const renderSearchIcon = (size = 14) => (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      style={{ flexShrink: 0 }}
+    >
+      <circle cx="11" cy="11" r="8" />
+      <path d="m21 21-4.3-4.3" />
+    </svg>
+  );
+
   // Bei Nutzerwechsel Paginierung, Filter, Puffer, Junk & ID-Gedächtnis sauber zurücksetzen
   useEffect(() => {
     openLimitRef.current = INBOUND_PAGE_STEP;
@@ -285,6 +495,9 @@ export default function InboundPosteingang({
     setOpenJunkMenuMailId(null);
     setMailBridgeOverrides({});
     setBridgeBusyMap({});
+    setLastInboxZeroHidden(null);
+    setSearchInput('');
+    setDebouncedSearch('');
   }, [userId]);
 
   // Aktualisiert die exakten Badge-, Label- & Ruhe-Puffer-Zähler im Hintergrund
@@ -336,7 +549,11 @@ export default function InboundPosteingang({
     const currentOpenLimit = Math.max(openLimitRef.current, INBOUND_PAGE_STEP);
     const currentArchivLimit = Math.max(archivLimitRef.current, INBOUND_PAGE_STEP);
     const currentJunkLimit = Math.max(junkLimitRef.current, INBOUND_PAGE_STEP);
-    const isFiltered = activeLabelFilter !== INBOUND_FILTER_ALL;
+    const effectiveOpenFilter = getEffectiveOpenLabelFilter(activeLabelFilter, inboxZeroMode);
+    const activeSearch = String(debouncedSearch || '').trim();
+    const isOpenFiltered = effectiveOpenFilter !== INBOUND_FILTER_ALL || Boolean(activeSearch);
+    const isArchivFiltered = activeLabelFilter !== INBOUND_FILTER_ALL || Boolean(activeSearch);
+    const isJunkFiltered = activeLabelFilter !== INBOUND_FILTER_ALL || Boolean(activeSearch);
     const nowIso = new Date().toISOString();
 
     let openQuery = supabase
@@ -346,7 +563,8 @@ export default function InboundPosteingang({
       .eq('mailbox_purpose', 'akten_posteingang')
       .in('status', ['neu', 'in_pruefung'])
       .lte('deliver_at', nowIso);
-    openQuery = applyLabelFilterToQuery(openQuery, activeLabelFilter)
+    openQuery = applyLabelFilterToQuery(openQuery, effectiveOpenFilter);
+    openQuery = applyMailSearchFilterToQuery(openQuery, activeSearch, customLabelsRef.current)
       .order('received_at', { ascending: false })
       .range(0, currentOpenLimit - 1);
 
@@ -356,7 +574,8 @@ export default function InboundPosteingang({
       .eq('user_id', userId)
       .eq('mailbox_purpose', 'akten_posteingang')
       .in('status', ['uebernommen', 'verworfen']);
-    archivQuery = applyLabelFilterToQuery(archivQuery, activeLabelFilter)
+    archivQuery = applyLabelFilterToQuery(archivQuery, activeLabelFilter);
+    archivQuery = applyMailSearchFilterToQuery(archivQuery, activeSearch, customLabelsRef.current)
       .order('received_at', { ascending: false })
       .range(0, currentArchivLimit - 1);
 
@@ -366,7 +585,8 @@ export default function InboundPosteingang({
       .eq('user_id', userId)
       .eq('mailbox_purpose', 'akten_posteingang')
       .eq('status', 'junk');
-    junkQuery = applyLabelFilterToQuery(junkQuery, activeLabelFilter)
+    junkQuery = applyLabelFilterToQuery(junkQuery, activeLabelFilter);
+    junkQuery = applyMailSearchFilterToQuery(junkQuery, activeSearch, customLabelsRef.current)
       .order('received_at', { ascending: false })
       .range(0, currentJunkLimit - 1);
 
@@ -408,7 +628,7 @@ export default function InboundPosteingang({
       supabase.rpc('get_inbound_label_counts', {
         p_mailbox_purpose: 'akten_posteingang'
       }),
-      isFiltered
+      isOpenFiltered
         ? supabase
             .from('inbound_emails')
             .select('id', { count: 'exact', head: true })
@@ -417,7 +637,7 @@ export default function InboundPosteingang({
             .in('status', ['neu', 'in_pruefung'])
             .lte('deliver_at', nowIso)
         : Promise.resolve({ count: null }),
-      isFiltered
+      isArchivFiltered
         ? supabase
             .from('inbound_emails')
             .select('id', { count: 'exact', head: true })
@@ -425,7 +645,7 @@ export default function InboundPosteingang({
             .eq('mailbox_purpose', 'akten_posteingang')
             .in('status', ['uebernommen', 'verworfen'])
         : Promise.resolve({ count: null }),
-      isFiltered
+      isJunkFiltered
         ? supabase
             .from('inbound_emails')
             .select('id', { count: 'exact', head: true })
@@ -466,19 +686,19 @@ export default function InboundPosteingang({
     const exactFilteredJunk =
       typeof junkRes.count === 'number' ? junkRes.count : junkRows.length;
 
-    const exactGlobalOpen = isFiltered
+    const exactGlobalOpen = isOpenFiltered
       ? typeof globalOpenRes?.count === 'number'
         ? globalOpenRes.count
         : exactFilteredOpen
       : exactFilteredOpen;
 
-    const exactGlobalArchiv = isFiltered
+    const exactGlobalArchiv = isArchivFiltered
       ? typeof globalArchivRes?.count === 'number'
         ? globalArchivRes.count
         : exactFilteredArchiv
       : exactFilteredArchiv;
 
-    const exactGlobalJunk = isFiltered
+    const exactGlobalJunk = isJunkFiltered
       ? typeof globalJunkRes?.count === 'number'
         ? globalJunkRes.count
         : exactFilteredJunk
@@ -553,7 +773,7 @@ export default function InboundPosteingang({
       globalJunk: exactGlobalJunk,
       heldCount: resolvedHeldCount
     };
-  }, [userId, activeLabelFilter]);
+  }, [userId, activeLabelFilter, inboxZeroMode, debouncedSearch]);
 
   useEffect(() => {
     loadInboundData();
@@ -631,7 +851,10 @@ export default function InboundPosteingang({
             if (incoming.status === 'junk') {
               if (!alreadyKnown) {
                 setGlobalJunkTotal((c) => c + 1);
-                if (matchesLabelFilter(incoming.labels, activeLabelFilterRef.current)) {
+                if (
+                  matchesLabelFilter(incoming.labels, activeLabelFilterRef.current) &&
+                  matchesMailSearchLocal(incoming, debouncedSearchRef.current, customLabelsRef.current)
+                ) {
                   setJunkFilteredTotal((c) => c + 1);
                   setJunkEmails((prev) => {
                     if (prev.some((e) => e.id === incoming.id)) return prev;
@@ -663,10 +886,12 @@ export default function InboundPosteingang({
             }
 
             const isOpenStatus = incoming.status === 'neu' || incoming.status === 'in_pruefung';
-            const fitsCurrentFilter = matchesLabelFilter(
-              incoming.labels,
-              activeLabelFilterRef.current
-            );
+            const effectiveRtFilter = isOpenStatus
+              ? getEffectiveOpenLabelFilter(activeLabelFilterRef.current, inboxZeroModeRef.current)
+              : activeLabelFilterRef.current;
+            const fitsCurrentFilter =
+              matchesLabelFilter(incoming.labels, effectiveRtFilter) &&
+              matchesMailSearchLocal(incoming, debouncedSearchRef.current, customLabelsRef.current);
 
             if (isOpenStatus) {
               if (fitsCurrentFilter) {
@@ -1079,7 +1304,30 @@ export default function InboundPosteingang({
     setActiveLabelFilter(resolved);
   };
 
-  // Stufe 5.2 + 6.5a: 1-Klick-Label umschalten – Labels markieren ausnahmslos nur noch (keine automatische Buchung/Archivierung)
+  // Stufe 5.9: Inbox-Zero-Modus umschalten (setzt Paginierung sauber zurück)
+  const handleToggleInboxZeroMode = (nextVal) => {
+    const resolved = typeof nextVal === 'boolean' ? nextVal : !inboxZeroMode;
+    openLimitRef.current = INBOUND_PAGE_STEP;
+    setOpenLabelPickerMailId(null);
+    if (!resolved) {
+      setLastInboxZeroHidden(null);
+    }
+    setInboxZeroMode(resolved);
+  };
+
+  // Stufe 5.10: Mail-Direktsuche leeren (inkl. optionalem Sync zur globalen Hauptsuche)
+  const handleClearMailSearch = () => {
+    setSearchInput('');
+    setDebouncedSearch('');
+    openLimitRef.current = INBOUND_PAGE_STEP;
+    archivLimitRef.current = INBOUND_PAGE_STEP;
+    junkLimitRef.current = INBOUND_PAGE_STEP;
+    if (typeof onClearExternalSearch === 'function') {
+      onClearExternalSearch();
+    }
+  };
+
+  // Stufe 5.2 + 5.9 + 6.5a: 1-Klick-Label umschalten – Labels markieren ausnahmslos nur noch (optional Inbox-Zero-Ausblendung mit Undo)
   const handleToggleEmailLabel = async (emailRow, labelKey, forceAdd = null) => {
     if (!userId || !emailRow?.id || !labelKey) return;
 
@@ -1099,21 +1347,51 @@ export default function InboundPosteingang({
       }
 
       const finalLabels = Array.isArray(updatedLabels) ? updatedLabels : [];
-      const stillMatches = matchesLabelFilter(finalLabels, activeLabelFilter);
       const isOpenRow = emailRow.status === 'neu' || emailRow.status === 'in_pruefung';
       const isJunkRow = emailRow.status === 'junk';
+      const effectiveFilterForRow = isOpenRow
+        ? getEffectiveOpenLabelFilter(activeLabelFilter, inboxZeroMode)
+        : activeLabelFilter;
+      const stillMatches = matchesLabelFilter(finalLabels, effectiveFilterForRow);
+      const updatedRow = { ...emailRow, labels: finalLabels };
 
       if (isOpenRow) {
         if (stillMatches) {
-          setOpenEmails((prev) =>
-            prev.map((item) =>
-              item.id === emailRow.id ? { ...item, labels: finalLabels } : item
-            )
-          );
+          setOpenEmails((prev) => {
+            const exists = prev.some((item) => item.id === emailRow.id);
+            if (exists) {
+              return prev.map((item) => (item.id === emailRow.id ? updatedRow : item));
+            }
+            return sortEmailsByReceivedDesc([updatedRow, ...prev]);
+          });
+          if (forceAdd === false) {
+            setOpenFilteredTotal((c) => c + 1);
+          }
         } else {
           setOpenEmails((prev) => prev.filter((item) => item.id !== emailRow.id));
           setOpenFilteredTotal((c) => Math.max(0, c - 1));
           if (openLabelPickerMailId === emailRow.id) setOpenLabelPickerMailId(null);
+
+          // Stufe 5.9: Kurzer Undo-Hinweis, wenn Inbox-Zero die Mail gerade ausgeblendet hat
+          if (
+            inboxZeroMode &&
+            activeLabelFilter === INBOUND_FILTER_ALL &&
+            finalLabels.length > 0 &&
+            forceAdd !== false
+          ) {
+            const matchedCustom = customLabels.find(
+              (c) => String(c.label_key || '').toLowerCase() === normalizedKey
+            );
+            setLastInboxZeroHidden({
+              mail: updatedRow,
+              labelKey: normalizedKey,
+              labelName: matchedCustom?.name || normalizedKey
+            });
+            if (undoBannerTimerRef.current) clearTimeout(undoBannerTimerRef.current);
+            undoBannerTimerRef.current = setTimeout(() => {
+              setLastInboxZeroHidden(null);
+            }, 9000);
+          }
         }
       } else if (isJunkRow) {
         if (stillMatches) {
@@ -1149,6 +1427,16 @@ export default function InboundPosteingang({
         labelMutationInFlightRef.current = false;
       }, 250);
     }
+  };
+
+  // Stufe 5.9: Macht das letzte Inbox-Zero-Labeln per 1 Klick rückgängig
+  const handleUndoInboxZeroHide = async () => {
+    if (!lastInboxZeroHidden?.mail?.id || !lastInboxZeroHidden?.labelKey) return;
+    const { mail, labelKey } = lastInboxZeroHidden;
+    if (undoBannerTimerRef.current) clearTimeout(undoBannerTimerRef.current);
+    setLastInboxZeroHidden(null);
+    await handleToggleEmailLabel(mail, labelKey, false);
+    showToast('Label entfernt – E-Mail ist wieder im offenen Eingang sichtbar.', 'info');
   };
 
   // Stufe 5.2: Eigenes Mandanten-Label anlegen oder bearbeiten (0 KI-Scans)
@@ -1450,7 +1738,12 @@ export default function InboundPosteingang({
         nextQuery = nextQuery.lte('deliver_at', new Date().toISOString());
       }
 
-      nextQuery = applyLabelFilterToQuery(nextQuery, activeLabelFilter)
+      const loadMoreLabelFilter =
+        currentTab === 'open'
+          ? getEffectiveOpenLabelFilter(activeLabelFilter, inboxZeroMode)
+          : activeLabelFilter;
+      nextQuery = applyLabelFilterToQuery(nextQuery, loadMoreLabelFilter);
+      nextQuery = applyMailSearchFilterToQuery(nextQuery, debouncedSearch, customLabelsRef.current)
         .order('received_at', { ascending: false })
         .range(fromIdx, toIdx);
 
@@ -1475,7 +1768,7 @@ export default function InboundPosteingang({
         });
         if (typeof count === 'number') {
           setJunkFilteredTotal(count);
-          if (activeLabelFilter === INBOUND_FILTER_ALL) setGlobalJunkTotal(count);
+          if (activeLabelFilter === INBOUND_FILTER_ALL && !debouncedSearch) setGlobalJunkTotal(count);
         }
       } else if (currentTab === 'archiv') {
         archivLimitRef.current = Math.max(archivLimitRef.current, fromIdx + INBOUND_PAGE_STEP);
@@ -1486,7 +1779,7 @@ export default function InboundPosteingang({
         });
         if (typeof count === 'number') {
           setArchivFilteredTotal(count);
-          if (activeLabelFilter === INBOUND_FILTER_ALL) setGlobalArchivTotal(count);
+          if (activeLabelFilter === INBOUND_FILTER_ALL && !debouncedSearch) setGlobalArchivTotal(count);
         }
       } else {
         openLimitRef.current = Math.max(openLimitRef.current, fromIdx + INBOUND_PAGE_STEP);
@@ -1497,7 +1790,7 @@ export default function InboundPosteingang({
         });
         if (typeof count === 'number') {
           setOpenFilteredTotal(count);
-          if (activeLabelFilter === INBOUND_FILTER_ALL) {
+          if (activeLabelFilter === INBOUND_FILTER_ALL && !inboxZeroMode && !debouncedSearch) {
             setGlobalOpenTotal(count);
             globalOpenTotalRef.current = count;
           }
@@ -1511,6 +1804,12 @@ export default function InboundPosteingang({
   };
 
   const isFilterActive = activeLabelFilter !== INBOUND_FILTER_ALL;
+  const hasActiveSearch = Boolean(String(debouncedSearch || '').trim());
+  const isInboxZeroActiveInOpen =
+    inboxZeroMode && activeViewTab === 'open' && activeLabelFilter === INBOUND_FILTER_ALL;
+  const isOpenQueryFiltered = isFilterActive || hasActiveSearch || inboxZeroMode;
+  const isArchivOrJunkFiltered = isFilterActive || hasActiveSearch;
+
   const sichtbareListe =
     activeViewTab === 'junk'
       ? junkEmails
@@ -1518,13 +1817,13 @@ export default function InboundPosteingang({
         ? archivEmails
         : openEmails;
 
-  const effectiveGlobalOpenTotal = isFilterActive
+  const effectiveGlobalOpenTotal = isOpenQueryFiltered
     ? globalOpenTotal
     : Math.max(globalOpenTotal, openEmails.length);
-  const effectiveGlobalArchivTotal = isFilterActive
+  const effectiveGlobalArchivTotal = isArchivOrJunkFiltered
     ? globalArchivTotal
     : Math.max(globalArchivTotal, archivEmails.length);
-  const effectiveGlobalJunkTotal = isFilterActive
+  const effectiveGlobalJunkTotal = isArchivOrJunkFiltered
     ? globalJunkTotal
     : Math.max(globalJunkTotal, junkEmails.length);
 
@@ -1532,7 +1831,12 @@ export default function InboundPosteingang({
   const effectiveFilteredArchivTotal = Math.max(archivFilteredTotal, archivEmails.length);
   const effectiveFilteredJunkTotal = Math.max(junkFilteredTotal, junkEmails.length);
 
-  const effectiveNeuCount = isFilterActive
+  const hiddenByInboxZeroCount = Math.max(
+    0,
+    effectiveGlobalOpenTotal - Number(labelCounts.open_unlabeled || 0)
+  );
+
+  const effectiveNeuCount = isOpenQueryFiltered
     ? unreadNeuCount
     : Math.max(unreadNeuCount, openEmails.filter((e) => e.status === 'neu').length);
 
@@ -1607,7 +1911,12 @@ export default function InboundPosteingang({
     const wasJunk = prevStatus === 'junk';
     const nextIsOpen = nextStatus === 'neu' || nextStatus === 'in_pruefung';
     const updatedRow = { ...emailRow, ...updatePayload };
-    const matchesCurrent = matchesLabelFilter(updatedRow.labels, activeLabelFilter);
+    const targetFilter = nextIsOpen
+      ? getEffectiveOpenLabelFilter(activeLabelFilter, inboxZeroMode)
+      : activeLabelFilter;
+    const matchesCurrent =
+      matchesLabelFilter(updatedRow.labels, targetFilter) &&
+      matchesMailSearchLocal(updatedRow, debouncedSearch, customLabels);
 
     if (wasJunk) {
       setJunkEmails((prev) => prev.filter((item) => item.id !== emailRow.id));
@@ -3262,6 +3571,261 @@ export default function InboundPosteingang({
 
 
 
+          {/* STUFE 5.10 + 5.9: MAIL-DIREKTSUCHE & INBOX-ZERO-MODUS */}
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '8px',
+              padding: '8px 10px',
+              borderRadius: '8px',
+              background: theme.inputBg,
+              border: `1px solid ${hasActiveSearch || isInboxZeroActiveInOpen ? theme.accent : theme.border}`
+            }}
+          >
+            {/* Stufe 5.10: Live-Suchfeld (Absender, Empfänger, Betreff, Text, Label) */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                flex: '1 1 260px',
+                minWidth: '220px',
+                background: theme.cardBg,
+                border: `1px solid ${hasActiveSearch ? theme.accent : theme.border}`,
+                borderRadius: '6px',
+                padding: '4px 8px'
+              }}
+            >
+              <span style={{ color: hasActiveSearch ? theme.accent : theme.textMuted, display: 'inline-flex' }}>
+                {renderSearchIcon(14)}
+              </span>
+              <input
+                type="text"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                placeholder="Mails durchsuchen (Absender, Empfänger, Betreff, Text, Label)..."
+                aria-label="Mails direkt durchsuchen"
+                style={{
+                  flex: 1,
+                  background: 'transparent',
+                  border: 'none',
+                  outline: 'none',
+                  color: theme.textMain,
+                  fontSize: '12.5px',
+                  padding: '2px 0'
+                }}
+              />
+              {searchInput && (
+                <button
+                  type="button"
+                  onClick={handleClearMailSearch}
+                  title="Mail-Suche leeren"
+                  style={{
+                    background: 'transparent',
+                    border: 'none',
+                    color: theme.textMuted,
+                    cursor: 'pointer',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    padding: '0 4px'
+                  }}
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+
+            {/* Stufe 5.9: Inbox-Zero-Modus Toggle */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => handleToggleInboxZeroMode()}
+                title="Inbox-Zero-Modus: Blendet offene E-Mails aus der Eingangsliste aus, sobald sie mindestens ein Label erhalten. Gelabelte Mails bleiben jederzeit über die Label-Filter oder „Alle einblenden“ erreichbar."
+                style={{
+                  background: inboxZeroMode ? theme.accent : 'transparent',
+                  color: inboxZeroMode ? btnTextColor : theme.textMain,
+                  border: `1px solid ${inboxZeroMode ? theme.accent : theme.border}`,
+                  borderRadius: '6px',
+                  padding: '5px 10px',
+                  fontSize: '11.5px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}
+              >
+                <span>{inboxZeroMode ? '✓ Inbox-Zero: AN' : 'Inbox-Zero: AUS'}</span>
+              </button>
+
+              {isInboxZeroActiveInOpen && hiddenByInboxZeroCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleToggleInboxZeroMode(false)}
+                  title="Inbox-Zero kurz ausschalten und alle gelabelten offenen E-Mails wieder einblenden"
+                  style={{
+                    background: 'transparent',
+                    color: theme.accent,
+                    border: `1px dashed ${theme.accent}`,
+                    borderRadius: '6px',
+                    padding: '4px 9px',
+                    fontSize: '11px',
+                    fontWeight: 700,
+                    cursor: 'pointer'
+                  }}
+                >
+                  {hiddenByInboxZeroCount} gelabelte ausgeblendet • Alle einblenden
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* STUFE 5.10: TREFFER-ÜBERSICHT ÜBER ALLE REITER BEI AKTIVER MAIL-SUCHE */}
+          {hasActiveSearch && (
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '8px',
+                padding: '6px 10px',
+                borderRadius: '6px',
+                background: 'rgba(14, 165, 233, 0.08)',
+                border: `1px dashed ${theme.accent}`,
+                fontSize: '11.5px',
+                color: theme.textMain
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <span>
+                  Suche nach <strong>„{debouncedSearch}“</strong>:
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveViewTab('open')}
+                  style={{
+                    background: activeViewTab === 'open' ? theme.accent : theme.cardBg,
+                    color: activeViewTab === 'open' ? btnTextColor : theme.textMain,
+                    border: `1px solid ${theme.border}`,
+                    borderRadius: '999px',
+                    padding: '2px 8px',
+                    fontSize: '11px',
+                    fontWeight: 800,
+                    cursor: 'pointer'
+                  }}
+                >
+                  {effectiveFilteredOpenTotal} Offen
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveViewTab('archiv')}
+                  style={{
+                    background: activeViewTab === 'archiv' ? theme.accent : theme.cardBg,
+                    color: activeViewTab === 'archiv' ? btnTextColor : theme.textMain,
+                    border: `1px solid ${theme.border}`,
+                    borderRadius: '999px',
+                    padding: '2px 8px',
+                    fontSize: '11px',
+                    fontWeight: 800,
+                    cursor: 'pointer'
+                  }}
+                >
+                  {effectiveFilteredArchivTotal} Archiv
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveViewTab('junk')}
+                  style={{
+                    background: activeViewTab === 'junk' ? theme.complianceAccent : theme.cardBg,
+                    color: activeViewTab === 'junk' ? '#FFFFFF' : theme.textMain,
+                    border: `1px solid ${theme.border}`,
+                    borderRadius: '999px',
+                    padding: '2px 8px',
+                    fontSize: '11px',
+                    fontWeight: 800,
+                    cursor: 'pointer'
+                  }}
+                >
+                  {effectiveFilteredJunkTotal} Junk
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={handleClearMailSearch}
+                style={{
+                  background: 'transparent',
+                  color: theme.accent,
+                  border: 'none',
+                  fontSize: '11.5px',
+                  fontWeight: 800,
+                  cursor: 'pointer'
+                }}
+              >
+                Suche leeren ✕
+              </button>
+            </div>
+          )}
+
+          {/* STUFE 5.9: UNDO-HINWEIS NACH INBOX-ZERO-AUSBLENDUNG */}
+          {lastInboxZeroHidden && (
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '8px',
+                padding: '8px 12px',
+                borderRadius: '8px',
+                background: 'rgba(16, 185, 129, 0.12)',
+                border: '1px solid #10b981',
+                fontSize: '12px',
+                color: theme.textMain
+              }}
+            >
+              <span>
+                ✓ <strong>„{lastInboxZeroHidden.mail?.subject || '(Ohne Betreff)'}“</strong> mit{' '}
+                <strong>{lastInboxZeroHidden.labelName}</strong> gelabelt &amp; im Inbox-Zero-Modus ausgeblendet.
+              </span>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                <button
+                  type="button"
+                  onClick={handleUndoInboxZeroHide}
+                  style={{
+                    background: '#10b981',
+                    color: '#000',
+                    border: 'none',
+                    borderRadius: '6px',
+                    padding: '4px 10px',
+                    fontSize: '11.5px',
+                    fontWeight: 800,
+                    cursor: 'pointer'
+                  }}
+                >
+                  ↩ Rückgängig
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLastInboxZeroHidden(null)}
+                  style={{
+                    background: 'transparent',
+                    border: 'none',
+                    color: theme.textMuted,
+                    cursor: 'pointer',
+                    fontSize: '12px',
+                    fontWeight: 800
+                  }}
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* STUFE 5.2: SCHNELLFILTER-LEISTE & EDITOR FÜR EIGENE MANDANTEN-LABELS */}
           <InboundLabelFilterBar
             theme={theme}
@@ -3294,34 +3858,76 @@ export default function InboundPosteingang({
               }}
             >
               <span>
-                {isFilterActive
-                  ? 'Keine E-Mails für den gewählten Label-Filter in dieser Ansicht vorhanden.'
-                  : activeViewTab === 'junk'
-                    ? 'Aktuell keine E-Mails im Ordner „Junk / Spam“.'
-                    : activeViewTab === 'archiv'
-                      ? 'Noch keine übernommenen oder verworfenen E-Mails vorhanden.'
-                      : heldCount > 0
-                        ? `Aktuell keine fälligen E-Mails offen (${heldCount} im Ruhe-Puffer geparkt).`
-                        : 'Aktuell keine offenen E-Mails im Posteingang.'}
+                {hasActiveSearch
+                  ? `Keine E-Mails für „${debouncedSearch}“ in dieser Ansicht gefunden.`
+                  : isFilterActive
+                    ? 'Keine E-Mails für den gewählten Label-Filter in dieser Ansicht vorhanden.'
+                    : isInboxZeroActiveInOpen && hiddenByInboxZeroCount > 0
+                      ? `Inbox Zero erreicht! Alle ${effectiveGlobalOpenTotal} offenen E-Mails sind bereits gelabelt.`
+                      : activeViewTab === 'junk'
+                        ? 'Aktuell keine E-Mails im Ordner „Junk / Spam“.'
+                        : activeViewTab === 'archiv'
+                          ? 'Noch keine übernommenen oder verworfenen E-Mails vorhanden.'
+                          : heldCount > 0
+                            ? `Aktuell keine fälligen E-Mails offen (${heldCount} im Ruhe-Puffer geparkt).`
+                            : 'Aktuell keine offenen E-Mails im Posteingang.'}
               </span>
-              {isFilterActive && (
-                <button
-                  type="button"
-                  onClick={() => handleSelectLabelFilter(INBOUND_FILTER_ALL)}
-                  style={{
-                    background: 'transparent',
-                    color: theme.accent,
-                    border: `1px solid ${theme.accent}`,
-                    borderRadius: '6px',
-                    padding: '4px 10px',
-                    fontSize: '11.5px',
-                    fontWeight: 'bold',
-                    cursor: 'pointer'
-                  }}
-                >
-                  Label-Filter zurücksetzen
-                </button>
-              )}
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'center' }}>
+                {hasActiveSearch && (
+                  <button
+                    type="button"
+                    onClick={handleClearMailSearch}
+                    style={{
+                      background: 'transparent',
+                      color: theme.accent,
+                      border: `1px solid ${theme.accent}`,
+                      borderRadius: '6px',
+                      padding: '4px 10px',
+                      fontSize: '11.5px',
+                      fontWeight: 'bold',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Mail-Suche leeren
+                  </button>
+                )}
+                {isFilterActive && (
+                  <button
+                    type="button"
+                    onClick={() => handleSelectLabelFilter(INBOUND_FILTER_ALL)}
+                    style={{
+                      background: 'transparent',
+                      color: theme.accent,
+                      border: `1px solid ${theme.accent}`,
+                      borderRadius: '6px',
+                      padding: '4px 10px',
+                      fontSize: '11.5px',
+                      fontWeight: 'bold',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Label-Filter zurücksetzen
+                  </button>
+                )}
+                {isInboxZeroActiveInOpen && hiddenByInboxZeroCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleToggleInboxZeroMode(false)}
+                    style={{
+                      background: 'transparent',
+                      color: theme.accent,
+                      border: `1px solid ${theme.accent}`,
+                      borderRadius: '6px',
+                      padding: '4px 10px',
+                      fontSize: '11.5px',
+                      fontWeight: 'bold',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Gelabelte E-Mails einblenden ({hiddenByInboxZeroCount})
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             <>
@@ -3981,7 +4587,13 @@ export default function InboundPosteingang({
                         ? 'archivierten '
                         : 'offenen '}
                     E-Mails
-                    {isFilterActive ? ' (Label-Filter aktiv)' : ''}
+                    {hasActiveSearch
+                      ? ' (Suche aktiv)'
+                      : isInboxZeroActiveInOpen
+                        ? ' (Inbox-Zero aktiv)'
+                        : isFilterActive
+                          ? ' (Label-Filter aktiv)'
+                          : ''}
                   </span>
 
                   {remainingToLoad > 0 ? (
