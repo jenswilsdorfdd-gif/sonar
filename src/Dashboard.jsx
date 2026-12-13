@@ -43,6 +43,15 @@ function resolveMandantLogoUrl(mandantRow) {
   return cpUrl;
 }
 
+// Stufe 5.10: Bereinigt Suchbegriffe für die serverseitige Mail-Schnellsuche in der Kopfleiste
+function sanitizeGlobalMailSearch(raw) {
+  return String(raw || '')
+    .trim()
+    .replace(/[,()%*"]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export default function Dashboard({ session }) {
   // Vollzugangs-Erkennung (Jens + Partner-Vollzugang Nico) sowie Mandanten-Tariferkennung (Bronze/Silber/Gold/BYOK)
   const hasFullAccess = isFullAccessSession(session);
@@ -303,10 +312,90 @@ export default function Dashboard({ session }) {
     }, 7000);
   };
 
-  // --- GLOBALE SUCHE & URL FETCH LOGIK ---
+  // --- GLOBALE SUCHE (STUFE 5.10: SCHALTER AKTEN / MAILS) & URL FETCH LOGIK ---
   const [suchbegriff, setSuchbegriff] = useState('');
+  const [searchScope, setSearchScope] = useState('akten'); // 'akten' | 'mails'
+  const [mailQuickResults, setMailQuickResults] = useState([]);
+  const [mailQuickTotal, setMailQuickTotal] = useState(0);
+  const [mailQuickLoading, setMailQuickLoading] = useState(false);
+  const [focusMailId, setFocusMailId] = useState(null);
   const [webFetchLoading, setWebFetchLoading] = useState(false);
   const [globalUrlText, setGlobalUrlText] = useState(null);
+
+  // Stufe 5.10: Debounced Live-Mail-Direktsuche (300 ms, strikt im eigenen Mandanten-Scope)
+  useEffect(() => {
+    const uid = session?.user?.id;
+    const cleanTerm = sanitizeGlobalMailSearch(suchbegriff);
+
+    if (searchScope !== 'mails' || !uid || cleanTerm.length < 2) {
+      setMailQuickResults([]);
+      setMailQuickTotal(0);
+      setMailQuickLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setMailQuickLoading(true);
+
+    const timer = setTimeout(async () => {
+      try {
+        const pattern = `%${cleanTerm}%`;
+        const orClauses = [
+          `subject.ilike.${pattern}`,
+          `from_email.ilike.${pattern}`,
+          `from_name.ilike.${pattern}`,
+          `to_address.ilike.${pattern}`,
+          `body_text.ilike.${pattern}`,
+          `unsere_firma.ilike.${pattern}`
+        ];
+        const lowerKey = cleanTerm.toLowerCase();
+        if (/^[a-z0-9_-]{2,}$/.test(lowerKey)) {
+          orClauses.push(`labels.cs.{${lowerKey}}`);
+        }
+
+        const { data, count, error } = await supabase
+          .from('inbound_emails')
+          .select('id, subject, from_name, from_email, to_address, received_at, status, labels, unsere_firma', {
+            count: 'exact'
+          })
+          .eq('user_id', uid)
+          .eq('mailbox_purpose', 'akten_posteingang')
+          .or(orClauses.join(','))
+          .order('received_at', { ascending: false })
+          .limit(8);
+
+        if (cancelled) return;
+        if (error) {
+          setMailQuickResults([]);
+          setMailQuickTotal(0);
+        } else {
+          setMailQuickResults(Array.isArray(data) ? data : []);
+          setMailQuickTotal(typeof count === 'number' ? count : Array.isArray(data) ? data.length : 0);
+        }
+      } catch (_err) {
+        if (!cancelled) {
+          setMailQuickResults([]);
+          setMailQuickTotal(0);
+        }
+      } finally {
+        if (!cancelled) {
+          setMailQuickLoading(false);
+        }
+      }
+    }, 300);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [searchScope, suchbegriff, session?.user?.id]);
+
+  // Stufe 5.10: Öffnet eine gefundene Mail oder alle Treffer direkt im Posteingang
+  const handleOpenMailFromGlobalSearch = (mailId = null) => {
+    setFocusMailId(mailId || null);
+    setActiveTab('start');
+    setActiveStartPanel('posteingang');
+  };
 
   const handleLiveUrlFetch = async (urlStr) => {
     if (!urlStr.startsWith('http://') && !urlStr.startsWith('https://')) return;
@@ -1577,48 +1666,262 @@ export default function Dashboard({ session }) {
           )}
         </nav>
 
-        {/* --- DYNAMISCHE VOLLTEXT-SUCHLEISTE (GLOBAL) --- */}
-        <div
-          role="search"
-          data-help="global_search"
-          style={{
-            background: theme.cardBg,
-            borderRadius: '10px',
-            padding: '11px 16px',
-            marginBottom: '20px',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '12px',
-            border: `1px solid ${theme.border}`
-          }}
-        >
-          <Icon name="search" size={19} style={{ color: theme.accent, flexShrink: 0 }} />
-          <input
-            id="sonar-global-search-input"
-            type="search"
-            aria-label="Übergreifende Volltextsuche oder URL eingeben"
-            placeholder="Übergreifende Volltextsuche oder URL eingeben (z.B. https://finanzamt.de...)"
-            value={suchbegriff}
-            onChange={(e) => {
-              const val = e.target.value;
-              setSuchbegriff(val);
-              if (val.startsWith('http://') || val.startsWith('https://')) {
-                handleLiveUrlFetch(val);
-              }
+        {/* --- DYNAMISCHE VOLLTEXT-SUCHLEISTE (GLOBAL MIT STUFE 5.10 SCHALTER: AKTEN / MAILS) --- */}
+        <div style={{ marginBottom: '20px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <div
+            role="search"
+            data-help="global_search"
+            style={{
+              background: theme.cardBg,
+              borderRadius: '10px',
+              padding: '9px 14px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '10px',
+              flexWrap: isMobile ? 'wrap' : 'nowrap',
+              border: `1px solid ${searchScope === 'mails' && suchbegriff.trim() ? theme.accent : theme.border}`
             }}
-            style={{ width: '100%', minWidth: 0, background: 'transparent', border: 'none', color: theme.textMain, fontSize: isMobile ? '14px' : '14.5px', outline: 'none' }}
-          />
-          {webFetchLoading && <span role="status" style={{ fontSize: '12px', color: theme.accent, whiteSpace: 'nowrap' }}>Lade Webseite...</span>}
-          {suchbegriff && (
-            <button
-              type="button"
-              aria-label="Suchbegriff löschen"
-              onClick={() => setSuchbegriff('')}
-              style={{ background: 'transparent', border: 'none', color: theme.textMuted, cursor: 'pointer', flexShrink: 0 }}
+          >
+            {/* Stufe 5.10: Umschalter Akten / Mails */}
+            <div
+              role="group"
+              aria-label="Suchbereich wählen"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                background: theme.inputBg,
+                border: `1px solid ${theme.border}`,
+                borderRadius: '8px',
+                padding: '2px',
+                flexShrink: 0
+              }}
             >
-              <Icon name="x" size={18} />
-            </button>
-          )}
+              <button
+                type="button"
+                aria-pressed={searchScope === 'akten'}
+                onClick={() => {
+                  setSearchScope('akten');
+                  setFocusMailId(null);
+                }}
+                style={{
+                  background: searchScope === 'akten' ? theme.accent : 'transparent',
+                  color: searchScope === 'akten' ? (isDarkMode ? '#0B1329' : '#FFFFFF') : theme.textMuted,
+                  border: 'none',
+                  borderRadius: '6px',
+                  padding: '5px 10px',
+                  fontSize: '12px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                Akten
+              </button>
+              <button
+                type="button"
+                aria-pressed={searchScope === 'mails'}
+                onClick={() => setSearchScope('mails')}
+                style={{
+                  background: searchScope === 'mails' ? theme.accent : 'transparent',
+                  color: searchScope === 'mails' ? (isDarkMode ? '#0B1329' : '#FFFFFF') : theme.textMuted,
+                  border: 'none',
+                  borderRadius: '6px',
+                  padding: '5px 10px',
+                  fontSize: '12px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                Mails
+              </button>
+            </div>
+
+            <Icon name="search" size={19} style={{ color: theme.accent, flexShrink: 0 }} />
+            <input
+              id="sonar-global-search-input"
+              type="search"
+              aria-label={
+                searchScope === 'mails'
+                  ? 'E-Mails direkt durchsuchen (Absender, Empfänger, Betreff, Text, Label)'
+                  : 'Übergreifende Volltextsuche oder URL eingeben'
+              }
+              placeholder={
+                searchScope === 'mails'
+                  ? 'E-Mails direkt durchsuchen (Absender, Empfänger, Betreff, Text, Label)...'
+                  : 'Übergreifende Volltextsuche oder URL eingeben (z.B. https://finanzamt.de...)'
+              }
+              value={suchbegriff}
+              onChange={(e) => {
+                const val = e.target.value;
+                setSuchbegriff(val);
+                if (searchScope === 'akten' && (val.startsWith('http://') || val.startsWith('https://'))) {
+                  handleLiveUrlFetch(val);
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && searchScope === 'mails' && suchbegriff.trim()) {
+                  handleOpenMailFromGlobalSearch(null);
+                }
+              }}
+              style={{
+                width: '100%',
+                minWidth: 0,
+                background: 'transparent',
+                border: 'none',
+                color: theme.textMain,
+                fontSize: isMobile ? '14px' : '14.5px',
+                outline: 'none'
+              }}
+            />
+            {webFetchLoading && (
+              <span role="status" style={{ fontSize: '12px', color: theme.accent, whiteSpace: 'nowrap' }}>
+                Lade Webseite...
+              </span>
+            )}
+            {searchScope === 'mails' && mailQuickLoading && (
+              <span role="status" style={{ fontSize: '12px', color: theme.accent, whiteSpace: 'nowrap' }}>
+                Suche Mails...
+              </span>
+            )}
+            {suchbegriff && (
+              <button
+                type="button"
+                aria-label="Suchbegriff löschen"
+                onClick={() => {
+                  setSuchbegriff('');
+                  setFocusMailId(null);
+                }}
+                style={{ background: 'transparent', border: 'none', color: theme.textMuted, cursor: 'pointer', flexShrink: 0 }}
+              >
+                <Icon name="x" size={18} />
+              </button>
+            )}
+          </div>
+
+          {/* STUFE 5.10: LIVE-TREFFERLISTE DER MAIL-DIREKTSUCHE AUS DER HAUPTSUCHE */}
+          {searchScope === 'mails' &&
+            suchbegriff.trim().length >= 2 &&
+            !(activeTab === 'start' && activeStartPanel === 'posteingang') && (
+              <div
+                style={{
+                  background: theme.cardBg,
+                  border: `1.5px solid ${theme.accent}`,
+                  borderRadius: '10px',
+                  padding: '10px 14px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '8px',
+                  textAlign: 'left'
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: '8px',
+                    fontSize: '12px'
+                  }}
+                >
+                  <strong style={{ color: theme.textMain }}>
+                    {mailQuickLoading
+                      ? `Durchsuche Posteingang nach „${suchbegriff.trim()}“...`
+                      : `E-Mail-Treffer für „${suchbegriff.trim()}“: ${mailQuickTotal}`}
+                  </strong>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenMailFromGlobalSearch(null)}
+                    style={{
+                      background: theme.accent,
+                      color: isDarkMode ? '#0B1329' : '#FFFFFF',
+                      border: 'none',
+                      borderRadius: '6px',
+                      padding: '4px 10px',
+                      fontSize: '11.5px',
+                      fontWeight: 800,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Im Posteingang öffnen →
+                  </button>
+                </div>
+
+                {!mailQuickLoading && mailQuickResults.length === 0 ? (
+                  <div style={{ fontSize: '12.5px', color: theme.textMuted }}>
+                    Keine E-Mails im Posteingang zu diesem Suchbegriff gefunden.
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    {mailQuickResults.map((m) => {
+                      const dtShort = m.received_at
+                        ? new Date(m.received_at).toLocaleDateString('de-DE', {
+                            day: '2-digit',
+                            month: '2-digit',
+                            year: 'numeric'
+                          })
+                        : '-';
+                      const statusLabel =
+                        m.status === 'junk'
+                          ? 'Junk'
+                          : m.status === 'uebernommen' || m.status === 'verworfen'
+                            ? 'Archiv'
+                            : 'Offen';
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => handleOpenMailFromGlobalSearch(m.id)}
+                          style={{
+                            background: theme.inputBg,
+                            color: theme.textMain,
+                            border: `1px solid ${theme.border}`,
+                            borderRadius: '7px',
+                            padding: '8px 10px',
+                            textAlign: 'left',
+                            cursor: 'pointer',
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '10px',
+                            flexWrap: 'wrap'
+                          }}
+                        >
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: '200px', flex: 1 }}>
+                            <strong style={{ fontSize: '13px', color: theme.textMain }}>
+                              {m.subject || '(Ohne Betreff)'}
+                            </strong>
+                            <span style={{ fontSize: '11.5px', color: theme.textMuted }}>
+                              Von: {m.from_name ? `${m.from_name} <${m.from_email}>` : m.from_email || '-'}
+                              {m.unsere_firma ? ` • ${m.unsere_firma}` : ''}
+                            </span>
+                          </div>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+                            <span
+                              style={{
+                                fontSize: '11px',
+                                fontWeight: 800,
+                                padding: '2px 7px',
+                                borderRadius: '999px',
+                                background: theme.cardBg,
+                                border: `1px solid ${theme.border}`,
+                                color: statusLabel === 'Offen' ? theme.accent : theme.textMuted
+                              }}
+                            >
+                              {statusLabel}
+                            </span>
+                            <span style={{ fontSize: '11.5px', color: theme.textMuted, fontFamily: 'monospace' }}>
+                              {dtShort}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
         </div>
 
         {/* --- VIEWS ROUTING (STARTSEITE, AKTEN & ANALYSE TEILEN DEN GEMOUNTETEN AKTEN-CONTROLLER FÜR NAHTLOSE ÜBERGABE) --- */}
@@ -1632,7 +1935,13 @@ export default function Dashboard({ session }) {
               gegnerListe={gegnerListe}
               ladeDaten={ladeDaten}
               showToast={showToast}
-              suchbegriff={suchbegriff}
+              suchbegriff={searchScope === 'akten' ? suchbegriff : ''}
+              mailSearchQuery={searchScope === 'mails' ? suchbegriff : ''}
+              onClearMailSearch={() => {
+                setSuchbegriff('');
+                setFocusMailId(null);
+              }}
+              focusMailId={focusMailId}
               globalUrlText={globalUrlText}
               setGlobalUrlText={setGlobalUrlText}
               viewMode={activeTab === 'start' ? 'start' : activeTab === 'analyse' ? 'analyse' : 'akten'}
@@ -1650,7 +1959,7 @@ export default function Dashboard({ session }) {
                 mandanten={mandanten}
                 ladeDaten={ladeDaten}
                 showToast={showToast}
-                suchbegriff={suchbegriff}
+                suchbegriff={searchScope === 'akten' ? suchbegriff : ''}
               />
             </div>
           )}
@@ -1663,7 +1972,7 @@ export default function Dashboard({ session }) {
                 gegnerListe={gegnerListe}
                 ladeDaten={ladeDaten}
                 showToast={showToast}
-                suchbegriff={suchbegriff}
+                suchbegriff={searchScope === 'akten' ? suchbegriff : ''}
               />
             </div>
           )}
@@ -1690,7 +1999,7 @@ export default function Dashboard({ session }) {
                 gegnerListe={gegnerListe}
                 ladeDaten={ladeDaten}
                 showToast={showToast}
-                suchbegriff={suchbegriff}
+                suchbegriff={searchScope === 'akten' ? suchbegriff : ''}
               />
             </div>
           )}
