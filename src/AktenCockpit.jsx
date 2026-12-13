@@ -43,6 +43,9 @@ export default function AktenCockpit({
   ladeDaten,
   showToast,
   suchbegriff,
+  mailSearchQuery = '',
+  onClearMailSearch,
+  focusMailId = null,
   globalUrlText,
   setGlobalUrlText,
   viewMode = 'akten',
@@ -1654,6 +1657,9 @@ export default function AktenCockpit({
             externalIsOpen={effectiveStartPanel === 'posteingang'}
             onRequestClose={() => setStartPanel(null)}
             onCountsChange={setInboundBadgeCounts}
+            externalSearchQuery={mailSearchQuery}
+            onClearExternalSearch={onClearMailSearch}
+            focusMailId={focusMailId}
           />
         </div>
 
