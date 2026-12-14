@@ -6,7 +6,7 @@
 //     3. Cloud-Fax-Seiten / Monat
 // - Reagiert in Echtzeit auf 'sonar:quota-warning' (aus Cloud-Fax, Scanner, Posteingang & War-Room)
 // - Ermöglicht bei 100% per 1-Klick die Freischaltung des kostenfreien Fair-Use-Kulanzpuffers (bis 150%),
-//   die sofortige Nachbuchung von Zusatzpaketen (+10 War-Rooms / +100 Scans / +100 Fax-Seiten)
+//   die sofortige Nachbuchung von Zusatzpaketen (+10 KI-Tiefenläufe / +100 KI-Scans / +100 Fax-Seiten)
 //   sowie den direkten Tarifwechsel (Bronze -> Silber -> Gold) über OnboardingConversionModal.
 // - Vollzugänge (Owner Jens & Partner Nico), Demo-Accounts (eigene 10er-Weiche) und unlimitierte Accounts
 //   werden niemals durch Warnampel-Popups gestört.
@@ -54,16 +54,16 @@ const ADDON_PACKAGES = {
   warroom: {
     metric: 'warroom',
     code: 'addon_warroom_10',
-    title: '+10 High-End War-Rooms',
+    title: '+10 KI-Tiefenläufe',
     amount: 10,
-    unitLabel: 'War-Rooms',
-    priceEur: 39,
-    description: '10 zusätzliche Strategie- & Schriftsatz-Ausarbeitungen inkl. Gegenprüfung.'
+    unitLabel: 'KI-Tiefenläufe',
+    priceEur: 40,
+    description: '10 zusätzliche Strategie- & Schriftsatz-Tiefenläufe inkl. Gegenprüfung.'
   },
   scans: {
     metric: 'scans',
     code: 'addon_scans_100',
-    title: '+100 KI-Dokumenten- & Mail-Scans',
+    title: '+100 KI-Scans',
     amount: 100,
     unitLabel: 'Scans',
     priceEur: 15,
@@ -72,10 +72,10 @@ const ADDON_PACKAGES = {
   fax_pages: {
     metric: 'fax_pages',
     code: 'addon_fax_100',
-    title: '+100 Cloud-Fax-Seiten',
+    title: '+100 Fax-Seiten',
     amount: 100,
     unitLabel: 'Fax-Seiten',
-    priceEur: 19,
+    priceEur: 20,
     description: '100 zusätzliche Telefax-Seiten inkl. qualifiziertem PDF-Sendebericht.'
   }
 };
@@ -84,7 +84,7 @@ const ADDON_PACKAGES = {
 function normalizeMetricKey(rawMetric) {
   const m = String(rawMetric || '').trim().toLowerCase();
   if (m.includes('fax')) return 'fax_pages';
-  if (m.includes('warroom') || m.includes('war_room') || m.includes('briefing') || m.includes('megalegal')) {
+  if (m.includes('warroom') || m.includes('war_room') || m.includes('tiefen') || m.includes('briefing') || m.includes('megalegal')) {
     return 'warroom';
   }
   return 'scans';
@@ -598,7 +598,7 @@ export default function QuotaTrafficLightModal({
     }
   };
 
-  // Verbindliche 1-Klick-Nachbuchung eines Zusatzpakets (+10 War-Rooms / +100 Scans / +100 Fax-Seiten)
+  // Verbindliche 1-Klick-Nachbuchung eines Zusatzpakets (+10 KI-Tiefenläufe / +100 KI-Scans / +100 Fax-Seiten)
   const handleOrderAddonPackage = async (metricKey) => {
     const addon = ADDON_PACKAGES[metricKey];
     if (!addon) return;
@@ -638,7 +638,7 @@ export default function QuotaTrafficLightModal({
       // 3. Prioritäts-Ticket in public.support_tickets anlegen (für Abrechnung & Management-Cockpit)
       const orderSubject = `[ZUSATZPAKET GEBUCHT] ${addon.title} (${addon.priceEur} € netto) – ${senderCompany}`;
       const orderText = [
-        '📦 VERBINDLICHE ZUSATZPAKET-NACHBUCHUNG AUS DER KONTINGENT-AMPEL',
+        'VERBINDLICHE ZUSATZPAKET-NACHBUCHUNG AUS DER KONTINGENT-AMPEL',
         '==================================================================',
         `Mandant / Firma:   ${senderCompany}`,
         `Ansprechpartner:   ${senderName}`,
