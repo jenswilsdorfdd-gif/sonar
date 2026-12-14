@@ -19,50 +19,53 @@ const DEFAULT_SAAS_TIERS = {
   bronze: {
     id: 'bronze',
     name: 'Bronze (Standard)',
-    badge: 'BELIEBT FÜR EINZEL-KMU',
+    badge: '1 ZUGANG • EINZEL-KMU',
     regularPrice: 250,
     promoPrice: 125,
     promoMonths: 6,
-    setupFee: 0,
+    setupFee: 3500,
+    includedSeats: 1,
     maxCompanies: 1,
     maxMailboxes: 3,
     warroomLimit: 20,
     scanLimit: 150,
     faxPagesLimit: 100,
     dedicatedFaxIncluded: false,
-    subtitle: 'Ideal für Einzelunternehmen, Freiberufler & KMU mit 1 operativen Firma.'
+    subtitle: 'Ideal für Einzelunternehmen, Freiberufler & KMU mit 1 Zugang (+50 €/Mo. je Extra-Zugang).'
   },
   silber: {
     id: 'silber',
     name: 'Silber (Business)',
-    badge: 'PREIS-LEISTUNGS-TIPP',
+    badge: 'BIS 3 ZUGÄNGE • TIPP',
     regularPrice: 450,
     promoPrice: 225,
     promoMonths: 6,
-    setupFee: 0,
+    setupFee: 3500,
+    includedSeats: 3,
     maxCompanies: 3,
     maxMailboxes: 8,
     warroomLimit: 40,
     scanLimit: 400,
     faxPagesLimit: 300,
     dedicatedFaxIncluded: false,
-    subtitle: 'Für Wachstums-KMU, Verwaltungen & kleine Gruppen mit bis zu 3 Firmen.'
+    subtitle: 'Für Wachstums-KMU, Verwaltungen & Teams mit bis zu 3 Zugängen.'
   },
   gold: {
     id: 'gold',
     name: 'Gold (Gruppe)',
-    badge: 'INKL. EIGENER FAXNUMMER',
+    badge: 'BIS 10 ZUGÄNGE + FAX-NR.',
     regularPrice: 750,
     promoPrice: 375,
     promoMonths: 6,
-    setupFee: 0,
+    setupFee: 3500,
+    includedSeats: 10,
     maxCompanies: 10,
     maxMailboxes: 20,
     warroomLimit: 80,
     scanLimit: 800,
     faxPagesLimit: 500,
     dedicatedFaxIncluded: true,
-    subtitle: 'Für Unternehmensgruppen, Holdings & Vielnutzer mit bis zu 10 Firmen.'
+    subtitle: 'Für Unternehmensgruppen, Holdings & größere Teams mit bis zu 10 Zugängen.'
   }
 };
 
@@ -119,8 +122,14 @@ export default function OnboardingConversionModal({
   // --- TAB 2: KOMBI-ONBOARDING (MANAGED SAAS BRONZE/SILBER/GOLD vs. ENTERPRISE / BYOK) ---
   const [selectedPackage, setSelectedPackage] = useState('saas_managed'); // 'saas_managed' | 'enterprise_byok'
   const [selectedSaasTier, setSelectedSaasTier] = useState('bronze'); // 'bronze' | 'silber' | 'gold'
-  const [promo50Pct6m, setPromo50Pct6m] = useState(true); // true = 50% Rabatt in Monat 1-6 (12 Mo. Bindung) | false = monatlich flexibel
+  // Angebots-Variante gemäß Block C:
+  // 'fruehbucher_50pct' = 3.500 € Setup + -50 % Mon. 1–6 (bis 15.01.2027, 12 Mo. Mindestlaufzeit)
+  // 'flex_monthly'      = 3.500 € Setup + Regulärpreis ab Mon. 1 (ab Monat 1 monatlich kündbar)
+  // 'beta_tester_10'    = 0 € Setup + -50 % Mon. 1–6 (erste 10 SC Beta-Tester, 12 Mo. Mindestlaufzeit)
+  const [offerVariant, setOfferVariant] = useState('fruehbucher_50pct');
   const [partnerRef, setPartnerRef] = useState('');
+
+  const promo50Pct6m = offerVariant === 'fruehbucher_50pct' || offerVariant === 'beta_tester_10';
 
   // Vertrags- & Rechnungsdaten inkl. organischem Firmen-Logo-Upload
   const [companyName, setCompanyName] = useState('');
@@ -206,13 +215,14 @@ export default function OnboardingConversionModal({
           const next = { ...prev };
           data.forEach((row) => {
             if (next[row.tier_id]) {
+              const dbSetup = Number(row.setup_fee_eur ?? next[row.tier_id].setupFee);
               next[row.tier_id] = {
                 ...next[row.tier_id],
                 name: row.display_name || next[row.tier_id].name,
                 regularPrice: Number(row.regular_price_eur ?? next[row.tier_id].regularPrice),
                 promoPrice: Number(row.promo_50pct_price_eur ?? next[row.tier_id].promoPrice),
                 promoMonths: Number(row.promo_months ?? next[row.tier_id].promoMonths),
-                setupFee: Number(row.setup_fee_eur ?? 0),
+                setupFee: dbSetup > 0 ? dbSetup : 3500,
                 maxCompanies: Number(row.max_companies ?? next[row.tier_id].maxCompanies),
                 maxMailboxes: Number(row.max_mailboxes ?? next[row.tier_id].maxMailboxes),
                 warroomLimit: Number(row.warroom_monthly_limit ?? next[row.tier_id].warroomLimit),
@@ -238,6 +248,7 @@ export default function OnboardingConversionModal({
 
   const effectiveDemoCount = Math.max(serverDemoCount, ownLocalAktenCount);
   const activeTierSpec = tierCatalog[selectedSaasTier] || tierCatalog.bronze;
+  const activeSetupFee = offerVariant === 'beta_tester_10' ? 0 : (activeTierSpec.setupFee || 3500);
 
   // Vorbefüllung aus gespeichertem Onboarding-Datensatz, B2B-Anfrage, MEINE FIRMA & Auth-Metadaten
   const hydrateFormFields = useCallback(
@@ -304,8 +315,11 @@ export default function OnboardingConversionModal({
         setSelectedSaasTier('silber');
       }
 
-      if (typeof existingRow?.promo_50pct_6m === 'boolean') {
-        setPromo50Pct6m(existingRow.promo_50pct_6m);
+      const savedVariant = existingRow?.pricing_summary?.offer_variant;
+      if (savedVariant && ['fruehbucher_50pct', 'flex_monthly', 'beta_tester_10'].includes(savedVariant)) {
+        setOfferVariant(savedVariant);
+      } else if (typeof existingRow?.promo_50pct_6m === 'boolean') {
+        setOfferVariant(existingRow.promo_50pct_6m ? 'fruehbucher_50pct' : 'flex_monthly');
       }
 
       setCompanyName((prev) => prev || fallbackCompany);
@@ -897,6 +911,8 @@ export default function OnboardingConversionModal({
       const isEnterprise = selectedPackage === 'enterprise_byok';
       const effectiveSaasTier = isEnterprise ? 'enterprise_byok' : selectedSaasTier;
       const tierObj = tierCatalog[selectedSaasTier] || tierCatalog.bronze;
+      const isBeta10 = !isEnterprise && offerVariant === 'beta_tester_10';
+      const effectiveSetupFee = isEnterprise ? 24000 : isBeta10 ? 0 : (tierObj.setupFee || 3500);
       const bindingMonths = isEnterprise ? 12 : promo50Pct6m ? 12 : 1;
 
       // Scanner-/Papierpost-Setup & Firmen-Logo werden zentral in byok_config gesichert (keine DB-Migration nötig)
@@ -942,13 +958,24 @@ export default function OnboardingConversionModal({
         ? {
             package_label: `Managed SaaS – ${tierObj.name}`,
             tier: tierObj.id,
-            setup_fee_eur: 0,
+            offer_variant: offerVariant,
+            setup_fee_eur: effectiveSetupFee,
+            extra_company_setup_eur: 500,
+            extra_tool_setup_eur: 1500,
+            extra_seat_monthly_eur: 50,
             regular_monthly_eur: tierObj.regularPrice,
             promo_monthly_eur: promo50Pct6m ? tierObj.promoPrice : tierObj.regularPrice,
             promo_50pct_applied: Boolean(promo50Pct6m),
             promo_months: promo50Pct6m ? tierObj.promoMonths : 0,
             binding_months: bindingMonths,
+            billing_mode: 'postpaid_1st_next_month_zugferd_en16931',
+            addon_prices_eur_net: {
+              warroom_10: 40,
+              fax_pages_100: 20,
+              scans_100: 15
+            },
             included_quotas: {
+              included_seats: tierObj.includedSeats,
               max_companies: tierObj.maxCompanies,
               max_mailboxes: tierObj.maxMailboxes,
               warroom_monthly: tierObj.warroomLimit,
@@ -960,6 +987,8 @@ export default function OnboardingConversionModal({
         : {
             package_label: 'Paket 2: Enterprise / Eigenbetrieb (BYOK)',
             tier: 'enterprise_byok',
+            offer_variant: 'enterprise_custom',
+            setup_fee_from_eur: 24000,
             pricing_mode: 'individual_enterprise'
           };
 
@@ -1029,10 +1058,12 @@ export default function OnboardingConversionModal({
       });
 
       const pkgLabel = !isEnterprise
-        ? promo50Pct6m
-          ? `MANAGED SAAS – ${tierObj.name.toUpperCase()} (${tierObj.promoPrice} €/Mo. in Monat 1–6, danach ${tierObj.regularPrice} €/Mo. • 0 € Einrichtung • 12 Mo. Laufzeit)`
-          : `MANAGED SAAS – ${tierObj.name.toUpperCase()} (${tierObj.regularPrice} €/Mo. ab Tag 1 • 0 € Einrichtung • monatlich flexibel)`
-        : 'PAKET 2: ENTERPRISE / EIGENBETRIEB (BYOK – Eigene Infrastruktur / Keys)';
+        ? isBeta10
+          ? `MANAGED SAAS – ${tierObj.name.toUpperCase()} [TOP-10 BETA-TESTER] (${tierObj.promoPrice} €/Mo. in Monat 1–6, danach ${tierObj.regularPrice} €/Mo. • 0 € Setup vorbehaltlich Top-10-Kontingent • 12 Mo. Mindestlaufzeit)`
+          : promo50Pct6m
+            ? `MANAGED SAAS – ${tierObj.name.toUpperCase()} [FRÜHBUCHER BIS 15.01.2027] (${tierObj.promoPrice} €/Mo. in Monat 1–6, danach ${tierObj.regularPrice} €/Mo. • ${effectiveSetupFee} € Setup Vorkasse • 12 Mo. Mindestlaufzeit)`
+            : `MANAGED SAAS – ${tierObj.name.toUpperCase()} [FLEXIBEL OHNE RABATT] (${tierObj.regularPrice} €/Mo. ab Monat 1 • ${effectiveSetupFee} € Setup Vorkasse • ab Monat 1 monatlich kündbar)`
+        : 'PAKET 2: ENTERPRISE / EIGENBETRIEB (BYOK – Projektsetup ab 24.000 € netto)';
 
       const byokReadyList = [
         byokReadyGemini ? 'Gemini' : null,
@@ -1046,7 +1077,7 @@ export default function OnboardingConversionModal({
         '==================================================================================',
         `Gewählter Tarif:   ${pkgLabel}`,
         !isEnterprise
-          ? `Kontingente:       ${tierObj.maxCompanies} Firma/Firmen • ${tierObj.maxMailboxes} Postfächer • ${tierObj.warroomLimit} Claude-War-Rooms • ${tierObj.scanLimit} Scans • ${tierObj.faxPagesLimit} Fax-Seiten`
+          ? `Kontingente:       bis ${tierObj.includedSeats} Zugang/Zugänge • bis ${tierObj.maxCompanies} Firma/Firmen • ${tierObj.maxMailboxes} Postfächer • ${tierObj.warroomLimit} KI-Tiefenläufe • ${tierObj.scanLimit} KI-Scans • ${tierObj.faxPagesLimit} Fax-Seiten`
           : null,
         `Unternehmen:       ${companyName.trim()} (${legalForm})`,
         `Firmen-Logo:       ${cleanLogoUrl || 'Nicht hochgeladen (Initialen-Badge aktiv)'}`,
@@ -1274,12 +1305,12 @@ export default function OnboardingConversionModal({
                 {isLimitReached ? (
                   <>
                     <strong>Ihr Testkontingent von 10 Vorgängen ist ausgeschöpft – Ihre bisherigen Akten bleiben selbstverständlich einsehbar.</strong>{' '}
-                    Wechseln Sie jetzt ohne Einrichtungsgebühr (0 € Setup) in den Echtbetrieb: volle Claude-Sonnet-Dual-KI im Analyseraum, eigenes Firmen-Logo, Mitarbeiter-E-Mail-Adressen, Büro-Scanner &amp; Cloud-Fax – <strong>jetzt mit 50 % Start-Vorteil in den ersten 6 Monaten (ab 125 €/Monat)</strong>.
+                    Wechseln Sie jetzt schlüsselfertig innerhalb von 10 Tagen in den Echtbetrieb: volle Claude-Sonnet-Dual-KI für KI-Tiefenläufe, eigenes Firmen-Logo, Mitarbeiter-E-Mail-Adressen, Büro-Scanner &amp; Cloud-Fax – <strong>mit 50 % Frühbucher-Vorteil bis 15.01.2027 (ab 125 €/Monat in Monat 1–6; 0 € Setup für die ersten 10 Beta-Tester)</strong>.
                   </>
                 ) : (
                   <>
                     <strong>Überzeugt vom Workflow im SONAR Cockpit?</strong>{' '}
-                    Fordern Sie mit 1 Klick Ihren kurzen Beratungstermin an oder wählen Sie direkt Ihren Wunschtarif (Bronze / Silber / Gold) inkl. eigenem Firmen-Branding – <strong>0 € Einrichtungsgebühr &amp; 50 % Rabatt in den ersten 6 Monaten</strong>.
+                    Fordern Sie mit 1 Klick Ihren kurzen Beratungstermin an oder wählen Sie direkt Ihren Wunschtarif (Bronze / Silber / Gold) inkl. schlüsselfertigem 10-Tage-Setup – <strong>50 % Frühbucher-Rabatt bis 15.01.2027 (Monat 1–6) oder ab Monat 1 monatlich kündbar</strong>.
                   </>
                 )}
               </div>
@@ -1399,7 +1430,7 @@ export default function OnboardingConversionModal({
                 <div style={{ fontSize: '12px', color: theme.textMuted, marginTop: '2px' }}>
                   {isMandatoryGate
                     ? 'Bitte wählen Sie Ihren Tarif und vervollständigen Sie Ihre Angaben für Firmen-Branding, E-Mail-, Cloud-Fax- & Scanner-Einrichtung.'
-                    : '0 € Einrichtungsgebühr • Volle Claude-Sonnet-Dual-KI in allen Tarifen • 50 % Rabatt in Monat 1–6'}
+                    : 'Schlüsselfertiges 10-Tage-Setup • Monatslizenz nachträglich per ZUGFeRD EN16931 • -50 % Frühbucher-Vorteil bis 15.01.2027'}
                 </div>
               </div>
 
@@ -1504,7 +1535,7 @@ export default function OnboardingConversionModal({
                     }}
                   >
                     <strong style={{ color: accentBlue }}>Persönliche Kurzberatung ohne Warteschleife:</strong>{' '}
-                    Prüfen Sie kurz Ihre vorausgefüllten Kontaktdaten und klicken Sie auf Absenden. Ihre Anfrage geht sofort als Prioritäts-Lead an uns (inkl. Empfehlung zum passenden Bronze-/Silber-/Gold-Tarif, Mitarbeiter-E-Mail-, Scanner- &amp; Fax-Einbindung sowie 50-%-Startvorteil).
+                    Prüfen Sie kurz Ihre vorausgefüllten Kontaktdaten und klicken Sie auf Absenden. Ihre Anfrage geht sofort als Prioritäts-Lead an uns (inkl. Empfehlung zum passenden Bronze-/Silber-/Gold-Tarif, Kombi-Setup, Mitarbeiter-E-Mail-, Scanner- &amp; Fax-Einbindung sowie 50-%-Frühbucher-Vorteil).
                   </div>
 
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
@@ -1590,7 +1621,7 @@ export default function OnboardingConversionModal({
                       rows={3}
                       value={cbNote}
                       onChange={(e) => setCbNote(e.target.value)}
-                      placeholder="Optional: z. B. Einbindung von 3 Mitarbeiter-E-Mail-Adressen, Büro-Scanner (Scan-to-Email), Übernahme bisheriger Test-Akten..."
+                      placeholder="Optional: z. B. Einbindung von 3 Mitarbeiter-Zugängen, Büro-Scanner (Scan-to-Email), Kombi mit Managercockpit..."
                       style={{ ...modalInputStyle, resize: 'vertical' }}
                     />
                   </div>
@@ -1640,7 +1671,7 @@ export default function OnboardingConversionModal({
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
                       <span style={{ fontSize: '13px', fontWeight: 900, color: accentBlue, textTransform: 'uppercase' }}>
-                        1. Betriebsmodell &amp; Tarifpaket wählen (0 € Einrichtungsgebühr)
+                        1. Betriebsmodell &amp; Tarifpaket wählen (100 % glatte B2B-Nettopreise)
                       </span>
                       {mandanten.length > 0 && (
                         <button
@@ -1686,11 +1717,11 @@ export default function OnboardingConversionModal({
                             Paket 1: Managed SaaS (Bronze / Silber / Gold)
                           </strong>
                           <span style={{ background: primaryBlue, color: '#FFFFFF', padding: '2px 8px', borderRadius: '999px', fontSize: '10px', fontWeight: 800 }}>
-                            SCHLÜSSELFERTIG
+                            SCHLÜSSELFERTIG (10 TAGE)
                           </span>
                         </div>
                         <div style={{ fontSize: '12px', color: theme.textMuted, lineHeight: 1.4 }}>
-                          Komplett betreut auf unserer Infrastruktur inkl. Claude-Sonnet-Analyseraum, E-Mail, Büro-Scanner &amp; Cloud-Fax – ohne eigene API-Keys und mit 0 € Setup.
+                          Komplett betreut auf unserer Infrastruktur inkl. KI-Tiefenläufen, E-Mail, Büro-Scanner &amp; Cloud-Fax – Setup 3.500 € (1. Tool inkl. 1. Firma; 0 € für Top-10-Beta-Tester).
                         </div>
                       </div>
 
@@ -1712,16 +1743,16 @@ export default function OnboardingConversionModal({
                             Paket 2: Enterprise / Eigenbetrieb (BYOK)
                           </strong>
                           <span style={{ border: `1px solid ${accentBlue}`, color: accentBlue, padding: '2px 8px', borderRadius: '999px', fontSize: '10px', fontWeight: 800 }}>
-                            EIGENE INSTANZ
+                            AB 24.000 € SETUP
                           </span>
                         </div>
                         <div style={{ fontSize: '12px', color: theme.textMuted, lineHeight: 1.4 }}>
-                          Dediziertes Einzel-Deployment mit Ihren eigenen Cloud- &amp; API-Zugängen (Bring Your Own Key) nach individueller Projektvereinbarung.
+                          Dediziertes Einzel-Deployment mit Ihren eigenen Cloud- &amp; API-Zugängen (Bring Your Own Key) nach individueller Projektvereinbarung (ab 24.000 € netto).
                         </div>
                       </div>
                     </div>
 
-                    {/* BRONZE / SILBER / GOLD TARIF-KARTEN & 50%-STARTAKTIONS-SCHALTER (BEI MANAGED SAAS) */}
+                    {/* BRONZE / SILBER / GOLD TARIF-KARTEN & KONDITIONS-SCHALTER (BEI MANAGED SAAS) */}
                     {selectedPackage === 'saas_managed' && (
                       <div
                         style={{
@@ -1734,7 +1765,7 @@ export default function OnboardingConversionModal({
                           gap: '12px'
                         }}
                       >
-                        {/* LAUFZEIT- & 50%-RABATT-UMSCHALTER */}
+                        {/* LAUFZEIT- & RABATT-UMSCHALTER GEMÄSS BLOCK C */}
                         <div
                           style={{
                             display: 'flex',
@@ -1747,40 +1778,56 @@ export default function OnboardingConversionModal({
                           }}
                         >
                           <div style={{ fontSize: '12.5px', fontWeight: 800, color: theme.textMain }}>
-                            Abrechnungs- &amp; Einführungsvorteil wählen:
+                            Laufzeit- &amp; Einführungskondition wählen:
                           </div>
                           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                             <button
                               type="button"
-                              onClick={() => setPromo50Pct6m(true)}
+                              onClick={() => setOfferVariant('fruehbucher_50pct')}
                               style={{
                                 padding: '6px 12px',
                                 borderRadius: '999px',
-                                border: promo50Pct6m ? `1.5px solid ${orangeAccent}` : `1px solid ${theme.border}`,
-                                background: promo50Pct6m ? orangeSoftBg : theme.cardBg,
-                                color: promo50Pct6m ? orangeAccent : theme.textMuted,
+                                border: offerVariant === 'fruehbucher_50pct' ? `1.5px solid ${orangeAccent}` : `1px solid ${theme.border}`,
+                                background: offerVariant === 'fruehbucher_50pct' ? orangeSoftBg : theme.cardBg,
+                                color: offerVariant === 'fruehbucher_50pct' ? orangeAccent : theme.textMuted,
                                 fontSize: '12px',
                                 fontWeight: 800,
                                 cursor: 'pointer'
                               }}
                             >
-                              Start-Aktion: 6 Monate -50 % Rabatt (12 Mo. Laufzeit)
+                              Frühbucher bis 15.01.2027: -50 % Mon. 1–6 (3.500 € Setup • 12 Mo.)
                             </button>
                             <button
                               type="button"
-                              onClick={() => setPromo50Pct6m(false)}
+                              onClick={() => setOfferVariant('flex_monthly')}
                               style={{
                                 padding: '6px 12px',
                                 borderRadius: '999px',
-                                border: !promo50Pct6m ? `1.5px solid ${accentBlue}` : `1px solid ${theme.border}`,
-                                background: !promo50Pct6m ? softBlueBg : theme.cardBg,
-                                color: !promo50Pct6m ? accentBlue : theme.textMuted,
+                                border: offerVariant === 'flex_monthly' ? `1.5px solid ${accentBlue}` : `1px solid ${theme.border}`,
+                                background: offerVariant === 'flex_monthly' ? softBlueBg : theme.cardBg,
+                                color: offerVariant === 'flex_monthly' ? accentBlue : theme.textMuted,
                                 fontSize: '12px',
                                 fontWeight: 800,
                                 cursor: 'pointer'
                               }}
                             >
-                              Monatlich kündbar (Regulärpreis ab Tag 1)
+                              Ab Monat 1 monatlich kündbar (3.500 € Setup • ohne Rabatt)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setOfferVariant('beta_tester_10')}
+                              style={{
+                                padding: '6px 12px',
+                                borderRadius: '999px',
+                                border: offerVariant === 'beta_tester_10' ? `1.5px solid ${orangeAccent}` : `1px solid ${theme.border}`,
+                                background: offerVariant === 'beta_tester_10' ? orangeSoftBg : theme.cardBg,
+                                color: offerVariant === 'beta_tester_10' ? orangeAccent : theme.textMuted,
+                                fontSize: '12px',
+                                fontWeight: 800,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              Top-10 SC Beta-Tester: 0 € Setup &amp; -50 % Mon. 1–6 (12 Mo.)
                             </button>
                           </div>
                         </div>
@@ -1791,6 +1838,7 @@ export default function OnboardingConversionModal({
                             const t = tierCatalog[tierKey];
                             const isSelected = selectedSaasTier === tierKey;
                             const activePrice = promo50Pct6m ? t.promoPrice : t.regularPrice;
+                            const cardSetup = offerVariant === 'beta_tester_10' ? 0 : (t.setupFee || 3500);
                             const isGold = tierKey === 'gold';
                             const cardAccent = isGold ? orangeAccent : accentBlue;
                             const cardButtonBg = isGold ? orangeAccent : primaryBlue;
@@ -1847,10 +1895,12 @@ export default function OnboardingConversionModal({
                                     )}
                                   </div>
 
-                                  <div style={{ fontSize: '11.5px', color: promo50Pct6m ? orangeAccent : theme.textMuted, fontWeight: 700 }}>
-                                    {promo50Pct6m
-                                      ? `In Monat 1–${t.promoMonths} (-50 %), ab Monat ${t.promoMonths + 1} regulär ${t.regularPrice} € • 0 € Setup`
-                                      : '0 € Einrichtungsgebühr • monatlich flexibel'}
+                                  <div style={{ fontSize: '11.5px', color: promo50Pct6m ? orangeAccent : theme.textMuted, fontWeight: 700, lineHeight: 1.4 }}>
+                                    {offerVariant === 'beta_tester_10'
+                                      ? `Monat 1–${t.promoMonths} (-50 %), ab Monat ${t.promoMonths + 1} regulär ${t.regularPrice} € • 0 € Setup (Top-10-Kontingent) • 12 Mo. Mindestlaufzeit`
+                                      : promo50Pct6m
+                                        ? `Monat 1–${t.promoMonths} (-50 %), ab Monat ${t.promoMonths + 1} regulär ${t.regularPrice} € • Setup ${cardSetup.toLocaleString('de-DE')} € (Vorkasse) • 12 Mo. Mindestlaufzeit`
+                                        : `Ab Monat 1 monatlich kündbar (1 Mon. zum Monatsende) • Setup ${cardSetup.toLocaleString('de-DE')} € (Vorkasse, 10 Tage)`}
                                   </div>
 
                                   <div style={{ fontSize: '11.5px', color: theme.textMuted, lineHeight: 1.4 }}>
@@ -1867,11 +1917,12 @@ export default function OnboardingConversionModal({
                                       color: theme.textMain
                                     }}
                                   >
-                                    • <strong>{t.maxCompanies === 1 ? '1 Firma' : `bis ${t.maxCompanies} Firmen`}</strong> unter „MEINE FIRMA“<br />
+                                    • <strong>{t.includedSeats === 1 ? '1 Zugang' : `bis ${t.includedSeats} Zugänge`}</strong> (+50 €/Mo. je Extra-Zugang)<br />
+                                    • <strong>{t.maxCompanies === 1 ? '1 Firma inkl.' : `bis ${t.maxCompanies} Firmen`}</strong> (+500 € Setup je Zusatzfirma)<br />
                                     • <strong>bis {t.maxMailboxes} Mitarbeiter-Postfächer</strong><br />
-                                    • <strong>{t.warroomLimit} High-End Analysen / Mo.</strong> (Claude-Sonnet-Dual-KI)<br />
-                                    • <strong>{t.scanLimit} KI-Dokumenten- &amp; Mail-Scans / Mo.</strong><br />
-                                    • <strong>{t.faxPagesLimit} Cloud-Fax-Seiten / Mo.</strong>
+                                    • <strong>{t.warroomLimit} KI-Tiefenläufe / Mo.</strong> (Claude-Sonnet-Dual-KI)<br />
+                                    • <strong>{t.scanLimit} KI-Scans / Mo.</strong><br />
+                                    • <strong>{t.faxPagesLimit} Fax-Seiten / Mo.</strong>
                                     {t.dedicatedFaxIncluded ? ' + eigene Faxnummer inkl.' : ' (inkl. Sendebericht)'}
                                   </div>
                                 </div>
@@ -1896,7 +1947,7 @@ export default function OnboardingConversionModal({
                         </div>
 
                         <div style={{ fontSize: '11.5px', color: theme.textMuted, lineHeight: 1.45 }}>
-                          <strong>Fair-Use-Sicherheit ohne Kostenfalle:</strong> Werbe-Mails im Posteingang verwerfen kostet 0 Scans. Bei Bedarf an Spitzenmonaten jederzeit flexibel nachbuchbar (+10 High-End Analysen: 39 € • +100 KI-Scans: 15 € • +100 Fax-Seiten: 19 €).
+                          <strong>Hetzner-Prinzip &amp; glatte B2B-Zusatzpakete:</strong> Setup einmalig vorab (10 Tage Einrichtung; +1.500 € je weiteres SONAR-Tool, bei MC-Kombi -50 % in Monat 1–12). Monatslizenzen werden nachträglich zum 1. des Folgemonats per ZUGFeRD-E-Rechnung (EN16931) abgerechnet. Bei Spitzenbedarf jederzeit nachbuchbar: <strong>+10 KI-Tiefenläufe: 40 € • +100 Fax-Seiten: 20 € • +100 KI-Scans: 15 €</strong>.
                         </div>
                       </div>
                     )}
@@ -2480,7 +2531,7 @@ export default function OnboardingConversionModal({
                           type="text"
                           value={customerNotes}
                           onChange={(e) => setCustomerNotes(e.target.value)}
-                          placeholder="z. B. Wunschtermin für kurze Team-Einweisung..."
+                          placeholder="z. B. Wunschtermin für kurze Team-Einweisung oder Kombi-Wunsch..."
                           style={modalInputStyle}
                         />
                       </div>
@@ -2493,7 +2544,7 @@ export default function OnboardingConversionModal({
                         onChange={(e) => setAvvRequested(e.target.checked)}
                         style={{ width: '16px', height: '16px', accentColor: primaryBlue, flexShrink: 0 }}
                       />
-                      <span>Auftragsverarbeitungsvertrag (AVV gem. Art. 28 DSGVO) bitte zusammen mit den Vertragsunterlagen zusenden.</span>
+                      <span>Auftragsverarbeitungsvertrag (AVV gem. Art. 28 DSGVO) bitte zusammen mit den Vertragsunterlagen bereitstellen.</span>
                     </label>
 
                     <label
@@ -2519,10 +2570,12 @@ export default function OnboardingConversionModal({
                       />
                       <span>
                         {selectedPackage === 'saas_managed'
-                          ? promo50Pct6m
-                            ? `Ich beauftrage verbindlich den Tarif ${activeTierSpec.name} für ${activeTierSpec.promoPrice} € netto/Monat in den ersten ${activeTierSpec.promoMonths} Monaten (danach ${activeTierSpec.regularPrice} € netto/Monat, 0 € Einrichtungsgebühr, 12 Monate Mindestlaufzeit).`
-                            : `Ich beauftrage verbindlich den Tarif ${activeTierSpec.name} für ${activeTierSpec.regularPrice} € netto/Monat (0 € Einrichtungsgebühr, monatlich kündbar).`
-                          : 'Ich übermittle diese Angaben verbindlich zur Erstellung der Enterprise-/BYOK-Projektvereinbarung und technischen Einrichtung.'}
+                          ? offerVariant === 'beta_tester_10'
+                            ? `Ich beauftrage verbindlich den Tarif ${activeTierSpec.name} im Top-10-Beta-Tester-Kontingent für ${activeTierSpec.promoPrice} € netto/Monat in Monat 1–${activeTierSpec.promoMonths} (danach ${activeTierSpec.regularPrice} € netto/Monat, Abrechnung nachträglich zum 1. des Folgemonats; 0 € Setup für 1. Firma vorbehaltlich freiem Top-10-Platz; 12 Monate Mindestlaufzeit, ab Monat 13 monatlich kündbar zum Monatsende).`
+                            : promo50Pct6m
+                              ? `Ich beauftrage verbindlich den Tarif ${activeTierSpec.name} im Frühbucher-Vorteil für ${activeTierSpec.promoPrice} € netto/Monat in Monat 1–${activeTierSpec.promoMonths} (danach ${activeTierSpec.regularPrice} € netto/Monat, Abrechnung nachträglich zum 1. des Folgemonats; Setup einmalig ${activeSetupFee.toLocaleString('de-DE')} € netto inkl. 1. Firma per Vorkasse; 12 Monate Mindestlaufzeit, ab Monat 13 monatlich kündbar zum Monatsende).`
+                              : `Ich beauftrage verbindlich den Tarif ${activeTierSpec.name} für ${activeTierSpec.regularPrice} € netto/Monat (Abrechnung nachträglich zum 1. des Folgemonats; Setup einmalig ${activeSetupFee.toLocaleString('de-DE')} € netto inkl. 1. Firma per Vorkasse; ab Monat 1 monatlich kündbar mit 1 Monat Frist zum Monatsende).`
+                          : 'Ich übermittle diese Angaben verbindlich zur Erstellung der Enterprise-/BYOK-Projektvereinbarung (Setup ab 24.000 € netto) und technischen Einrichtung.'}
                       </span>
                     </label>
                   </div>
