@@ -43,6 +43,143 @@ function buildSmartExcerptForIngestion(fullText, maxChars = 32000) {
   ].join('');
 }
 
+
+// Normalisiert sowohl das flache SONAR-Cockpit-JSON als auch verschachtelte Kanzlei-Skill-JSONs
+// (z. B. { akte: {...}, ausgang: {...}, fristen: [...] } oder { akte: {...}, eingang: {...} }).
+function normalizeImportedJsonPayload(rawObj) {
+  if (!rawObj || typeof rawObj !== 'object') return rawObj;
+  if (rawObj.typ === 'Bulk-Gegner' && Array.isArray(rawObj.daten)) return rawObj;
+
+  const akteBlk = rawObj.akte && typeof rawObj.akte === 'object' ? rawObj.akte : null;
+  const ausgangBlk =
+    rawObj.ausgang && typeof rawObj.ausgang === 'object'
+      ? rawObj.ausgang
+      : rawObj.schreiben && typeof rawObj.schreiben === 'object'
+        ? rawObj.schreiben
+        : rawObj.entwurf && typeof rawObj.entwurf === 'object'
+          ? rawObj.entwurf
+          : null;
+  const eingangBlk = rawObj.eingang && typeof rawObj.eingang === 'object' ? rawObj.eingang : null;
+  const msgBlk = ausgangBlk || eingangBlk || null;
+
+  const isNestedKanzleiFormat = Boolean(akteBlk || msgBlk || Array.isArray(rawObj.fristen));
+  if (!isNestedKanzleiFormat) return rawObj;
+
+  // Interne Aktennummer (z. B. "0035-WUS-COLD") vs. externes Gegner-Aktenzeichen (z. B. "5696/26") trennen
+  const akteAzRaw = String(akteBlk?.aktenzeichen || '').trim();
+  const akteGegnerAz = String(
+    akteBlk?.gegner_az || akteBlk?.externes_aktenzeichen || akteBlk?.geschaeftszeichen || ''
+  ).trim();
+  const looksLikeInternalSign = /^\d{3,4}-[A-Za-z0-9]+/i.test(akteAzRaw);
+
+  const unserZeichen =
+    rawObj.unser_zeichen ||
+    akteBlk?.unser_zeichen ||
+    (akteGegnerAz || looksLikeInternalSign ? akteAzRaw : '') ||
+    '';
+
+  const externesAktenzeichen =
+    rawObj.aktenzeichen ||
+    akteGegnerAz ||
+    (!looksLikeInternalSign ? akteAzRaw : '') ||
+    '';
+
+  const isAusgang = Boolean(ausgangBlk) || /^ausgang/i.test(String(rawObj.typ || akteBlk?.status || ''));
+  const normalizedTyp = isAusgang ? 'Ausgang' : 'Eingang';
+
+  const docDatum =
+    normalizeDateForInput(
+      rawObj.datum || msgBlk?.datum || akteBlk?.datum || ''
+    ) || new Date().toISOString().split('T')[0];
+
+  // Fristen-Array auswerten: Bevorzugt die früheste kommende Frist (> Dokumentdatum / heute)
+  let pickedFristDate = '';
+  let pickedFristLabel = '';
+  if (Array.isArray(rawObj.fristen) && rawObj.fristen.length > 0) {
+    const validFristen = rawObj.fristen
+      .map((f) => ({
+        datum: normalizeDateForInput(f?.datum || f?.frist || ''),
+        bezeichnung: String(f?.bezeichnung || f?.titel || f?.text || '').trim(),
+        prioritaet: String(f?.prioritaet || '').trim().toLowerCase()
+      }))
+      .filter((f) => Boolean(f.datum))
+      .sort((a, b) => a.datum.localeCompare(b.datum));
+
+    const futureFristen = validFristen.filter((f) => f.datum > docDatum);
+    const chosen = futureFristen[0] || validFristen[0] || null;
+    if (chosen) {
+      pickedFristDate = chosen.datum;
+      pickedFristLabel = chosen.bezeichnung;
+    }
+  }
+
+  const normalizedAktion =
+    rawObj.aktion ||
+    msgBlk?.aktion ||
+    msgBlk?.typ ||
+    akteBlk?.status ||
+    pickedFristLabel ||
+    (isAusgang ? 'Ausgang versandbereit' : 'Eingang prüfen');
+
+  return {
+    ...rawObj,
+    unser_zeichen: unserZeichen,
+    aktenzeichen: externesAktenzeichen,
+    unsere_firma: rawObj.unsere_firma || akteBlk?.mandant || akteBlk?.unsere_firma || '',
+    unser_ansprechpartner:
+      rawObj.unser_ansprechpartner || akteBlk?.unser_ansprechpartner || '',
+    kontakt:
+      rawObj.kontakt ||
+      akteBlk?.gegner ||
+      akteBlk?.gegner_name ||
+      akteBlk?.behoerde ||
+      '',
+    ansprechpartner:
+      rawObj.ansprechpartner ||
+      akteBlk?.ansprechpartner ||
+      akteBlk?.gegner_ansprechpartner ||
+      msgBlk?.ansprechpartner ||
+      '',
+    gegner_telefon: rawObj.gegner_telefon || akteBlk?.telefon || akteBlk?.gegner_telefon || '',
+    gegner_fax: rawObj.gegner_fax || akteBlk?.fax || akteBlk?.gegner_fax || msgBlk?.empfaenger_fax || '',
+    gegner_email:
+      rawObj.gegner_email ||
+      msgBlk?.empfaenger_email ||
+      akteBlk?.email ||
+      akteBlk?.gegner_email ||
+      '',
+    thema:
+      rawObj.thema ||
+      msgBlk?.betreff ||
+      akteBlk?.thema ||
+      akteBlk?.rechtsgebiet ||
+      '',
+    brief_entwurf:
+      rawObj.brief_entwurf ||
+      msgBlk?.text ||
+      msgBlk?.brief_entwurf ||
+      msgBlk?.inhalt ||
+      rawObj.textentwurf ||
+      rawObj.nachricht ||
+      '',
+    typ: normalizedTyp,
+    datum: docDatum,
+    kanal: rawObj.kanal || msgBlk?.versandweg || msgBlk?.kanal || 'E-Mail',
+    aktion: normalizedAktion,
+    wiedervorlage:
+      rawObj.wiedervorlage ||
+      rawObj.wv_intern ||
+      (isAusgang ? pickedFristDate : '') ||
+      '',
+    frist_extern:
+      rawObj.frist_extern ||
+      rawObj.frist ||
+      (!isAusgang ? pickedFristDate : '') ||
+      '',
+    bezug_akte: rawObj.bezug_akte || akteBlk?.bezug_akte || ''
+  };
+}
+
 export function useAktenScannerImport({
   session,
   akten,
@@ -176,7 +313,12 @@ export function useAktenScannerImport({
     setJsonImport(val);
 
     try {
-      const obj = JSON.parse(val);
+      const cleanedVal = val
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+      const rawParsed = JSON.parse(cleanedVal);
+      const obj = normalizeImportedJsonPayload(rawParsed);
 
       if (obj.typ === 'Bulk-Gegner' && Array.isArray(obj.daten)) {
         setLaedt(true);
