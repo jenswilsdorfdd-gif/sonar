@@ -1665,12 +1665,14 @@ export default function AktenFormular({
                 {(() => {
                   const hasEmail = Boolean((gegnerEmail || '').trim());
                   const hasFax = Boolean((gegnerFax || '').trim());
-                  const draftStarted =
-                    typ === 'Ausgang' || (briefEntwurf || '').trim().length >= 25 || isLegalConfirmed;
+                  // Warnung nur anzeigen, wenn wirklich ein aktiver Textentwurf vorliegt (nicht nach geleertem Formular nach erfolgreichem Versand)
+                  const alreadySent = Boolean(versandPdfUrl && typ === 'Ausgang');
+                  const hasActiveDraft =
+                    !alreadySent && ((briefEntwurf || '').trim().length >= 15 || isLegalConfirmed);
                   const canFillEmailFromCrm = !hasEmail && Boolean(crmChannelMatch.suggestedEmail);
                   const canFillFaxFromCrm = !hasFax && Boolean(crmChannelMatch.suggestedFax);
 
-                  if (!hasEmail && !hasFax && (draftStarted || canFillEmailFromCrm || canFillFaxFromCrm)) {
+                  if (!hasEmail && !hasFax && hasActiveDraft) {
                     return (
                       <div
                         style={{
@@ -1753,7 +1755,7 @@ export default function AktenFormular({
                     );
                   }
 
-                  if ((hasEmail || hasFax) && (canFillEmailFromCrm || canFillFaxFromCrm)) {
+                  if (!alreadySent && (hasEmail || hasFax) && (canFillEmailFromCrm || canFillFaxFromCrm)) {
                     return (
                       <div
                         style={{
