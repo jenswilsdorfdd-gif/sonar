@@ -19,6 +19,10 @@ import {
   getFallakteStorageFilename
 } from '../utils/fallakteBuilder';
 
+// Modulweite In-Flight-Sperre gegen parallele Doppel-Syncs derselben Akte im SONAR AKTEN-RADAR
+const activeAktenRadarSyncs = new Set();
+const pendingAktenRadarResyncs = new Set();
+
 export function useAktenActions({
   session,
   OWNER_USER_ID,
@@ -170,6 +174,82 @@ export function useAktenActions({
     }
 
     return true;
+  };
+
+  // --- SONAR AKTEN-RADAR (STUFE 1.2c TEIL 2): NICHT-BLOCKIERENDE HINTERGRUND-CHUNKING-&-EMBEDDING-SYNC ---
+  // Zerlegt alle .md-Zwillinge & Schreiben einer Akte resumable in public.akte_document_chunks (SHA-256-dedupliziert).
+  const syncAktenRadarInBackground = (targetAkteId, options = {}) => {
+    if (!targetAkteId || !session?.user?.id) return;
+
+    const akteKey = String(targetAkteId);
+    const localAkte = akten.find((a) => String(a.id) === akteKey);
+    if (localAkte?.is_demo_showcase) return;
+
+    if (activeAktenRadarSyncs.has(akteKey)) {
+      pendingAktenRadarResyncs.add(akteKey);
+      return;
+    }
+
+    activeAktenRadarSyncs.add(akteKey);
+
+    (async () => {
+      try {
+        let startDocIndex = 0;
+        let hasMore = true;
+        let rounds = 0;
+        let totalEmbedded = 0;
+        let totalSkipped = 0;
+        const maxRounds = 12; // Sicherheitsdeckel (> 1.100 Chunks / > 450 Seiten pro Lauf)
+
+        while (hasMore && rounds < maxRounds) {
+          rounds++;
+          const { data, error } = await supabase.functions.invoke('sonar-akten-radar-ingest', {
+            body: {
+              action: 'sync_akte_from_storage',
+              akte_id: akteKey,
+              start_doc_index: startDocIndex,
+              max_chunks_per_run: 96,
+              force_reindex: Boolean(options?.forceReindex)
+            }
+          });
+
+          if (error || !data?.ok) {
+            console.warn(
+              'SONAR AKTEN-RADAR Hintergrund-Index Hinweis:',
+              error?.message || data?.error || 'Unbekannte Antwort'
+            );
+            break;
+          }
+
+          totalEmbedded += Number(data.chunks_embedded || 0);
+          totalSkipped += Number(data.chunks_skipped_unchanged || 0);
+          hasMore = Boolean(data.has_more);
+          startDocIndex =
+            typeof data.next_doc_index === 'number' ? data.next_doc_index : startDocIndex + 1;
+        }
+
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('sonar:akten-radar-synced', {
+              detail: {
+                akteId: akteKey,
+                chunksEmbedded: totalEmbedded,
+                chunksSkipped: totalSkipped,
+                rounds
+              }
+            })
+          );
+        }
+      } catch (radarErr) {
+        console.warn('SONAR AKTEN-RADAR Hintergrund-Index Ausnahme:', radarErr);
+      } finally {
+        activeAktenRadarSyncs.delete(akteKey);
+        if (pendingAktenRadarResyncs.has(akteKey)) {
+          pendingAktenRadarResyncs.delete(akteKey);
+          syncAktenRadarInBackground(akteKey);
+        }
+      }
+    })();
   };
 
   // --- AUTOMATISCHER & MANUELLER FALLAKTEN-GENERATOR (STORAGE + WISSENSDATENBANK + OPTIONAL GITHUB FÜR OWNER) ---
@@ -802,6 +882,7 @@ export function useAktenActions({
 
     await syncFallakteById(mergeTargetId);
     await syncFallakteById(sourceId);
+    syncAktenRadarInBackground(mergeTargetId);
 
     setMergeSourceId(null);
     setMergeTargetId('');
@@ -898,6 +979,7 @@ export function useAktenActions({
 
         if (updatedHist?.[0]?.akte_id) {
           syncFallakteById(updatedHist[0].akte_id);
+          syncAktenRadarInBackground(updatedHist[0].akte_id);
         }
 
         ladeDaten();
@@ -1364,6 +1446,7 @@ export function useAktenActions({
 
       if (aktuelleAkteId) {
         syncFallakteById(aktuelleAkteId);
+        syncAktenRadarInBackground(aktuelleAkteId);
       }
 
       const preventWarRoom = autoSaveOverrides && autoSaveOverrides.preventWarRoom;
@@ -1768,6 +1851,7 @@ export function useAktenActions({
 
           if (selectedAkteId) {
             syncFallakteById(selectedAkteId);
+            syncAktenRadarInBackground(selectedAkteId);
           }
 
           resetFormMaskeComplete();
@@ -2192,6 +2276,7 @@ export function useAktenActions({
             await supabase.from('akten_historie').update(histPatch).eq('id', savedRefs.historieId);
             if (savedRefs.akteId) {
               syncFallakteById(savedRefs.akteId);
+              syncAktenRadarInBackground(savedRefs.akteId);
             }
             ladeDaten();
           }
@@ -2228,6 +2313,7 @@ export function useAktenActions({
     proceedToSaveOrTriage,
     handleSpeichernCheck,
     handleResendVersand,
-    syncFallakteDocument
+    syncFallakteDocument,
+    syncAktenRadarInBackground
   };
 }
