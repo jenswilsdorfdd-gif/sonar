@@ -263,21 +263,21 @@ export default function AktenCockpit({
       const recommendation = isUrgent
         ? {
             level: 'urgent',
-            headline: 'ERGEBNIS: Sofort handeln – Akte anlegen & Tiefenprüfung starten',
+            headline: 'WAS TUN? Sofort handeln – Akte anlegen & direkt in die Tiefenprüfung geben',
             text: hasFrist
-              ? `Frist erkannt (${formatDatum(parsed.frist_extern)}). Empfehlung: Akte automatisch anlegen und den Vorgang direkt durch die große 4-Stationen-Analyse prüfen lassen.`
-              : 'Förmliches bzw. risikorelevantes Schreiben erkannt. Empfehlung: Akte anlegen und direkt eine Tiefenprüfung starten.'
+              ? `Frist erkannt (${formatDatum(parsed.frist_extern)}). Klicken Sie unten auf „Akte anlegen & Tiefenprüfung“ – die 4 Handlungswege starten sofort ohne weitere Rückfrage.`
+              : 'Förmliches oder risikorelevantes Schreiben erkannt. Klicken Sie unten auf „Akte anlegen & Tiefenprüfung“ für eine sofortige Ausarbeitung.'
           }
         : isRoutine
           ? {
               level: 'routine',
-              headline: 'ERGEBNIS: Routine-Vorgang – Akte anlegen & ablegen',
-              text: 'Regulärer Vorgang ohne akute Eskalations-Signale. Empfehlung: Einfach als Akte anlegen und sauber ablegen (optional mit Wiedervorlage).'
+              headline: 'WAS TUN? Routine-Schreiben – einfach ablegen',
+              text: 'Kein Handlungs- oder Fristdruck erkannt. Einfach über „Nur ablegen / in Maske öffnen“ sauber wegsortieren.'
             }
           : {
               level: 'check',
-              headline: 'ERGEBNIS: Fall genauer prüfen – Akte anlegen (mit Wiedervorlage)',
-              text: 'Das Dokument enthält prüfenswerte Punkte. Empfehlung: Akte anlegen, Wiedervorlage setzen oder bei Bedarf direkt die Tiefenprüfung starten.'
+              headline: 'WAS TUN? Auf Wiedervorlage legen oder gezielt prüfen',
+              text: 'Enthält prüfenswerte Punkte ohne akute Frist. Als Akte mit Wiedervorlage sichern oder bei Bedarf direkt in die Tiefenprüfung geben.'
             };
 
       setQuickResult({
@@ -396,6 +396,7 @@ export default function AktenCockpit({
 
     setActiveWarRoomDossier({
       akte_id: insertedAkte.id,
+      auto_start_analysis: true,
       is_demo_showcase: false,
       unser_zeichen: zeichenVal,
       unsere_firma: firmaName,
@@ -1029,6 +1030,7 @@ export default function AktenCockpit({
 
     setActiveWarRoomDossier({
       akte_id: targetAkte.id,
+      auto_start_analysis: false,
       is_demo_showcase: Boolean(targetAkte.is_demo_showcase),
       unser_zeichen: targetAkte.unser_zeichen || '',
       unsere_firma: targetAkte.unsere_firma || '',
@@ -1864,6 +1866,25 @@ export default function AktenCockpit({
                   <strong style={{ fontSize: '14px', color: theme.textMain }}>
                     {quickResult.parsed.thema || quickResult.fileName}
                   </strong>
+
+                  {quickResult.parsed.brief_entwurf && (
+                    <div
+                      style={{
+                        fontSize: '12.5px',
+                        color: theme.textMain,
+                        lineHeight: 1.5,
+                        padding: '9px 12px',
+                        borderRadius: '8px',
+                        background: theme.inputBg,
+                        border: `1px solid ${theme.border}`
+                      }}
+                    >
+                      <strong style={{ color: theme.textMuted, fontSize: '11px', textTransform: 'uppercase', display: 'block', marginBottom: '3px' }}>
+                        Worum geht es?
+                      </strong>
+                      {quickResult.parsed.brief_entwurf}
+                    </div>
+                  )}
 
                   <div
                     style={{
