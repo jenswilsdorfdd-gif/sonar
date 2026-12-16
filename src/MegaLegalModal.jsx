@@ -1566,8 +1566,12 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
           }
         }
 
-        // Manueller Start: Bei neuen Akten ohne gespeicherten Entwurf startet kein automatischer KI-Lauf (0 Kontingent-Verbrauch beim bloßen Öffnen).
+        // 1-Klick-Direktstart: Wenn der Nutzer vorne bewusst "Akte anlegen & Tiefenprüfung" gewählt hat, startet die Auswertung sofort ohne zweite Rückfrage.
+        // Beim bloßen Öffnen aus der Aktenliste bleibt der Schutz aktiv (0 Kontingent-Verbrauch bis zum Klick auf "Auswertung starten").
         setIsDraftingPhase(false);
+        if (dossier?.auto_start_analysis === true) {
+          await startFreshAnalysis(effectiveUnlocked, detectedPrimaryOwner, detectedMeta, false);
+        }
       } else {
         abortRunRef.current++;
         warroomSessionStepsRef.current = 0;
@@ -2386,7 +2390,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
             userSelect: isDemoMode ? "none" : "auto"
           }}
         >
-          {/* MANUELLER STARTBILDSCHIRM (0 KONTINGENT-VERBRAUCH BEIM BLOSSEN ÖFFNEN) */}
+          {/* KOMPAKTER START-SCHUTZ BEIM ÖFFNEN AUS DER AKTENLISTE (0 KONTINGENT-VERBRAUCH BEIM BLOSSEN REINSCHAUEN) */}
           {!strategyBriefing && !hasDraftMessages && !isLoading && (
             <div
               data-help="warroom_manual_start"
@@ -2415,118 +2419,29 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                   Akte bereit zur Auswertung
                 </h3>
                 <p style={{ margin: 0, fontSize: "13px", lineHeight: 1.55, color: palette.textMain }}>
-                  Die Prüfung startet erst nach Ihrem Klick – beim bloßen Reinschauen wird kein Kontingent verbraucht.
-                  Wählen Sie aus, wie gründlich Ihre Unterlagen vor dem Entwurf ausgewertet werden sollen:
+                  Beim bloßen Öffnen einer Akte wird kein Kontingent verbraucht. Starten Sie mit einem Klick die Auswertung aller Unterlagen und erhalten Sie 4 klare Handlungswege für Ihr Schreiben.
                 </p>
               </div>
 
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: isMobileScreen ? "1fr" : "repeat(2, minmax(0, 1fr))",
-                  gap: "12px"
-                }}
-              >
-                <div
+              <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  disabled={isRadarRunning || isLoading}
+                  onClick={() => startFreshAnalysis(isUnlockedAccount, isPrimaryOwner, sessionUserMeta, false)}
                   style={{
-                    padding: "14px 16px",
-                    borderRadius: "10px",
-                    border: `1px solid ${palette.border}`,
-                    backgroundColor: palette.surfaceBg,
-                    display: "flex",
-                    flexDirection: "column",
-                    justifyContent: "space-between",
-                    gap: "12px"
+                    padding: "12px 20px",
+                    borderRadius: "8px",
+                    backgroundColor: palette.primaryBlue,
+                    color: "#FFFFFF",
+                    border: `1px solid ${palette.primaryBlue}`,
+                    fontWeight: 800,
+                    fontSize: "13.5px",
+                    cursor: isRadarRunning || isLoading ? "not-allowed" : "pointer",
+                    opacity: isRadarRunning || isLoading ? 0.6 : 1
                   }}
                 >
-                  <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                    <div style={{ fontSize: "13.5px", fontWeight: 800, color: palette.textMain }}>
-                      Standard-Auswertung (Schnell)
-                    </div>
-                    <p style={{ margin: 0, fontSize: "12.5px", lineHeight: 1.5, color: palette.textMuted }}>
-                      Ideal für übersichtliche Schreiben und normale Vorgänge. Erstellt direkt die Sachstands-Auswertung mit 4 klaren Handlungswegen.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={isRadarRunning || isLoading}
-                    onClick={() => startFreshAnalysis(isUnlockedAccount, isPrimaryOwner, sessionUserMeta, false)}
-                    style={{
-                      width: "100%",
-                      padding: "11px 14px",
-                      borderRadius: "8px",
-                      backgroundColor: palette.primaryBlue,
-                      color: "#FFFFFF",
-                      border: `1px solid ${palette.primaryBlue}`,
-                      fontWeight: 800,
-                      fontSize: "13px",
-                      cursor: isRadarRunning || isLoading ? "not-allowed" : "pointer",
-                      opacity: isRadarRunning || isLoading ? 0.6 : 1
-                    }}
-                  >
-                    Akte auswerten &amp; 4 Handlungswege vorschlagen
-                  </button>
-                </div>
-
-                {Boolean(dossier?.akte_id) && (
-                  <div
-                    style={{
-                      padding: "14px 16px",
-                      borderRadius: "10px",
-                      border: `1px solid ${palette.orangeBorder}`,
-                      backgroundColor: palette.orangeSoftBg,
-                      display: "flex",
-                      flexDirection: "column",
-                      justifyContent: "space-between",
-                      gap: "12px"
-                    }}
-                  >
-                    <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
-                        <span style={{ fontSize: "13.5px", fontWeight: 800, color: palette.textMain }}>
-                          Gründliche Akten-Vorprüfung + Auswertung
-                        </span>
-                        <span
-                          style={{
-                            padding: "2px 7px",
-                            borderRadius: "5px",
-                            fontSize: "10px",
-                            fontWeight: 800,
-                            backgroundColor: palette.orangeAccent,
-                            color: "#FFFFFF",
-                            textTransform: "uppercase"
-                          }}
-                        >
-                          Für dicke Akten
-                        </span>
-                      </div>
-                      <p style={{ margin: 0, fontSize: "12.5px", lineHeight: 1.5, color: palette.textMuted }}>
-                        Prüft zuerst jede Seite aller Unterlagen einzeln auf Fristen, Widersprüche, fehlende Anlagen und Risiken – und erstellt direkt danach die 4 Handlungswege.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={isRadarRunning || isLoading}
-                      onClick={() => handleRunOneClickAktenRadar({ autoStartBriefing: true })}
-                      style={{
-                        width: "100%",
-                        padding: "11px 14px",
-                        borderRadius: "8px",
-                        backgroundColor: palette.orangeAccent,
-                        color: "#FFFFFF",
-                        border: `1px solid ${palette.orangeAccent}`,
-                        fontWeight: 800,
-                        fontSize: "13px",
-                        cursor: isRadarRunning || isLoading ? "not-allowed" : "pointer",
-                        opacity: isRadarRunning || isLoading ? 0.6 : 1
-                      }}
-                    >
-                      {isRadarRunning
-                        ? "Unterlagen werden vorgeprüft..."
-                        : "Alle Seiten gründlich vorprüfen & 4 Handlungswege vorschlagen"}
-                    </button>
-                  </div>
-                )}
+                  Auswertung &amp; 4 Handlungswege starten
+                </button>
               </div>
             </div>
           )}
