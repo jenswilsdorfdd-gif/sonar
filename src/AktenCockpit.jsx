@@ -176,6 +176,80 @@ export default function AktenCockpit({
   const [analyseDirectLoading, setAnalyseDirectLoading] = useState(false);
   const [analyseDirectStatus, setAnalyseDirectStatus] = useState('');
 
+  // Prüft vor dem Anlegen einer Akte zuverlässig, ob bereits eine passende Bestandsakte existiert (AZ, unser Zeichen oder Gegner+Firma)
+  const findMatchingExistingAkte = (parsedObj) => {
+    if (!parsedObj || !Array.isArray(akten) || akten.length === 0) return null;
+    const realAkten = akten.filter((a) => !a?.is_demo_showcase);
+    if (realAkten.length === 0) return null;
+
+    const norm = (v) => String(v || '').trim().toLowerCase().replace(/\s+/g, '');
+    const normWords = (v) =>
+      String(v || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9äöüß\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    const pUnserZeichen = norm(parsedObj.unser_zeichen);
+    const pAz = norm(parsedObj.aktenzeichen);
+    const pKontakt = normWords(parsedObj.kontakt || parsedObj.gegner_name);
+    const pFirma = normWords(parsedObj.unsere_firma);
+
+    // 1. Treffer über exaktes eigenes Aktenzeichen
+    if (pUnserZeichen.length >= 4) {
+      const hit = realAkten.find((a) => norm(a.unser_zeichen) === pUnserZeichen);
+      if (hit) return hit;
+    }
+
+    // 2. Treffer über externes Aktenzeichen / Geschäftszeichen der Gegenseite
+    if (pAz.length >= 4) {
+      const hit =
+        realAkten.find((a) => norm(a.aktenzeichen) === pAz) ||
+        realAkten.find((a) => {
+          const aAz = norm(a.aktenzeichen);
+          return aAz.length >= 4 && (aAz.includes(pAz) || pAz.includes(aAz));
+        });
+      if (hit) return hit;
+    }
+
+    // 3. Treffer über bestehenden Gegner/Absender (offene Akten bevorzugt) + optional passende eigene Firma
+    if (pKontakt.length >= 5) {
+      const contactTokens = pKontakt
+        .split(' ')
+        .filter((w) => w.length >= 4 && !['gmbh', 'haftungsbeschränkt', 'rechtsanwälte', 'kanzlei', 'stadt', 'amt'].includes(w));
+
+      const openFirst = [...realAkten].sort((a, b) => {
+        const aOpen = a.status !== 'Erledigt' ? 0 : 1;
+        const bOpen = b.status !== 'Erledigt' ? 0 : 1;
+        if (aOpen !== bOpen) return aOpen - bOpen;
+        return new Date(b.created_at || 0) - new Date(a.created_at || 0);
+      });
+
+      const hit = openFirst.find((a) => {
+        const aKontakt = normWords(a.gegner_name);
+        if (!aKontakt || aKontakt.length < 4) return false;
+        const kontaktMatches =
+          aKontakt === pKontakt ||
+          aKontakt.includes(pKontakt) ||
+          pKontakt.includes(aKontakt) ||
+          (contactTokens.length > 0 && contactTokens.some((t) => aKontakt.includes(t)));
+        if (!kontaktMatches) return false;
+
+        if (pFirma.length >= 3 && a.unsere_firma) {
+          const aFirma = normWords(a.unsere_firma);
+          if (aFirma && !(aFirma.includes(pFirma) || pFirma.includes(aFirma))) {
+            return false;
+          }
+        }
+        return true;
+      });
+      if (hit) return hit;
+    }
+
+    return null;
+  };
+
   // Schnell-Analyse direkt auf der Startseite (ohne Zwangssprung nach AKTEN)
   const handleRunQuickAnalysis = async () => {
     if (!quickFile || quickLoading) return;
@@ -260,24 +334,35 @@ export default function AktenCockpit({
       const isRoutine =
         !isUrgent && /rechnung|quittung|bestätigung|information|werbung|newsletter|kontoauszug/.test(themaLow);
 
+      const matchedAkte = findMatchingExistingAkte(parsed);
+      const akteActionLabel = matchedAkte
+        ? `Zu Akte [${matchedAkte.unser_zeichen || 'Bestand'}] hinzufügen & Tiefenprüfung`
+        : 'Neue Akte anlegen & Tiefenprüfung';
+
       const recommendation = isUrgent
         ? {
             level: 'urgent',
-            headline: 'WAS TUN? Sofort handeln – Akte anlegen & direkt in die Tiefenprüfung geben',
+            headline: matchedAkte
+              ? `WAS TUN? Sofort handeln – zu Akte [${matchedAkte.unser_zeichen || 'Bestand'}] zuordnen & direkt prüfen`
+              : 'WAS TUN? Sofort handeln – neue Akte anlegen & direkt in die Tiefenprüfung geben',
             text: hasFrist
-              ? `Frist erkannt (${formatDatum(parsed.frist_extern)}). Klicken Sie unten auf „Akte anlegen & Tiefenprüfung“ – die 4 Handlungswege starten sofort ohne weitere Rückfrage.`
-              : 'Förmliches oder risikorelevantes Schreiben erkannt. Klicken Sie unten auf „Akte anlegen & Tiefenprüfung“ für eine sofortige Ausarbeitung.'
+              ? `Frist erkannt (${formatDatum(parsed.frist_extern)}). Klicken Sie unten auf „${akteActionLabel}“ – die 4 Handlungswege starten sofort ohne weitere Rückfrage.`
+              : `Förmliches oder risikorelevantes Schreiben erkannt. Klicken Sie unten auf „${akteActionLabel}“ für eine sofortige Ausarbeitung.`
           }
         : isRoutine
           ? {
               level: 'routine',
-              headline: 'WAS TUN? Routine-Schreiben – einfach ablegen',
-              text: 'Kein Handlungs- oder Fristdruck erkannt. Einfach über „Nur ablegen / in Maske öffnen“ sauber wegsortieren.'
+              headline: matchedAkte
+                ? `WAS TUN? Routine-Schreiben – einfach zu Akte [${matchedAkte.unser_zeichen || 'Bestand'}] ablegen`
+                : 'WAS TUN? Routine-Schreiben – einfach ablegen',
+              text: 'Kein Handlungs- oder Fristdruck erkannt. Einfach sauber wegsortieren.'
             }
           : {
               level: 'check',
-              headline: 'WAS TUN? Auf Wiedervorlage legen oder gezielt prüfen',
-              text: 'Enthält prüfenswerte Punkte ohne akute Frist. Als Akte mit Wiedervorlage sichern oder bei Bedarf direkt in die Tiefenprüfung geben.'
+              headline: matchedAkte
+                ? `WAS TUN? Zu Akte [${matchedAkte.unser_zeichen || 'Bestand'}] mit Wiedervorlage ablegen oder prüfen`
+                : 'WAS TUN? Auf Wiedervorlage legen oder gezielt prüfen',
+              text: 'Enthält prüfenswerte Punkte ohne akute Frist. Mit Wiedervorlage sichern oder bei Bedarf direkt in die Tiefenprüfung geben.'
             };
 
       setQuickResult({
@@ -285,6 +370,7 @@ export default function AktenCockpit({
         fileObj: quickFile,
         parsed,
         rawText: fullRawText,
+        matchedAkte,
         recommendation
       });
       setQuickStatus('');
@@ -297,9 +383,9 @@ export default function AktenCockpit({
     }
   };
 
-  // Legt vor einer Tiefenprüfung automatisch die Akte (inkl. Dokument-Upload & erstem Historie-Eintrag) an
-  // und öffnet danach direkt die große 4-Stationen-Analyse mit sauberer akte_id
-  const createAkteAndOpenDeepAnalysis = async ({ parsed, rawTextVal, fileObj, fileNameVal }) => {
+  // Ordnet das Dokument vor einer Tiefenprüfung automatisch einer erkannten Bestandsakte zu ODER legt eine neue Akte an
+  // (inkl. Storage-Upload + .md-Zwilling fürs Akten-Radar) und öffnet direkt die 4-Stationen-Analyse mit sauberer akte_id
+  const createAkteAndOpenDeepAnalysis = async ({ parsed, rawTextVal, fileObj, fileNameVal, existingAkte = null }) => {
     if (!session?.user?.id) {
       showToast('Bitte zuerst anmelden.', 'error');
       return;
@@ -311,29 +397,19 @@ export default function AktenCockpit({
         ? mandanten.find((m) => String(m?.compliance_profile?.rechtsform || '').toLowerCase() !== 'privat') || mandanten[0]
         : null);
 
-    const firmaName = String(parsed?.unsere_firma || defaultMandant?.firmenname || 'Meine Firma').trim();
-    const kontaktName = String(parsed?.kontakt || parsed?.gegner_name || 'Unbekannter Absender').trim();
-    const themaVal = String(parsed?.thema || fileNameVal || 'Dokumentenprüfung').trim();
-    const azVal = String(parsed?.aktenzeichen || '').trim();
+    const matchedExisting = existingAkte || findMatchingExistingAkte(parsed);
+
+    const firmaName = String(
+      matchedExisting?.unsere_firma || parsed?.unsere_firma || defaultMandant?.firmenname || 'Meine Firma'
+    ).trim();
+    const kontaktName = String(
+      matchedExisting?.gegner_name || parsed?.kontakt || parsed?.gegner_name || 'Unbekannter Absender'
+    ).trim();
+    const themaVal = String(parsed?.thema || matchedExisting?.thema || fileNameVal || 'Dokumentenprüfung').trim();
+    const azVal = String(parsed?.aktenzeichen || matchedExisting?.aktenzeichen || '').trim();
     const fristVal = normalizeDateForInput(parsed?.frist_extern || '');
 
-    // Neues Aktenzeichen generieren, falls nicht vorhanden
-    let zeichenVal = String(parsed?.unser_zeichen || '').trim();
-    if (!zeichenVal) {
-      const isBamFirma =
-        /\bbam\b/i.test(firmaName) || (/market/i.test(firmaName) && /(brand|brenn)/i.test(firmaName));
-      const mPrefix = (isBamFirma ? 'BAM' : generateMandantPrefix(firmaName, isPrimaryOwner)).toUpperCase();
-      const gPrefix = kontaktName.split(' ')[0].replace(/[^a-zA-ZäöüÄÖÜß0-9]/g, '') || 'Kontakt';
-      let maxNum = 0;
-      (akten || []).forEach((a) => {
-        if (a.is_demo_showcase) return;
-        const n = parseAktenNummer(a.unser_zeichen);
-        if (n !== null && n > maxNum) maxNum = n;
-      });
-      zeichenVal = `${String(maxNum + 1).padStart(4, '0')}-${mPrefix}-${gPrefix}`;
-    }
-
-    // Datei (falls vorhanden) direkt in Storage hochladen
+    // Datei (falls vorhanden) + .md-Volltext-Zwilling direkt in Storage hochladen
     let uploadedDocUrl = null;
     if (fileObj) {
       try {
@@ -343,36 +419,71 @@ export default function AktenCockpit({
         if (!upErr) {
           const { data: pub } = supabase.storage.from('dokumente').getPublicUrl(storagePath);
           if (pub?.publicUrl) uploadedDocUrl = pub.publicUrl;
+
+          // Parallel den .md-Zwilling ablegen, damit SONAR AKTEN-RADAR sofort seitenindexieren kann
+          const cleanRaw = String(rawTextVal || '').trim();
+          if (cleanRaw.length >= 25 && /\.pdf$/i.test(storagePath)) {
+            const mdPath = storagePath.replace(/\.pdf$/i, '.md');
+            const mdBlob = new Blob([cleanRaw], { type: 'text/markdown;charset=utf-8' });
+            await supabase.storage.from('dokumente').upload(mdPath, mdBlob, { upsert: true }).catch(() => {});
+          }
         }
       } catch (_upEx) {}
     }
 
-    const { data: insertedAkte, error: akteErr } = await supabase
-      .from('akten')
-      .insert([
-        {
-          user_id: uid,
-          unser_zeichen: zeichenVal,
-          unsere_firma: firmaName,
-          unser_ansprechpartner: defaultMandant?.ansprechpartner || null,
-          gegner_name: kontaktName,
-          gegner_ansprechpartner: parsed?.ansprechpartner || null,
-          gegner_email: parsed?.gegner_email || null,
-          aktenzeichen: azVal || null,
-          thema: themaVal,
-          status: 'Offen'
-        }
-      ])
-      .select()
-      .single();
+    let targetAkteId = matchedExisting?.id || null;
+    let zeichenVal = String(matchedExisting?.unser_zeichen || parsed?.unser_zeichen || '').trim();
 
-    if (akteErr || !insertedAkte) {
-      throw new Error(akteErr?.message || 'Akte konnte vor der Analyse nicht angelegt werden.');
+    if (!targetAkteId) {
+      // Neues Aktenzeichen generieren, falls nicht vorhanden
+      if (!zeichenVal) {
+        const isBamFirma =
+          /\bbam\b/i.test(firmaName) || (/market/i.test(firmaName) && /(brand|brenn)/i.test(firmaName));
+        const mPrefix = (isBamFirma ? 'BAM' : generateMandantPrefix(firmaName, isPrimaryOwner)).toUpperCase();
+        const gPrefix = kontaktName.split(' ')[0].replace(/[^a-zA-ZäöüÄÖÜß0-9]/g, '') || 'Kontakt';
+        let maxNum = 0;
+        (akten || []).forEach((a) => {
+          if (a.is_demo_showcase) return;
+          const n = parseAktenNummer(a.unser_zeichen);
+          if (n !== null && n > maxNum) maxNum = n;
+        });
+        zeichenVal = `${String(maxNum + 1).padStart(4, '0')}-${mPrefix}-${gPrefix}`;
+      }
+
+      const { data: insertedAkte, error: akteErr } = await supabase
+        .from('akten')
+        .insert([
+          {
+            user_id: uid,
+            unser_zeichen: zeichenVal,
+            unsere_firma: firmaName,
+            unser_ansprechpartner: defaultMandant?.ansprechpartner || null,
+            gegner_name: kontaktName,
+            gegner_ansprechpartner: parsed?.ansprechpartner || null,
+            gegner_email: parsed?.gegner_email || null,
+            aktenzeichen: azVal || null,
+            thema: themaVal,
+            status: 'Offen'
+          }
+        ])
+        .select()
+        .single();
+
+      if (akteErr || !insertedAkte) {
+        throw new Error(akteErr?.message || 'Akte konnte vor der Analyse nicht angelegt werden.');
+      }
+      targetAkteId = insertedAkte.id;
+    } else {
+      // Bei neuem Eingang zu einer Bestandsakte: Status wieder auf Offen setzen und alten Chat-Cache für die frische Analyse leeren
+      await supabase
+        .from('akten')
+        .update({ status: 'Offen', war_room_chat: null })
+        .eq('id', targetAkteId);
     }
 
     const histPayload = {
       user_id: uid,
-      akte_id: insertedAkte.id,
+      akte_id: targetAkteId,
       datum: normalizeDateForInput(parsed?.datum || '') || new Date().toISOString().split('T')[0],
       typ: 'Eingang',
       kanal: 'Upload / Schnell-Analyse',
@@ -392,21 +503,26 @@ export default function AktenCockpit({
       await ladeDaten();
     }
 
-    showToast(`Akte [${zeichenVal}] automatisch angelegt – öffne 4-Stationen-Analyse...`, 'success');
+    showToast(
+      matchedExisting
+        ? `Dokument zu Akte [${zeichenVal}] hinzugefügt – starte 4-Stationen-Analyse...`
+        : `Neue Akte [${zeichenVal}] angelegt – starte 4-Stationen-Analyse...`,
+      'success'
+    );
 
     setActiveWarRoomDossier({
-      akte_id: insertedAkte.id,
+      akte_id: targetAkteId,
       auto_start_analysis: true,
       is_demo_showcase: false,
       unser_zeichen: zeichenVal,
       unsere_firma: firmaName,
-      unser_ansprechpartner: defaultMandant?.ansprechpartner || '',
+      unser_ansprechpartner: matchedExisting?.unser_ansprechpartner || defaultMandant?.ansprechpartner || '',
       unser_fax: defaultMandant?.fax || '',
       aktenzeichen: azVal,
       kontakt: kontaktName,
-      ansprechpartner: parsed?.ansprechpartner || '',
+      ansprechpartner: parsed?.ansprechpartner || matchedExisting?.gegner_ansprechpartner || '',
       gegner_fax: parsed?.gegner_fax || '',
-      gegner_email: parsed?.gegner_email || '',
+      gegner_email: parsed?.gegner_email || matchedExisting?.gegner_email || '',
       thema: themaVal,
       frist_extern: fristVal,
       brief_entwurf: parsed?.brief_entwurf || String(rawTextVal || '').slice(0, 6000),
@@ -1960,10 +2076,11 @@ export default function AktenCockpit({
                           parsed: quickResult.parsed,
                           rawTextVal: quickResult.rawText,
                           fileObj: quickResult.fileObj,
-                          fileNameVal: quickResult.fileName
+                          fileNameVal: quickResult.fileName,
+                          existingAkte: quickResult.matchedAkte || null
                         });
                       } catch (err) {
-                        showToast('Fehler beim Anlegen der Akte: ' + (err?.message || err), 'error');
+                        showToast('Fehler beim Übernehmen in die Akte: ' + (err?.message || err), 'error');
                       } finally {
                         setQuickCreatingAkte(false);
                       }
@@ -1989,8 +2106,12 @@ export default function AktenCockpit({
                     <Icon name="brain" size={14} style={{ flexShrink: 0 }} />
                     <span>
                       {quickCreatingAkte
-                        ? 'Lege Akte an...'
-                        : 'Akte anlegen & Tiefenprüfung'}
+                        ? quickResult.matchedAkte
+                          ? 'Ordne Akte zu...'
+                          : 'Lege Akte an...'
+                        : quickResult.matchedAkte
+                          ? `Zu Akte [${quickResult.matchedAkte.unser_zeichen || 'Bestand'}] & Tiefenprüfung`
+                          : 'Neue Akte anlegen & Tiefenprüfung'}
                     </span>
                   </button>
 
@@ -2005,6 +2126,9 @@ export default function AktenCockpit({
                         target: {
                           value: JSON.stringify({
                             ...quickResult.parsed,
+                            ...(quickResult.matchedAkte?.unser_zeichen
+                              ? { unser_zeichen: quickResult.matchedAkte.unser_zeichen }
+                              : {}),
                             wiedervorlage: quickResult.parsed.frist_extern ? '' : wvIn7Days,
                             raw_text: quickResult.rawText
                           })
@@ -2029,7 +2153,9 @@ export default function AktenCockpit({
                       textAlign: 'center'
                     }}
                   >
-                    Akte anlegen (Wiedervorlage)
+                    {quickResult.matchedAkte
+                      ? `Zu Akte [${quickResult.matchedAkte.unser_zeichen || 'Bestand'}] (Wiedervorlage)`
+                      : 'Neue Akte anlegen (Wiedervorlage)'}
                   </button>
 
                   <button
@@ -2042,6 +2168,9 @@ export default function AktenCockpit({
                         target: {
                           value: JSON.stringify({
                             ...quickResult.parsed,
+                            ...(quickResult.matchedAkte?.unser_zeichen
+                              ? { unser_zeichen: quickResult.matchedAkte.unser_zeichen }
+                              : {}),
                             raw_text: quickResult.rawText
                           })
                         }
@@ -2065,7 +2194,9 @@ export default function AktenCockpit({
                       textAlign: 'center'
                     }}
                   >
-                    Nur ablegen / in Maske öffnen
+                    {quickResult.matchedAkte
+                      ? `Zu Akte [${quickResult.matchedAkte.unser_zeichen || 'Bestand'}] ablegen`
+                      : 'Als neue Akte ablegen / öffnen'}
                   </button>
 
                   <button
@@ -2339,7 +2470,7 @@ export default function AktenCockpit({
                   <span>
                     {analyseDirectLoading
                       ? 'Akte wird angelegt & geprüft...'
-                      : 'Akte anlegen & Tiefenprüfung starten'}
+                      : 'Akte zuordnen / anlegen & Tiefenprüfung starten'}
                   </span>
                 </button>
               </div>
