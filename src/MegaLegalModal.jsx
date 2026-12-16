@@ -83,23 +83,28 @@ function renderTextWithCitationBadges(rawText, palette) {
   });
 }
 
-// Liest bei Supabase FunctionsHttpError den echten JSON-Fehlertext aus err.context aus
+// Liest bei Supabase FunctionsHttpError den echten JSON-/Text-Fehler samt HTTP-Status aus err.context aus
 async function extractEdgeInvokeError(invokeErr, invokeData, fallbackMsg) {
   if (invokeData?.error) return String(invokeData.error);
   if (invokeErr && typeof invokeErr === "object" && invokeErr.context) {
+    const ctxRes = invokeErr.context;
+    const statusPrefix = ctxRes?.status ? `HTTP ${ctxRes.status}: ` : "";
     try {
-      const ctxRes = invokeErr.context;
-      if (typeof ctxRes.json === "function") {
-        const cloned = typeof ctxRes.clone === "function" ? ctxRes.clone() : ctxRes;
-        const errJson = await cloned.json();
-        if (errJson?.error) return String(errJson.error);
-        if (errJson?.message) return String(errJson.message);
-      } else if (typeof ctxRes.text === "function") {
-        const txt = await ctxRes.text();
-        if (txt) return txt.slice(0, 260);
+      const target = typeof ctxRes.clone === "function" ? ctxRes.clone() : ctxRes;
+      if (typeof target.text === "function") {
+        const rawTxt = await target.text();
+        if (rawTxt && rawTxt.trim()) {
+          try {
+            const errJson = JSON.parse(rawTxt);
+            if (errJson?.error) return `${statusPrefix}${String(errJson.error)}`;
+            if (errJson?.message) return `${statusPrefix}${String(errJson.message)}`;
+          } catch (_jsonErr) {
+            return `${statusPrefix}${rawTxt.trim().slice(0, 260)}`;
+          }
+        }
       }
     } catch (_parseErr) {
-      // Fallback auf message
+      if (statusPrefix) return `${statusPrefix}${invokeErr?.message || fallbackMsg}`;
     }
   }
   return invokeErr?.message || fallbackMsg;
@@ -462,6 +467,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
     if (!targetAkteId || isRadarRunning) return;
 
     setIsRadarRunning(true);
+    setErrorMsg(null);
     setRadarStatusMsg(null);
     setRadarPhaseLabel("Schritt 1/2: Alle Dokumente Ihrer Akte werden eingelesen und seitenweise aufbereitet...");
 
@@ -557,9 +563,13 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
         }
       }
 
+      if (lastScreenData?.dossier && typeof lastScreenData.dossier === "object") {
+        setRadarDossierRow(lastScreenData.dossier);
+      }
       const refreshed = await loadAktenRadarSnapshot(targetAkteId, false);
       const docsCov =
         refreshed.dossierRow?.documents_covered ??
+        lastScreenData?.dossier?.documents_covered ??
         lastScreenData?.documents_covered ??
         lastIngestData?.total_candidate_docs ??
         totalDocsProcessed;
@@ -572,10 +582,12 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
       });
     } catch (err) {
       console.error("[SONAR AKTEN-RADAR Error]:", err);
+      const errText = err?.message || "Fehler bei der gründlichen Akten-Vorprüfung.";
       setRadarStatusMsg({
         type: "error",
-        text: err?.message || "Fehler bei der gründlichen Akten-Vorprüfung."
+        text: errText
       });
+      setErrorMsg(`Akten-Vorprüfung abgebrochen: ${errText}`);
     } finally {
       setIsRadarRunning(false);
       setRadarPhaseLabel("");
@@ -1280,13 +1292,28 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
       if (error) throw new Error(error.message || "Fehler beim Erstellen der Lagebesprechung.");
       if (data?.error) throw new Error(data.error);
 
-      const briefingObj = data?.briefing || null;
-      if (briefingObj && Array.isArray(briefingObj.options)) {
-        setStrategyBriefing(briefingObj);
-        const firstRecommended = briefingObj.options.find((o) => o.is_recommended);
-        const initialSingleId = firstRecommended?.id || briefingObj.options[0]?.id;
-        setSelectedOptionIds(initialSingleId ? [initialSingleId] : []);
+      let briefingObj = data?.briefing || null;
+      if (!briefingObj && typeof data?.reply === "string") {
+        const trimmedReply = data.reply.trim();
+        if (trimmedReply.startsWith(String.fromCharCode(123))) {
+          try {
+            briefingObj = JSON.parse(trimmedReply);
+          } catch (_bParseErr) {
+            briefingObj = null;
+          }
+        }
       }
+      if (!briefingObj || !Array.isArray(briefingObj.options) || briefingObj.options.length === 0) {
+        throw new Error(
+          `Die KI-Auswertung lieferte keine strukturierten Handlungsoptionen (Provider: ${
+            data?.provider_used || "unbekannt"
+          }). Bitte erneut auf „Akte auswerten“ klicken.`
+        );
+      }
+      setStrategyBriefing(briefingObj);
+      const firstRecommended = briefingObj.options.find((o) => o.is_recommended);
+      const initialSingleId = firstRecommended?.id || briefingObj.options[0]?.id;
+      setSelectedOptionIds(initialSingleId ? [initialSingleId] : []);
 
       setMessages([{ role: "user", content: briefingInstructionOnly }]);
 
@@ -2505,7 +2532,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
           )}
 
           {/* SONAR AKTEN-RADAR – AKTEN-VORPRÜFUNG & FAKTEN-ÜBERSICHT (KLARES DEUTSCH) */}
-          {Boolean(dossier?.akte_id) && (radarDossierRow || isRadarRunning || strategyBriefing || hasDraftMessages) && (
+          {Boolean(dossier?.akte_id) && (radarDossierRow || isRadarRunning || Boolean(radarStatusMsg) || strategyBriefing || hasDraftMessages) && (
             <div
               data-help="warroom_akten_radar"
               style={{
