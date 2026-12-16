@@ -83,55 +83,128 @@ function renderTextWithCitationBadges(rawText, palette) {
   });
 }
 
-// Formatiert beliebige JSONB-Rasterfelder aus public.akte_radar_dossiers fehlertolerant für die 5-Raster-Ansicht
+// Liest bei Supabase FunctionsHttpError den echten JSON-Fehlertext aus err.context aus
+async function extractEdgeInvokeError(invokeErr, invokeData, fallbackMsg) {
+  if (invokeData?.error) return String(invokeData.error);
+  if (invokeErr && typeof invokeErr === "object" && invokeErr.context) {
+    try {
+      const ctxRes = invokeErr.context;
+      if (typeof ctxRes.json === "function") {
+        const cloned = typeof ctxRes.clone === "function" ? ctxRes.clone() : ctxRes;
+        const errJson = await cloned.json();
+        if (errJson?.error) return String(errJson.error);
+        if (errJson?.message) return String(errJson.message);
+      } else if (typeof ctxRes.text === "function") {
+        const txt = await ctxRes.text();
+        if (txt) return txt.slice(0, 260);
+      }
+    } catch (_parseErr) {
+      // Fallback auf message
+    }
+  }
+  return invokeErr?.message || fallbackMsg;
+}
+
+// Formatiert die exakten 5-Raster-JSONB-Felder aus sonar-akten-radar-screen (public.akte_radar_dossiers) sauber inkl. Quellenankern
 function normalizeRadarRasterLines(val) {
   if (!val) return [];
   if (typeof val === "string") {
     const t = val.trim();
     return t ? [t] : [];
   }
+  const formatCitations = (item) => {
+    const list = [];
+    if (Array.isArray(item?.quellen)) {
+      for (const q of item.quellen) {
+        const s = String(q || "").trim();
+        if (s) list.push(s.startsWith("[") ? s : `[${s}]`);
+      }
+    }
+    const single = item?.citation_label || item?.quelle || item?.bezug_quelle || item?.citation || item?.fundstelle || "";
+    if (single && list.length === 0) {
+      const s = String(single).trim();
+      if (s) list.push(s.startsWith("[") ? s : `[${s}]`);
+    }
+    return list.join(" ");
+  };
+
   if (Array.isArray(val)) {
     return val
       .map((item) => {
         if (!item) return "";
         if (typeof item === "string") return item.trim();
         if (typeof item === "object") {
-          const head =
-            item.titel ||
-            item.title ||
-            item.frist ||
-            item.datum ||
-            item.deadline ||
-            item.partei ||
-            item.anspruch ||
-            item.beweis ||
-            item.dokument ||
-            item.gefahr ||
-            item.gericht ||
-            item.frage ||
-            "";
-          const body =
-            item.beschreibung ||
-            item.summary ||
-            item.detail ||
-            item.inhalt ||
-            item.widerspruch ||
-            item.contradiction ||
-            item.risiko ||
-            item.kernaussage ||
-            item.hinweis ||
-            item.status ||
-            "";
-          const cit = item.citation_label || item.quelle || item.citation || item.fundstelle || "";
-          const citClean = cit
-            ? String(cit).trim().startsWith("[")
-              ? String(cit).trim()
-              : `[${String(cit).trim()}]`
-            : "";
+          const cits = formatCitations(item);
+
+          // 1. raster_fristen: { datum, art, prioritaet, beschreibung, quellen }
+          if (item.datum || item.frist || item.deadline) {
+            const d = String(item.datum || item.frist || item.deadline || "").trim();
+            const meta = [item.art, item.prioritaet ? `Prio: ${item.prioritaet}` : ""].filter(Boolean).join(" | ");
+            const desc = String(item.beschreibung || item.hinweis || "").trim();
+            const line = `${d}${meta ? ` (${meta})` : ""}${desc ? `: ${desc}` : ""}`;
+            return [line, cits].filter(Boolean).join(" ");
+          }
+
+          // 2. raster_ansprueche: { titel, richtung, betrag, normen, kurzbewertung, quellen }
+          if (item.kurzbewertung || item.normen || item.richtung) {
+            const title = String(item.titel || item.position || item.partei_oder_rolle || "Position").trim();
+            const betrag = item.betrag ? ` (${String(item.betrag).trim()})` : "";
+            const normen =
+              Array.isArray(item.normen) && item.normen.length > 0 ? ` — ${item.normen.join(", ")}` : "";
+            const body = String(item.kurzbewertung || item.beschreibung || "").trim();
+            const line = `${title}${betrag}${normen}${body ? `: ${body}` : ""}`;
+            return [line, cits].filter(Boolean).join(" ");
+          }
+
+          // 3. raster_beweise: { beweismittel, status, relevanz, quellen }
+          if (item.beweismittel) {
+            const bew = String(item.beweismittel).trim();
+            const st = item.status ? ` (${String(item.status).replace(/_/g, " ")})` : "";
+            const rel = String(item.relevanz || item.hinweis || "").trim();
+            const line = `${bew}${st}${rel ? `: ${rel}` : ""}`;
+            return [line, cits].filter(Boolean).join(" ");
+          }
+
+          // 4. raster_widersprueche: { titel, dokument_a, dokument_b, juristische_relevanz, quellen }
+          if (item.dokument_a || item.dokument_b || item.juristische_relevanz) {
+            const title = String(item.titel || item.thema || "Widerspruch").trim();
+            const pair = [item.dokument_a, item.dokument_b].filter(Boolean).join(" vs. ");
+            const rel = String(item.juristische_relevanz || item.befund || "").trim();
+            const line = `${title}${pair ? ` (${pair})` : ""}${rel ? `: ${rel}` : ""}`;
+            return [line, cits].filter(Boolean).join(" ");
+          }
+
+          // 5. raster_gefahren: { dringlichkeit, gefahr, erster_schritt, quellen }
+          if (item.gefahr || item.erster_schritt || item.sofort_pruefpunkt) {
+            const prio = item.dringlichkeit ? `${String(item.dringlichkeit).toUpperCase()}: ` : "";
+            const gef = String(item.gefahr || item.risiko || "").trim();
+            const step = String(item.erster_schritt || item.sofort_pruefpunkt || "").trim();
+            const line = `${prio}${gef}${step ? ` — Prüfpunkt: ${step}` : ""}`;
+            return [line, cits].filter(Boolean).join(" ");
+          }
+
+          // 6. rechtsprechung_abgleich: { titel, kategorie, relevanz_fuer_fall }
+          if (item.relevanz_fuer_fall) {
+            const title = String(item.titel || "Rechtsquelle").trim();
+            const kat = item.kategorie ? ` (${item.kategorie})` : "";
+            const rel = String(item.relevanz_fuer_fall).trim();
+            return [`${title}${kat}: ${rel}`, cits].filter(Boolean).join(" ");
+          }
+
+          // 7. offene_fragen: { frage, warum_entscheidend, bezug_quelle }
+          if (item.frage) {
+            const q = String(item.frage).trim();
+            const why = item.warum_entscheidend ? ` (${String(item.warum_entscheidend).trim()})` : "";
+            return [`${q}${why}`, cits].filter(Boolean).join(" ");
+          }
+
+          // Generischer Fallback
+          const head = item.titel || item.title || item.thema || "";
+          const body = item.beschreibung || item.summary || item.detail || item.inhalt || "";
           const combined = [head ? String(head).trim() : "", body ? String(body).trim() : ""]
             .filter(Boolean)
             .join(": ");
-          if (combined) return citClean ? `${combined} ${citClean}` : combined;
+          if (combined) return [combined, cits].filter(Boolean).join(" ");
           return JSON.stringify(item);
         }
         return String(item);
@@ -358,12 +431,15 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
       setRadarDossierRow(dRow);
       setRadarChunksCount(cCount);
 
-      // Falls eine Bestandsakte noch 0 Chunks hat, einmalig nicht-blockierend im Hintergrund indexieren
+      // Falls eine Bestandsakte noch 0 Chunks hat, einmalig nicht-blockierend im Hintergrund aus Storage synchronisieren
       if (allowSilentAutoIngest && cCount === 0 && autoIngestAkteRef.current !== akteId) {
         autoIngestAkteRef.current = akteId;
         supabase.functions
           .invoke("sonar-akten-radar-ingest", {
-            body: { akte_id: akteId, akteId }
+            body: {
+              action: "sync_akte_from_storage",
+              akte_id: akteId
+            }
           })
           .then((ingRes) => {
             if (!ingRes?.error && ingRes?.data?.ok !== false) {
@@ -380,72 +456,121 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
     }
   };
 
-  // 1-Klick SONAR AKTEN-RADAR: Struktur-Chunking + 1536d-Embeddings + paralleles 5-Raster-Screening & Master-Dossier
+  // 1-Klick SONAR AKTEN-RADAR: Resumable Storage-Sync (Stufe 1) + Paralleles 5-Raster-Map- & Reduce-Screening (Stufen 2 & 3)
   const handleRunOneClickAktenRadar = async () => {
     const targetAkteId = dossier?.akte_id;
     if (!targetAkteId || isRadarRunning) return;
 
     setIsRadarRunning(true);
     setRadarStatusMsg(null);
-    setRadarPhaseLabel("Schritt 1/2: Struktur-Chunking, Vorab-Pseudonymisierung & 1536d-Vektor-Indexierung...");
+    setRadarPhaseLabel("Schritt 1/2: Struktur-Chunking, Vorab-Pseudonymisierung & 1536d-Vektor-Sync...");
 
     try {
-      const { data: ingestData, error: ingestErr } = await supabase.functions.invoke(
-        "sonar-akten-radar-ingest",
-        {
-          body: { akte_id: targetAkteId, akteId: targetAkteId }
-        }
-      );
+      // --- STUFE 1: Resumable Voll-Sync aller .md-Zwillinge & Schreiben der Akte ---
+      let startDocIndex = 0;
+      let totalDocsProcessed = 0;
+      let lastIngestData = null;
 
-      if (ingestErr || ingestData?.error || ingestData?.ok === false) {
-        const msg =
-          ingestData?.error ||
-          ingestErr?.message ||
-          "Akten-Radar-Indexierung konnte nicht abgeschlossen werden.";
-        throw new Error(msg);
+      for (let ingestWave = 1; ingestWave <= 8; ingestWave++) {
+        if (ingestWave > 1) {
+          setRadarPhaseLabel(
+            `Schritt 1/2 (Welle ${ingestWave}): Weitere Akten-Dokumente ab Position ${startDocIndex + 1} werden indexiert...`
+          );
+        }
+
+        const { data: ingestData, error: ingestErr } = await supabase.functions.invoke(
+          "sonar-akten-radar-ingest",
+          {
+            body: {
+              action: "sync_akte_from_storage",
+              akte_id: targetAkteId,
+              start_doc_index: startDocIndex
+            }
+          }
+        );
+
+        if (ingestErr || ingestData?.error || ingestData?.ok === false) {
+          const realMsg = await extractEdgeInvokeError(
+            ingestErr,
+            ingestData,
+            "Akten-Radar-Indexierung konnte nicht abgeschlossen werden."
+          );
+          throw new Error(realMsg);
+        }
+
+        lastIngestData = ingestData;
+        totalDocsProcessed += Number(ingestData?.processed_docs || 0);
+
+        if (ingestData?.has_more && typeof ingestData?.next_doc_index === "number") {
+          startDocIndex = ingestData.next_doc_index;
+        } else {
+          break;
+        }
       }
 
-      setRadarPhaseLabel(
-        "Schritt 2/2: Paralleles 5-Raster-Vollflächen-Screening & Rechtsprechungs-Abgleich..."
-      );
+      // --- STUFEN 2 & 3: Resumable 5-Raster-Map-Screening + Reduce-Master-Dossier ---
+      let nextScreenAction = "screen_and_reduce";
+      let lastScreenData = null;
 
-      const { data: screenData, error: screenErr } = await supabase.functions.invoke(
-        "sonar-akten-radar-screen",
-        {
-          body: {
-            akte_id: targetAkteId,
-            akteId: targetAkteId,
-            force: true,
-            force_refresh: true
+      for (let screenWave = 1; screenWave <= 10; screenWave++) {
+        setRadarPhaseLabel(
+          nextScreenAction === "reduce_dossier"
+            ? "Schritt 2/2: Reduce-Master-Dossier & Rechtsprechungs-Abgleich werden konsolidiert..."
+            : screenWave === 1
+            ? "Schritt 2/2: Paralleles 5-Raster-Vollflächen-Screening & Rechtsprechungs-Abgleich..."
+            : `Schritt 2/2 (Welle ${screenWave}): Weitere Seiten-Chunks werden im 5-Raster geprüft...`
+        );
+
+        const { data: screenData, error: screenErr } = await supabase.functions.invoke(
+          "sonar-akten-radar-screen",
+          {
+            body: {
+              action: nextScreenAction,
+              akte_id: targetAkteId,
+              force_reduce: true
+            }
           }
-        }
-      );
+        );
 
-      if (screenErr || screenData?.error || screenData?.ok === false) {
-        const msg =
-          screenData?.error ||
-          screenErr?.message ||
-          "5-Raster-Screening konnte nicht abgeschlossen werden.";
-        throw new Error(msg);
+        if (screenErr || screenData?.error || screenData?.ok === false) {
+          const realMsg = await extractEdgeInvokeError(
+            screenErr,
+            screenData,
+            "5-Raster-Screening konnte nicht abgeschlossen werden."
+          );
+          throw new Error(realMsg);
+        }
+
+        lastScreenData = screenData;
+
+        if (screenData?.has_more) {
+          nextScreenAction = screenData?.next_action === "reduce_dossier" ? "reduce_dossier" : "screen_and_reduce";
+          if (typeof screenData?.chunks_screened_total === "number" && typeof screenData?.chunks_total === "number") {
+            setRadarPhaseLabel(
+              `Schritt 2/2: ${screenData.chunks_screened_total}/${screenData.chunks_total} Abschnitte gescreent – nächste Welle läuft...`
+            );
+          }
+        } else {
+          break;
+        }
       }
 
       const refreshed = await loadAktenRadarSnapshot(targetAkteId, false);
       const docsCov =
         refreshed.dossierRow?.documents_covered ??
-        screenData?.documents_covered ??
-        ingestData?.documents_processed ??
-        0;
+        lastScreenData?.documents_covered ??
+        lastIngestData?.total_candidate_docs ??
+        totalDocsProcessed;
       const chunksCov =
         refreshed.chunksCount ||
         refreshed.dossierRow?.chunks_screened ||
-        screenData?.chunks_screened ||
-        ingestData?.chunks_upserted ||
+        lastScreenData?.chunks_screened_total ||
         0;
 
       setRadarPanelExpanded(true);
       setRadarStatusMsg({
         type: "ok",
-        text: `SONAR AKTEN-RADAR aktuell: ${docsCov} Dokument(e) und ${chunksCov} Seiten-Chunks im 5-Raster-Master-Dossier verankert.`
+        text: `SONAR AKTEN-RADAR abgeschlossen: ${docsCov} Dokument(e) und ${chunksCov} Struktur-Abschnitte im 5-Raster-Master-Dossier verankert.`
       });
     } catch (err) {
       console.error("[SONAR AKTEN-RADAR Error]:", err);
@@ -2741,8 +2866,9 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                           { key: "ansprueche", title: "2. Parteien & Anspruchsgrundlagen", data: radarDossierRow.raster_ansprueche, highlight: false },
                           { key: "beweise", title: "3. Beweismittel & fehlende Anlagen", data: radarDossierRow.raster_beweise, highlight: false },
                           { key: "widersprueche", title: "4. Widersprüche im Sachvortrag", data: radarDossierRow.raster_widersprueche, highlight: true },
-                          { key: "gefahren", title: "5. Akut-Gefahren & Haftung", data: radarDossierRow.raster_gefahren, highlight: true },
-                          { key: "rechtsprechung", title: "6. Rechtsprechungs-Abgleich", data: radarDossierRow.rechtsprechung_abgleich, highlight: false }
+                          { key: "gefahren", title: "5. Akut-Gefahren & Sofort-Prüfpunkte", data: radarDossierRow.raster_gefahren, highlight: true },
+                          { key: "rechtsprechung", title: "6. Rechtsprechungs-Abgleich", data: radarDossierRow.rechtsprechung_abgleich, highlight: false },
+                          { key: "offene_fragen", title: "7. Offene Sachverhalts-Prüfpunkte", data: radarDossierRow.offene_fragen, highlight: false }
                         ]
                           .map((sec) => ({ ...sec, lines: normalizeRadarRasterLines(sec.data) }))
                           .filter((sec) => sec.lines.length > 0)
