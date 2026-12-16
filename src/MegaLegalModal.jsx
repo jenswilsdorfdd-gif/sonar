@@ -51,6 +51,111 @@ export async function loadFullDecisionTextForWarroom(row, supabaseClient = supab
   return isCaptchaOrPaywallText(fallback) ? "" : fallback.substring(0, 85000);
 }
 
+// Hebt [Dokumentname, S. X]-Quellenanker aus dem SONAR AKTEN-RADAR als dezente Beleg-Badges hervor (0 Emojis, 3-Farben-System)
+function renderTextWithCitationBadges(rawText, palette) {
+  if (!rawText || typeof rawText !== "string") return rawText || "";
+  const citationRegex = /(\[[^\]\n]{2,120}(?:,\s*S\.\s*\d+(?:[–-]\d+)?|\.(?:pdf|md)|Akte\s*#\d+)[^\]\n]*\])/gi;
+  const parts = rawText.split(citationRegex);
+  if (parts.length <= 1) return rawText;
+  return parts.map((part, i) => {
+    if (i % 2 === 1) {
+      return (
+        <span
+          key={`cit-${i}`}
+          style={{
+            display: "inline-block",
+            margin: "0 2px",
+            padding: "1px 6px",
+            borderRadius: "5px",
+            fontSize: "11.5px",
+            fontWeight: 700,
+            backgroundColor: palette.softBlueBg,
+            color: palette.accentBlue,
+            border: `1px solid ${palette.softBlueBorder}`,
+            verticalAlign: "baseline"
+          }}
+        >
+          {part}
+        </span>
+      );
+    }
+    return <React.Fragment key={`txt-${i}`}>{part}</React.Fragment>;
+  });
+}
+
+// Formatiert beliebige JSONB-Rasterfelder aus public.akte_radar_dossiers fehlertolerant für die 5-Raster-Ansicht
+function normalizeRadarRasterLines(val) {
+  if (!val) return [];
+  if (typeof val === "string") {
+    const t = val.trim();
+    return t ? [t] : [];
+  }
+  if (Array.isArray(val)) {
+    return val
+      .map((item) => {
+        if (!item) return "";
+        if (typeof item === "string") return item.trim();
+        if (typeof item === "object") {
+          const head =
+            item.titel ||
+            item.title ||
+            item.frist ||
+            item.datum ||
+            item.deadline ||
+            item.partei ||
+            item.anspruch ||
+            item.beweis ||
+            item.dokument ||
+            item.gefahr ||
+            item.gericht ||
+            item.frage ||
+            "";
+          const body =
+            item.beschreibung ||
+            item.summary ||
+            item.detail ||
+            item.inhalt ||
+            item.widerspruch ||
+            item.contradiction ||
+            item.risiko ||
+            item.kernaussage ||
+            item.hinweis ||
+            item.status ||
+            "";
+          const cit = item.citation_label || item.quelle || item.citation || item.fundstelle || "";
+          const citClean = cit
+            ? String(cit).trim().startsWith("[")
+              ? String(cit).trim()
+              : `[${String(cit).trim()}]`
+            : "";
+          const combined = [head ? String(head).trim() : "", body ? String(body).trim() : ""]
+            .filter(Boolean)
+            .join(": ");
+          if (combined) return citClean ? `${combined} ${citClean}` : combined;
+          return JSON.stringify(item);
+        }
+        return String(item);
+      })
+      .filter(Boolean);
+  }
+  if (typeof val === "object") {
+    return Object.entries(val)
+      .map(([k, v]) => {
+        if (v === null || v === undefined || v === "") return "";
+        if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
+          return `${k}: ${String(v)}`;
+        }
+        if (Array.isArray(v)) {
+          const nested = normalizeRadarRasterLines(v);
+          return nested.length > 0 ? `${k}: ${nested.join(" | ")}` : "";
+        }
+        return `${k}: ${JSON.stringify(v)}`;
+      })
+      .filter(Boolean);
+  }
+  return [];
+}
+
 export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchriftsatz, theme }) {
   const [messages, setMessages] = useState([]);
   const [inputPrompt, setInputPrompt] = useState("");
@@ -99,6 +204,19 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
   const [selectedOptionIds, setSelectedOptionIds] = useState([]);
   const [briefingCustomNote, setBriefingCustomNote] = useState("");
   const [fullDossierContextCache, setFullDossierContextCache] = useState("");
+
+  // --- SONAR AKTEN-RADAR (Stufe 1.2c Teil 4: 5-Raster-Master-Dossier + Hybrid-RAG + 1-Klick-Screening) ---
+  const [radarDossierRow, setRadarDossierRow] = useState(null);
+  const [radarChunksCount, setRadarChunksCount] = useState(0);
+  const [radarRagMeta, setRadarRagMeta] = useState(null);
+  const [isRadarRunning, setIsRadarRunning] = useState(false);
+  const [radarPhaseLabel, setRadarPhaseLabel] = useState("");
+  const [radarStatusMsg, setRadarStatusMsg] = useState(null);
+  const [radarPanelExpanded, setRadarPanelExpanded] = useState(false);
+  const [radarSearchQuery, setRadarSearchQuery] = useState("");
+  const [radarSearchResults, setRadarSearchResults] = useState([]);
+  const [isRadarSearching, setIsRadarSearching] = useState(false);
+  const autoIngestAkteRef = useRef(null);
 
   const scrollContainerRef = useRef(null);
   const chatBottomRef = useRef(null);
@@ -209,14 +327,181 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
     return s.trim();
   };
 
-  // Automatischer Retry-Wrapper inkl. lokaler KI-Schwärzung, Echtzeit-Kontingent-Events & Schutz vor Doppel-Retry bei Limit-Sperren
+  // Lädt bestehenden Akten-Radar-Stand (Master-Dossier + Chunk-Anzahl) mandantenisoliert unter RLS
+  const loadAktenRadarSnapshot = async (akteId, allowSilentAutoIngest = false) => {
+    if (!akteId) {
+      setRadarDossierRow(null);
+      setRadarChunksCount(0);
+      return { dossierRow: null, chunksCount: 0 };
+    }
+    try {
+      const [dossierRes, chunksRes] = await Promise.all([
+        supabase
+          .from("akte_radar_dossiers")
+          .select(
+            "id, akte_id, status, chunks_total, chunks_screened, documents_covered, executive_summary, raster_fristen, raster_ansprueche, raster_beweise, raster_widersprueche, raster_gefahren, rechtsprechung_abgleich, offene_fragen, dossier_markdown, model_used, last_error, screened_at, updated_at"
+          )
+          .eq("akte_id", akteId)
+          .maybeSingle(),
+        supabase
+          .from("akte_document_chunks")
+          .select("id", { count: "exact", head: true })
+          .eq("akte_id", akteId)
+      ]);
+
+      const dRow = !dossierRes.error && dossierRes.data ? dossierRes.data : null;
+      const cCount =
+        typeof chunksRes.count === "number"
+          ? chunksRes.count
+          : Number(dRow?.chunks_total || 0);
+
+      setRadarDossierRow(dRow);
+      setRadarChunksCount(cCount);
+
+      // Falls eine Bestandsakte noch 0 Chunks hat, einmalig nicht-blockierend im Hintergrund indexieren
+      if (allowSilentAutoIngest && cCount === 0 && autoIngestAkteRef.current !== akteId) {
+        autoIngestAkteRef.current = akteId;
+        supabase.functions
+          .invoke("sonar-akten-radar-ingest", {
+            body: { akte_id: akteId, akteId }
+          })
+          .then((ingRes) => {
+            if (!ingRes?.error && ingRes?.data?.ok !== false) {
+              loadAktenRadarSnapshot(akteId, false);
+            }
+          })
+          .catch(() => {});
+      }
+
+      return { dossierRow: dRow, chunksCount: cCount };
+    } catch (err) {
+      console.warn("Akten-Radar-Snapshot Hinweis:", err);
+      return { dossierRow: null, chunksCount: 0 };
+    }
+  };
+
+  // 1-Klick SONAR AKTEN-RADAR: Struktur-Chunking + 1536d-Embeddings + paralleles 5-Raster-Screening & Master-Dossier
+  const handleRunOneClickAktenRadar = async () => {
+    const targetAkteId = dossier?.akte_id;
+    if (!targetAkteId || isRadarRunning) return;
+
+    setIsRadarRunning(true);
+    setRadarStatusMsg(null);
+    setRadarPhaseLabel("Schritt 1/2: Struktur-Chunking, Vorab-Pseudonymisierung & 1536d-Vektor-Indexierung...");
+
+    try {
+      const { data: ingestData, error: ingestErr } = await supabase.functions.invoke(
+        "sonar-akten-radar-ingest",
+        {
+          body: { akte_id: targetAkteId, akteId: targetAkteId }
+        }
+      );
+
+      if (ingestErr || ingestData?.error || ingestData?.ok === false) {
+        const msg =
+          ingestData?.error ||
+          ingestErr?.message ||
+          "Akten-Radar-Indexierung konnte nicht abgeschlossen werden.";
+        throw new Error(msg);
+      }
+
+      setRadarPhaseLabel(
+        "Schritt 2/2: Paralleles 5-Raster-Vollflächen-Screening & Rechtsprechungs-Abgleich..."
+      );
+
+      const { data: screenData, error: screenErr } = await supabase.functions.invoke(
+        "sonar-akten-radar-screen",
+        {
+          body: {
+            akte_id: targetAkteId,
+            akteId: targetAkteId,
+            force: true,
+            force_refresh: true
+          }
+        }
+      );
+
+      if (screenErr || screenData?.error || screenData?.ok === false) {
+        const msg =
+          screenData?.error ||
+          screenErr?.message ||
+          "5-Raster-Screening konnte nicht abgeschlossen werden.";
+        throw new Error(msg);
+      }
+
+      const refreshed = await loadAktenRadarSnapshot(targetAkteId, false);
+      const docsCov =
+        refreshed.dossierRow?.documents_covered ??
+        screenData?.documents_covered ??
+        ingestData?.documents_processed ??
+        0;
+      const chunksCov =
+        refreshed.chunksCount ||
+        refreshed.dossierRow?.chunks_screened ||
+        screenData?.chunks_screened ||
+        ingestData?.chunks_upserted ||
+        0;
+
+      setRadarPanelExpanded(true);
+      setRadarStatusMsg({
+        type: "ok",
+        text: `SONAR AKTEN-RADAR aktuell: ${docsCov} Dokument(e) und ${chunksCov} Seiten-Chunks im 5-Raster-Master-Dossier verankert.`
+      });
+    } catch (err) {
+      console.error("[SONAR AKTEN-RADAR Error]:", err);
+      setRadarStatusMsg({
+        type: "error",
+        text: err?.message || "Fehler beim Ausführen des SONAR AKTEN-RADAR."
+      });
+    } finally {
+      setIsRadarRunning(false);
+      setRadarPhaseLabel("");
+    }
+  };
+
+  // Sofortige 0-Credit-Hybrid-Direktsuche über alle Seiten-Chunks der geöffneten Akte
+  const handleRadarChunkSearch = async (e) => {
+    e?.preventDefault();
+    const q = String(radarSearchQuery || "").trim();
+    if (!dossier?.akte_id || !q || isRadarSearching) return;
+
+    setIsRadarSearching(true);
+    try {
+      const { data, error } = await supabase.rpc("hybrid_search_akte_chunks", {
+        p_akte_id: dossier.akte_id,
+        p_query_text: q,
+        p_query_embedding: null,
+        p_match_count: 8,
+        p_rrf_k: 60
+      });
+      if (error) throw error;
+      setRadarSearchResults(Array.isArray(data) ? data : []);
+    } catch (err) {
+      console.warn("Akten-Radar-Direktsuche Fehler:", err);
+      setRadarSearchResults([]);
+    } finally {
+      setIsRadarSearching(false);
+    }
+  };
+
+  // Automatischer Retry-Wrapper inkl. lokaler KI-Schwärzung, akte_id-Durchreichung (UUID-geschützt) & Echtzeit-Kontingent-Events
   const invokeTriageWithRetry = async (payload, maxAttempts = 2) => {
     let activePrivacy = privacySessionRef.current;
     if (!activePrivacy) {
       const initRes = await ensurePrivacySession(dossier);
       activePrivacy = initRes.sess;
     }
-    const safeOutboundPayload = activePrivacy ? activePrivacy.maskDeep(payload) : payload;
+    const maskedBase = activePrivacy ? activePrivacy.maskDeep(payload) : { ...payload };
+    // Technische Steuerfelder & UUIDs nach maskDeep explizit unversehrt setzen (verhindert jede versehentliche Regex-Maskierung auf akte_id)
+    const safeOutboundPayload = {
+      ...maskedBase,
+      mode: payload?.mode,
+      engine: payload?.engine,
+      akte_id: payload?.akte_id ?? dossier?.akte_id ?? null,
+      round_number: payload?.round_number,
+      warroom_session_active: payload?.warroom_session_active,
+      skip_quota_consume: payload?.skip_quota_consume
+    };
 
     let lastError = null;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -290,6 +575,9 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
         }
 
         const unmaskedData = activePrivacy ? activePrivacy.unmaskDeep(data) : data;
+        if (unmaskedData?.radar_rag && typeof unmaskedData.radar_rag === "object") {
+          setRadarRagMeta(unmaskedData.radar_rag);
+        }
         return { data: unmaskedData, error: null };
       } catch (err) {
         lastError = err;
@@ -725,7 +1013,8 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
   const startFreshAnalysis = async (
     unlockedFlag = isUnlockedAccount,
     primaryOwnerFlag = isPrimaryOwner,
-    userMeta = sessionUserMeta
+    userMeta = sessionUserMeta,
+    isInSessionRadarRefresh = false
   ) => {
     if (!dossier) return;
     const currentRunId = ++abortRunRef.current;
@@ -844,6 +1133,8 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
       const trimmedRaw = enrichedContextText.substring(0, 250000);
       const { data, error } = await invokeTriageWithRetry({
         mode: "strategy_briefing",
+        akte_id: dossier?.akte_id || null,
+        radar_query: `${dossier?.thema || ""} ${dossier?.kontakt || ""} ${dossier?.aktenzeichen || ""}`.trim(),
         messages: [
           {
             role: "user",
@@ -852,7 +1143,8 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
         ],
         raw_text: trimmedRaw,
         engine: unlockedFlag ? selectedEngine : "gemini",
-        warroom_session_active: false
+        warroom_session_active: Boolean(isInSessionRadarRefresh),
+        skip_quota_consume: Boolean(isInSessionRadarRefresh)
       });
 
       if (currentRunId !== abortRunRef.current) return;
@@ -986,7 +1278,18 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
         setStrategyBriefing(null);
         setSelectedOptionIds([]);
         setBriefingCustomNote("");
+        setRadarDossierRow(null);
+        setRadarChunksCount(0);
+        setRadarRagMeta(null);
+        setRadarStatusMsg(null);
+        setRadarPanelExpanded(false);
+        setRadarSearchQuery("");
+        setRadarSearchResults([]);
         warroomSessionStepsRef.current = 0;
+
+        if (dossier.akte_id) {
+          loadAktenRadarSnapshot(dossier.akte_id, true);
+        }
 
         const { dbMandanten } = await ensurePrivacySession(dossier);
         if (typeof window !== "undefined" && window.innerWidth <= 768) {
@@ -1121,6 +1424,13 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
         setApprovedCleanDraft("");
         setStrategyBriefing(null);
         setSelectedOptionIds([]);
+        setRadarDossierRow(null);
+        setRadarChunksCount(0);
+        setRadarRagMeta(null);
+        setRadarStatusMsg(null);
+        setRadarPanelExpanded(false);
+        setRadarSearchQuery("");
+        setRadarSearchResults([]);
       }
     };
 
@@ -1183,8 +1493,16 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
     );
 
     try {
+      const latestUserMsgText =
+        [...(historyForDisplay || historyForApi)]
+          .reverse()
+          .find((m) => m?.role === "user" && typeof m?.content === "string")
+          ?.content?.slice(0, 600) || "";
+
       const { data, error } = await invokeTriageWithRetry({
         mode: "megalegal_chat",
+        akte_id: dossier?.akte_id || null,
+        radar_query: `${dossier?.thema || ""} ${latestUserMsgText}`.trim(),
         messages: enrichedApiMessages,
         raw_text: effectiveRawText,
         engine: unlockedFlag ? selectedEngine : "gemini",
@@ -1636,6 +1954,11 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                 }}
               >
                 Akte aktiv | AZ/Ref: {dossier?.aktenzeichen || "Neu"} | Kontakt: {dossier?.kontakt || "Kontakt"} | Absender: {displayMandantName} | Quellen: {loadedDocsCount}
+                {radarChunksCount > 0 || radarRagMeta?.chunks_matched > 0
+                  ? ` | Akten-Radar: ${radarChunksCount || radarRagMeta?.chunks_total || 0} Chunks${
+                      radarRagMeta?.chunks_matched ? ` (${radarRagMeta.chunks_matched} Belege aktiv)` : ""
+                    }`
+                  : ""}
               </p>
             )}
           </div>
@@ -1922,6 +2245,582 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
             userSelect: isDemoMode ? "none" : "auto"
           }}
         >
+          {/* SONAR AKTEN-RADAR (1-KLICK-VOLLFLÄCHEN-SCREENING, 5-RASTER-MASTER-DOSSIER & HYBRID-BELEGQUELLEN) */}
+          {Boolean(dossier?.akte_id) && (
+            <div
+              data-help="warroom_akten_radar"
+              style={{
+                borderRadius: "12px",
+                border: `1px solid ${
+                  radarDossierRow?.status === "stale"
+                    ? palette.orangeBorder
+                    : radarDossierRow
+                    ? palette.softBlueBorder
+                    : palette.border
+                }`,
+                backgroundColor: palette.cardBg,
+                padding: isMobileScreen ? "12px 14px" : "14px 18px",
+                display: "flex",
+                flexDirection: "column",
+                gap: "12px",
+                textAlign: "left"
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  flexWrap: "wrap",
+                  gap: "10px"
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", minWidth: 0 }}>
+                  <span
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      width: "26px",
+                      height: "26px",
+                      borderRadius: "7px",
+                      backgroundColor: palette.softBlueBg,
+                      color: palette.accentBlue,
+                      border: `1px solid ${palette.softBlueBorder}`,
+                      flexShrink: 0
+                    }}
+                  >
+                    <svg
+                      width="15"
+                      height="15"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <circle cx="12" cy="12" r="9" />
+                      <circle cx="12" cy="12" r="5" />
+                      <circle cx="12" cy="12" r="1.5" />
+                      <line x1="12" y1="3" x2="12" y2="7" />
+                    </svg>
+                  </span>
+
+                  <div style={{ display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                      <span
+                        style={{
+                          fontSize: isMobileScreen ? "12.5px" : "13.5px",
+                          fontWeight: 800,
+                          letterSpacing: "0.03em",
+                          textTransform: "uppercase",
+                          color: palette.accentBlue
+                        }}
+                      >
+                        SONAR AKTEN-RADAR
+                      </span>
+
+                      {radarDossierRow && radarDossierRow.status !== "stale" ? (
+                        <span
+                          style={{
+                            padding: "2px 8px",
+                            borderRadius: "5px",
+                            fontSize: "10.5px",
+                            fontWeight: 800,
+                            backgroundColor: palette.softBlueBg,
+                            color: palette.accentBlue,
+                            border: `1px solid ${palette.softBlueBorder}`,
+                            textTransform: "uppercase"
+                          }}
+                        >
+                          5-RASTER AKTIV ({radarDossierRow.documents_covered || 0} DOK. •{" "}
+                          {radarChunksCount || radarDossierRow.chunks_screened || 0} CHUNKS)
+                        </span>
+                      ) : radarDossierRow?.status === "stale" ? (
+                        <span
+                          style={{
+                            padding: "2px 8px",
+                            borderRadius: "5px",
+                            fontSize: "10.5px",
+                            fontWeight: 800,
+                            backgroundColor: palette.orangeSoftBg,
+                            color: palette.orangeAccent,
+                            border: `1px solid ${palette.orangeBorder}`,
+                            textTransform: "uppercase"
+                          }}
+                        >
+                          NEUE DOKUMENTE ERKANNT – UPDATE EMPFOHLEN
+                        </span>
+                      ) : (
+                        <span
+                          style={{
+                            padding: "2px 8px",
+                            borderRadius: "5px",
+                            fontSize: "10.5px",
+                            fontWeight: 700,
+                            backgroundColor: palette.surfaceBg,
+                            color: palette.textMuted,
+                            border: `1px solid ${palette.border}`,
+                            textTransform: "uppercase"
+                          }}
+                        >
+                          {radarChunksCount > 0
+                            ? `${radarChunksCount} SEITEN-CHUNKS INDEXIERT • VOLL-SCREENING BEREIT`
+                            : "HYBRID-INDEX & 5-RASTER-DOSSIER BEREIT"}
+                        </span>
+                      )}
+
+                      {radarRagMeta?.active && (
+                        <span
+                          style={{
+                            padding: "2px 8px",
+                            borderRadius: "5px",
+                            fontSize: "10.5px",
+                            fontWeight: 700,
+                            backgroundColor: palette.softBlueBg,
+                            color: palette.accentBlue,
+                            border: `1px solid ${palette.softBlueBorder}`
+                          }}
+                        >
+                          Hybrid-RAG: {radarRagMeta.chunks_matched || 0} Akten-Belege •{" "}
+                          {radarRagMeta.wissen_matched || 0} Rechtsquellen ({radarRagMeta.elapsed_ms || 0} ms)
+                        </span>
+                      )}
+                    </div>
+
+                    <span style={{ fontSize: "11.5px", color: palette.textMuted }}>
+                      Vollflächen-Prüfung über alle Aktenseiten (Fristen, Ansprüche, Beweise, Widersprüche, Gefahren) mit Belegpflicht [Dokumentname, S. X]
+                    </span>
+                  </div>
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    disabled={isRadarRunning || isLoading}
+                    onClick={handleRunOneClickAktenRadar}
+                    style={{
+                      height: "34px",
+                      padding: "0 13px",
+                      borderRadius: "8px",
+                      fontSize: "12px",
+                      fontWeight: 800,
+                      backgroundColor:
+                        !radarDossierRow || radarDossierRow.status === "stale"
+                          ? palette.orangeAccent
+                          : palette.primaryBlue,
+                      color: "#FFFFFF",
+                      border: `1px solid ${
+                        !radarDossierRow || radarDossierRow.status === "stale"
+                          ? palette.orangeAccent
+                          : palette.primaryBlue
+                      }`,
+                      cursor: isRadarRunning || isLoading ? "not-allowed" : "pointer",
+                      opacity: isRadarRunning || isLoading ? 0.6 : 1,
+                      whiteSpace: "nowrap"
+                    }}
+                    title="Indexiert alle Akten-Dokumente per pgvector (1536d) und erstellt/aktualisiert das 5-Raster-Master-Dossier"
+                  >
+                    {isRadarRunning
+                      ? "Akten-Radar läuft..."
+                      : radarDossierRow
+                      ? "Akten-Radar aktualisieren"
+                      : "1-Klick Akten-Radar starten"}
+                  </button>
+
+                  {(radarDossierRow || radarChunksCount > 0 || (radarRagMeta?.citations || []).length > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => setRadarPanelExpanded(!radarPanelExpanded)}
+                      style={{
+                        height: "34px",
+                        padding: "0 12px",
+                        borderRadius: "8px",
+                        fontSize: "12px",
+                        fontWeight: 700,
+                        backgroundColor: palette.surfaceBg,
+                        color: palette.textMain,
+                        border: `1px solid ${palette.border}`,
+                        cursor: "pointer",
+                        whiteSpace: "nowrap"
+                      }}
+                    >
+                      {radarPanelExpanded ? "5-Raster & Belege ausblenden ▲" : "5-Raster & Belegsuche öffnen ▼"}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {isRadarRunning && radarPhaseLabel && (
+                <div
+                  style={{
+                    padding: "9px 12px",
+                    borderRadius: "8px",
+                    border: `1px solid ${palette.orangeBorder}`,
+                    backgroundColor: palette.orangeSoftBg,
+                    color: palette.orangeAccent,
+                    fontSize: "12px",
+                    fontWeight: 700
+                  }}
+                >
+                  {radarPhaseLabel}
+                </div>
+              )}
+
+              {radarStatusMsg && (
+                <div
+                  style={{
+                    padding: "9px 12px",
+                    borderRadius: "8px",
+                    border: `1px solid ${
+                      radarStatusMsg.type === "error" ? palette.dangerRed : palette.softBlueBorder
+                    }`,
+                    backgroundColor:
+                      radarStatusMsg.type === "error" ? palette.dangerSoftBg : palette.softBlueBg,
+                    color: radarStatusMsg.type === "error" ? palette.dangerText : palette.textMain,
+                    fontSize: "12px",
+                    fontWeight: 700,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    flexWrap: "wrap",
+                    gap: "8px"
+                  }}
+                >
+                  <span>{radarStatusMsg.text}</span>
+                  {radarStatusMsg.type === "ok" && !isLoading && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        startFreshAnalysis(isUnlockedAccount, isPrimaryOwner, sessionUserMeta, true)
+                      }
+                      style={{
+                        padding: "4px 10px",
+                        borderRadius: "6px",
+                        fontSize: "11.5px",
+                        fontWeight: 800,
+                        backgroundColor: palette.primaryBlue,
+                        color: "#FFFFFF",
+                        border: `1px solid ${palette.primaryBlue}`,
+                        cursor: "pointer"
+                      }}
+                    >
+                      Lagebesprechung mit Radar-Dossier neu berechnen (0 Zusatz-Credit)
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Aktive Hybrid-RAG-Quellenanker des laufenden War-Room-Kontexts */}
+              {Array.isArray(radarRagMeta?.citations) && radarRagMeta.citations.length > 0 && (
+                <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                  <span
+                    style={{
+                      fontSize: "11px",
+                      fontWeight: 800,
+                      textTransform: "uppercase",
+                      color: palette.textMuted,
+                      marginRight: "2px"
+                    }}
+                  >
+                    Aktive Beleganker:
+                  </span>
+                  {radarRagMeta.citations.slice(0, 10).map((cit, cIdx) => (
+                    <span
+                      key={`rag-cit-${cIdx}`}
+                      title={
+                        [cit.dok_typ, cit.struktur_pfad]
+                          .filter(Boolean)
+                          .join(" • ") || cit.dokument_name
+                      }
+                      style={{
+                        padding: "2px 7px",
+                        borderRadius: "5px",
+                        fontSize: "11px",
+                        fontWeight: 700,
+                        backgroundColor: palette.softBlueBg,
+                        color: palette.accentBlue,
+                        border: `1px solid ${palette.softBlueBorder}`
+                      }}
+                    >
+                      {cit.citation_label}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {/* AUFKLAPPBARES 5-RASTER-MASTER-DOSSIER & 0-CREDIT-BELEGSUCHE */}
+              {radarPanelExpanded && (
+                <div
+                  style={{
+                    borderTop: `1px solid ${palette.border}`,
+                    paddingTop: "12px",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "12px"
+                  }}
+                >
+                  {/* 0-Credit Hybrid-Direktsuche über alle Akten-Chunks */}
+                  <form
+                    onSubmit={handleRadarChunkSearch}
+                    style={{ display: "flex", gap: "8px", flexWrap: isMobileScreen ? "wrap" : "nowrap" }}
+                  >
+                    <input
+                      type="text"
+                      value={radarSearchQuery}
+                      onChange={(e) => setRadarSearchQuery(e.target.value)}
+                      placeholder="Direktsuche in allen Aktenseiten (z. B. Zustellung, § 227 AO, Vollmacht, Betrag, Seite)..."
+                      style={{
+                        flex: 1,
+                        minWidth: "180px",
+                        height: "35px",
+                        padding: "0 11px",
+                        borderRadius: "7px",
+                        fontSize: "12.5px",
+                        border: `1px solid ${palette.border}`,
+                        backgroundColor: palette.surfaceBg,
+                        color: palette.textMain,
+                        outline: "none"
+                      }}
+                    />
+                    <button
+                      type="submit"
+                      disabled={isRadarSearching || !radarSearchQuery.trim()}
+                      style={{
+                        height: "35px",
+                        padding: "0 13px",
+                        borderRadius: "7px",
+                        fontSize: "12px",
+                        fontWeight: 800,
+                        backgroundColor: radarSearchQuery.trim() ? palette.primaryBlue : palette.border,
+                        color: radarSearchQuery.trim() ? "#FFFFFF" : palette.textMuted,
+                        border: "none",
+                        cursor: isRadarSearching || !radarSearchQuery.trim() ? "not-allowed" : "pointer"
+                      }}
+                    >
+                      {isRadarSearching ? "Suche..." : "Belegstellen suchen"}
+                    </button>
+                    {radarSearchResults.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setRadarSearchResults([])}
+                        style={{
+                          height: "35px",
+                          padding: "0 10px",
+                          borderRadius: "7px",
+                          fontSize: "11.5px",
+                          fontWeight: 700,
+                          backgroundColor: palette.surfaceBg,
+                          color: palette.textMuted,
+                          border: `1px solid ${palette.border}`,
+                          cursor: "pointer"
+                        }}
+                      >
+                        Treffer schließen
+                      </button>
+                    )}
+                  </form>
+
+                  {radarSearchResults.length > 0 && (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "8px",
+                        maxHeight: "240px",
+                        overflowY: "auto",
+                        padding: "10px",
+                        borderRadius: "8px",
+                        border: `1px solid ${palette.softBlueBorder}`,
+                        backgroundColor: palette.surfaceBg
+                      }}
+                    >
+                      {radarSearchResults.map((hit, hIdx) => {
+                        const hitLabel =
+                          hit.citation_label ||
+                          `[${hit.dokument_name || "Dokument"}${
+                            hit.seite_von ? `, S. ${hit.seite_von}` : ""
+                          }]`;
+                        const snippet = String(hit.inhalt_text || "").trim().slice(0, 420);
+                        return (
+                          <div
+                            key={hit.chunk_id || `hit-${hIdx}`}
+                            style={{
+                              padding: "8px 10px",
+                              borderRadius: "7px",
+                              border: `1px solid ${palette.border}`,
+                              backgroundColor: palette.cardBg,
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: "4px"
+                            }}
+                          >
+                            <div
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                gap: "8px",
+                                flexWrap: "wrap"
+                              }}
+                            >
+                              <span style={{ fontSize: "11.5px", fontWeight: 800, color: palette.accentBlue }}>
+                                {hitLabel}
+                                {hit.struktur_pfad ? ` • ${hit.struktur_pfad}` : ""}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const refNote = `Beziehe folgenden Aktenbeleg aus ${hitLabel} gezielt ein: "${snippet.slice(
+                                    0,
+                                    180
+                                  )}..."`;
+                                  if (hasDraftMessages) {
+                                    setInputPrompt((prev) => (prev ? `${prev} ${refNote}` : refNote));
+                                    inputFieldRef.current?.focus();
+                                  } else {
+                                    setBriefingCustomNote((prev) => (prev ? `${prev} ${refNote}` : refNote));
+                                  }
+                                }}
+                                style={{
+                                  padding: "2px 8px",
+                                  borderRadius: "5px",
+                                  fontSize: "11px",
+                                  fontWeight: 700,
+                                  backgroundColor: palette.softBlueBg,
+                                  color: palette.accentBlue,
+                                  border: `1px solid ${palette.softBlueBorder}`,
+                                  cursor: "pointer"
+                                }}
+                              >
+                                In Vorgabe übernehmen
+                              </button>
+                            </div>
+                            <div style={{ fontSize: "12px", lineHeight: 1.45, color: palette.textMain }}>
+                              {snippet}
+                              {String(hit.inhalt_text || "").length > 420 ? "…" : ""}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* 5-Raster-Master-Dossier Anzeige */}
+                  {radarDossierRow ? (
+                    <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                      {radarDossierRow.executive_summary && (
+                        <div
+                          style={{
+                            padding: "10px 12px",
+                            borderRadius: "8px",
+                            border: `1px solid ${palette.border}`,
+                            backgroundColor: palette.surfaceBg,
+                            fontSize: "12.5px",
+                            lineHeight: 1.5,
+                            color: palette.textMain
+                          }}
+                        >
+                          <strong style={{ color: palette.accentBlue, textTransform: "uppercase", fontSize: "11.5px" }}>
+                            Akten-Radar Gesamtbefund:{" "}
+                          </strong>
+                          {renderTextWithCitationBadges(String(radarDossierRow.executive_summary), palette)}
+                        </div>
+                      )}
+
+                      <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: isMobileScreen ? "1fr" : "repeat(2, minmax(0, 1fr))",
+                          gap: "10px"
+                        }}
+                      >
+                        {[
+                          { key: "fristen", title: "1. Fristen & Termine", data: radarDossierRow.raster_fristen, highlight: false },
+                          { key: "ansprueche", title: "2. Parteien & Anspruchsgrundlagen", data: radarDossierRow.raster_ansprueche, highlight: false },
+                          { key: "beweise", title: "3. Beweismittel & fehlende Anlagen", data: radarDossierRow.raster_beweise, highlight: false },
+                          { key: "widersprueche", title: "4. Widersprüche im Sachvortrag", data: radarDossierRow.raster_widersprueche, highlight: true },
+                          { key: "gefahren", title: "5. Akut-Gefahren & Haftung", data: radarDossierRow.raster_gefahren, highlight: true },
+                          { key: "rechtsprechung", title: "6. Rechtsprechungs-Abgleich", data: radarDossierRow.rechtsprechung_abgleich, highlight: false }
+                        ]
+                          .map((sec) => ({ ...sec, lines: normalizeRadarRasterLines(sec.data) }))
+                          .filter((sec) => sec.lines.length > 0)
+                          .map((sec) => (
+                            <div
+                              key={sec.key}
+                              style={{
+                                padding: "10px 12px",
+                                borderRadius: "8px",
+                                border: `1px solid ${sec.highlight ? palette.orangeBorder : palette.border}`,
+                                backgroundColor: sec.highlight ? palette.orangeSoftBg : palette.surfaceBg,
+                                display: "flex",
+                                flexDirection: "column",
+                                gap: "5px"
+                              }}
+                            >
+                              <div
+                                style={{
+                                  fontSize: "11.5px",
+                                  fontWeight: 800,
+                                  textTransform: "uppercase",
+                                  color: sec.highlight ? palette.orangeAccent : palette.accentBlue
+                                }}
+                              >
+                                {sec.title}
+                              </div>
+                              <ul
+                                style={{
+                                  margin: 0,
+                                  paddingLeft: "18px",
+                                  fontSize: "12px",
+                                  lineHeight: 1.45,
+                                  color: palette.textMain,
+                                  display: "flex",
+                                  flexDirection: "column",
+                                  gap: "4px"
+                                }}
+                              >
+                                {sec.lines.slice(0, 6).map((ln, lIdx) => (
+                                  <li key={`${sec.key}-${lIdx}`}>
+                                    {renderTextWithCitationBadges(ln, palette)}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          ))}
+                      </div>
+
+                      {!radarDossierRow.executive_summary &&
+                        normalizeRadarRasterLines(radarDossierRow.raster_fristen).length === 0 &&
+                        radarDossierRow.dossier_markdown && (
+                          <div
+                            style={{
+                              padding: "10px 12px",
+                              borderRadius: "8px",
+                              border: `1px solid ${palette.border}`,
+                              backgroundColor: palette.surfaceBg,
+                              fontSize: "12px",
+                              lineHeight: 1.5,
+                              whiteSpace: "pre-wrap",
+                              maxHeight: "260px",
+                              overflowY: "auto"
+                            }}
+                          >
+                            {renderTextWithCitationBadges(String(radarDossierRow.dossier_markdown), palette)}
+                          </div>
+                        )}
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: "12px", color: palette.textMuted }}>
+                      Für diese Akte liegt noch kein gespeichertes 5-Raster-Master-Dossier vor. Klicken Sie oben auf „1-Klick Akten-Radar starten“, um sämtliche Seiten auf Fristen, Widersprüche, fehlende Anlagen und Gefahren durchzurattern.
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* INTERAKTIVE SACHSTANDS-AUSWERTUNG & STRATEGIE-WAHL */}
           {strategyBriefing && (
             <div
@@ -2029,7 +2928,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                     1. Sachverhalt &amp; Aktenlage auf den Punkt:
                   </div>
                   <p style={{ margin: 0, fontSize: "13px", lineHeight: 1.55, whiteSpace: "pre-wrap", wordBreak: "break-word", color: palette.textMain }}>
-                    {cleanCaseSummaryText(strategyBriefing.case_summary)}
+                    {renderTextWithCitationBadges(cleanCaseSummaryText(strategyBriefing.case_summary), palette)}
                   </p>
                 </div>
 
@@ -2050,7 +2949,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                   </div>
                   <ul style={{ margin: 0, paddingLeft: "20px", fontSize: "13px", lineHeight: 1.55, color: palette.textMain, display: "flex", flexDirection: "column", gap: "5px" }}>
                     {(strategyBriefing.weaknesses_found || []).map((w, idx) => (
-                      <li key={idx}>{w}</li>
+                      <li key={idx}>{renderTextWithCitationBadges(String(w || ""), palette)}</li>
                     ))}
                   </ul>
                 </div>
@@ -2070,9 +2969,9 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                   }}
                 >
                   <strong style={{ color: palette.orangeAccent, textTransform: "uppercase" }}>
-                    Strategie-Empfehlung:{" "}
+                    Sach- &amp; Verfahrens-Einordnung:{" "}
                   </strong>
-                  <span>{strategyBriefing.recommended_combination_hint}</span>
+                  <span>{renderTextWithCitationBadges(String(strategyBriefing.recommended_combination_hint || ""), palette)}</span>
                 </div>
               )}
 
@@ -2130,7 +3029,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                                   flexShrink: 0
                                 }}
                               >
-                                Empfehlung
+                                Schwerpunkt
                               </span>
                             )}
                           </div>
@@ -2140,7 +3039,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                             </div>
                           )}
                           <p style={{ margin: 0, fontSize: "12.5px", lineHeight: 1.5, paddingLeft: isMobileScreen ? 0 : "24px", color: palette.textMain }}>
-                            {opt.impact}
+                            {renderTextWithCitationBadges(String(opt.impact || ""), palette)}
                           </p>
                         </div>
 
@@ -2173,7 +3072,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                           </div>
                           <div style={{ padding: "7px 9px", borderRadius: "6px", border: `1px solid ${palette.border}`, backgroundColor: palette.cardBg }}>
                             <span style={{ display: "block", fontSize: "10px", textTransform: "uppercase", fontWeight: 700, marginBottom: "2px", color: palette.textMuted }}>
-                              Bewertung
+                              Verfahrens-Profil
                             </span>
                             <span style={{ fontWeight: 700, color: palette.textMain, display: "block", wordBreak: "break-word" }}>
                               {opt.success_chance || "-"}
