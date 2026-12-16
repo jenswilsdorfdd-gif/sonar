@@ -259,10 +259,10 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
   const isUnlockedAccount = Boolean(hasFullAccess || isPaidTenant);
   const isDemoMode = !isUnlockedAccount || (Boolean(dossier?.is_demo_showcase) && !hasFullAccess);
 
-  // --- Engine-Wahl & Revisions-Zweitmeinung ---
-  const [selectedEngine, setSelectedEngine] = useState("gemini");
+  // --- Automatische KI-Engine-Steuerung (intern: Claude Sonnet für freigeschaltete Konten mit Gemini-Failover, Gemini für Demo) ---
   const [enableSecondOpinion] = useState(true);
   const [loadedDocsCount, setLoadedDocsCount] = useState(0);
+  const [isDraftingPhase, setIsDraftingPhase] = useState(false);
 
   // --- Live-Status-Anzeige der 4 Stationen & Revisions-Freigabe-Sperre ---
   const [liveStage, setLiveStage] = useState(0); // 0 = inaktiv, 1..4 = aktive Station, 5 = alle 4 Stationen grün (Freigabe)
@@ -456,14 +456,16 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
     }
   };
 
-  // 1-Klick SONAR AKTEN-RADAR: Resumable Storage-Sync (Stufe 1) + Paralleles 5-Raster-Map- & Reduce-Screening (Stufen 2 & 3)
-  const handleRunOneClickAktenRadar = async () => {
+  // 1-Klick Akten-Vorprüfung (SONAR AKTEN-RADAR): Liest alle Unterlagen seitenweise ein und prüft Fristen, Ansprüche, Beweise, Widersprüche & Risiken
+  const handleRunOneClickAktenRadar = async ({ autoStartBriefing = false } = {}) => {
     const targetAkteId = dossier?.akte_id;
     if (!targetAkteId || isRadarRunning) return;
 
     setIsRadarRunning(true);
     setRadarStatusMsg(null);
-    setRadarPhaseLabel("Schritt 1/2: Struktur-Chunking, Vorab-Pseudonymisierung & 1536d-Vektor-Sync...");
+    setRadarPhaseLabel("Schritt 1/2: Alle Dokumente Ihrer Akte werden eingelesen und seitenweise aufbereitet...");
+
+    let screeningSucceeded = false;
 
     try {
       // --- STUFE 1: Resumable Voll-Sync aller .md-Zwillinge & Schreiben der Akte ---
@@ -474,7 +476,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
       for (let ingestWave = 1; ingestWave <= 8; ingestWave++) {
         if (ingestWave > 1) {
           setRadarPhaseLabel(
-            `Schritt 1/2 (Welle ${ingestWave}): Weitere Akten-Dokumente ab Position ${startDocIndex + 1} werden indexiert...`
+            `Schritt 1/2: Weitere Unterlagen Ihrer Akte werden eingelesen (Abschnitt ${ingestWave})...`
           );
         }
 
@@ -493,7 +495,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
           const realMsg = await extractEdgeInvokeError(
             ingestErr,
             ingestData,
-            "Akten-Radar-Indexierung konnte nicht abgeschlossen werden."
+            "Die Unterlagen konnten nicht vollständig eingelesen werden."
           );
           throw new Error(realMsg);
         }
@@ -508,17 +510,17 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
         }
       }
 
-      // --- STUFEN 2 & 3: Resumable 5-Raster-Map-Screening + Reduce-Master-Dossier ---
+      // --- STUFEN 2 & 3: Resumable Vollflächen-Prüfung + Zusammenführung der Fakten-Übersicht ---
       let nextScreenAction = "screen_and_reduce";
       let lastScreenData = null;
 
       for (let screenWave = 1; screenWave <= 10; screenWave++) {
         setRadarPhaseLabel(
           nextScreenAction === "reduce_dossier"
-            ? "Schritt 2/2: Reduce-Master-Dossier & Rechtsprechungs-Abgleich werden konsolidiert..."
+            ? "Schritt 2/2: Fakten-Übersicht und Rechtsprechungs-Abgleich werden zusammengeführt..."
             : screenWave === 1
-            ? "Schritt 2/2: Paralleles 5-Raster-Vollflächen-Screening & Rechtsprechungs-Abgleich..."
-            : `Schritt 2/2 (Welle ${screenWave}): Weitere Seiten-Chunks werden im 5-Raster geprüft...`
+            ? "Schritt 2/2: Alle Seiten werden auf Fristen, Ansprüche, Widersprüche und Risiken geprüft..."
+            : `Schritt 2/2: Weitere Seitenabschnitte werden geprüft (Durchgang ${screenWave})...`
         );
 
         const { data: screenData, error: screenErr } = await supabase.functions.invoke(
@@ -536,7 +538,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
           const realMsg = await extractEdgeInvokeError(
             screenErr,
             screenData,
-            "5-Raster-Screening konnte nicht abgeschlossen werden."
+            "Die gründliche Akten-Vorprüfung konnte nicht abgeschlossen werden."
           );
           throw new Error(realMsg);
         }
@@ -547,7 +549,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
           nextScreenAction = screenData?.next_action === "reduce_dossier" ? "reduce_dossier" : "screen_and_reduce";
           if (typeof screenData?.chunks_screened_total === "number" && typeof screenData?.chunks_total === "number") {
             setRadarPhaseLabel(
-              `Schritt 2/2: ${screenData.chunks_screened_total}/${screenData.chunks_total} Abschnitte gescreent – nächste Welle läuft...`
+              `Schritt 2/2: ${screenData.chunks_screened_total} von ${screenData.chunks_total} Abschnitten geprüft – nächste Seiten folgen...`
             );
           }
         } else {
@@ -561,26 +563,27 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
         lastScreenData?.documents_covered ??
         lastIngestData?.total_candidate_docs ??
         totalDocsProcessed;
-      const chunksCov =
-        refreshed.chunksCount ||
-        refreshed.dossierRow?.chunks_screened ||
-        lastScreenData?.chunks_screened_total ||
-        0;
 
-      setRadarPanelExpanded(true);
+      screeningSucceeded = true;
+      setRadarPanelExpanded(!autoStartBriefing);
       setRadarStatusMsg({
         type: "ok",
-        text: `SONAR AKTEN-RADAR abgeschlossen: ${docsCov} Dokument(e) und ${chunksCov} Struktur-Abschnitte im 5-Raster-Master-Dossier verankert.`
+        text: `Akten-Vorprüfung abgeschlossen: ${docsCov} Dokument(e) vollständig auf Fristen, Widersprüche und Risiken geprüft.`
       });
     } catch (err) {
       console.error("[SONAR AKTEN-RADAR Error]:", err);
       setRadarStatusMsg({
         type: "error",
-        text: err?.message || "Fehler beim Ausführen des SONAR AKTEN-RADAR."
+        text: err?.message || "Fehler bei der gründlichen Akten-Vorprüfung."
       });
     } finally {
       setIsRadarRunning(false);
       setRadarPhaseLabel("");
+    }
+
+    // Kombi-Start: Nach abgeschlossener Vorprüfung sofort die 4 Handlungswege berechnen
+    if (autoStartBriefing && screeningSucceeded) {
+      await startFreshAnalysis(isUnlockedAccount, isPrimaryOwner, sessionUserMeta, false);
     }
   };
 
@@ -1013,7 +1016,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
 
       const { data: checkData, error: checkErr } = await invokeTriageWithRetry({
         mode: "red_team_check",
-        engine: unlockedFlag ? selectedEngine : "gemini",
+        engine: unlockedFlag ? "claude" : "gemini",
         draft_text: currentDraft,
         context_summary: compactStrategyNotes,
         raw_text: (rawFullText || dossier?.raw_text || dossier?.brief_entwurf || "").substring(0, 250000),
@@ -1090,7 +1093,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
 
       const { data: revData, error: revErr } = await invokeTriageWithRetry({
         mode: "sokrates_revision",
-        engine: unlockedFlag ? selectedEngine : "gemini",
+        engine: unlockedFlag ? "claude" : "gemini",
         draft_text: currentDraft,
         context_summary: compactStrategyNotes,
         raw_text: (rawFullText || dossier?.raw_text || dossier?.brief_entwurf || "").substring(0, 250000),
@@ -1146,6 +1149,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
     warroomSessionStepsRef.current = 1;
 
     setIsLoading(true);
+    setIsDraftingPhase(false);
     setIsJudgeApproved(false);
     setApprovedCleanDraft("");
     setStrategyBriefing(null);
@@ -1267,7 +1271,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
           }
         ],
         raw_text: trimmedRaw,
-        engine: unlockedFlag ? selectedEngine : "gemini",
+        engine: unlockedFlag ? "claude" : "gemini",
         warroom_session_active: Boolean(isInSessionRadarRefresh),
         skip_quota_consume: Boolean(isInSessionRadarRefresh)
       });
@@ -1397,6 +1401,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
       if (isOpen && dossier) {
         setErrorMsg(null);
         setLiveStage(0);
+        setIsDraftingPhase(false);
         setLiveLogEntries([]);
         setIsJudgeApproved(false);
         setApprovedCleanDraft("");
@@ -1486,14 +1491,10 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
           setIsPaidTenant(detectedPaidTenant);
           setSessionUserMeta(detectedMeta);
           setLiveMaxRounds(2);
-          if (!detectedFullAccess && !detectedPaidTenant) {
-            setSelectedEngine("gemini");
-          }
         } catch (_e) {
           setIsPrimaryOwner(false);
           setHasFullAccess(false);
           setIsPaidTenant(false);
-          setSelectedEngine("gemini");
         }
 
         const effectiveUnlocked = Boolean(detectedFullAccess || detectedPaidTenant);
@@ -1527,6 +1528,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                 setMessages(savedChat);
                 setLoadedDocsCount(1);
                 setLiveStage(5);
+                setIsDraftingPhase(true);
                 setIsJudgeApproved(true);
                 setApprovedCleanDraft(extractCleanLetterBody(lastAiMsg.content));
                 return;
@@ -1537,13 +1539,15 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
           }
         }
 
-        await startFreshAnalysis(effectiveUnlocked, detectedPrimaryOwner, detectedMeta);
+        // Manueller Start: Bei neuen Akten ohne gespeicherten Entwurf startet kein automatischer KI-Lauf (0 Kontingent-Verbrauch beim bloßen Öffnen).
+        setIsDraftingPhase(false);
       } else {
         abortRunRef.current++;
         warroomSessionStepsRef.current = 0;
         setMessages([]);
         setErrorMsg(null);
         setLiveStage(0);
+        setIsDraftingPhase(false);
         setLiveLogEntries([]);
         setIsJudgeApproved(false);
         setApprovedCleanDraft("");
@@ -1581,6 +1585,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
     isCoveredContinuation = true
   ) => {
     setIsLoading(true);
+    setIsDraftingPhase(true);
     setIsJudgeApproved(false);
     setErrorMsg(null);
     setLiveStage(1);
@@ -1630,7 +1635,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
         radar_query: `${dossier?.thema || ""} ${latestUserMsgText}`.trim(),
         messages: enrichedApiMessages,
         raw_text: effectiveRawText,
-        engine: unlockedFlag ? selectedEngine : "gemini",
+        engine: unlockedFlag ? "claude" : "gemini",
         enable_second_opinion: false,
         warroom_session_active: isCoveredContinuation,
         skip_quota_consume: isCoveredContinuation
@@ -1869,12 +1874,22 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
   const handleResetChatMemory = async () => {
     if (
       !window.confirm(
-        "Gespeicherten Verlauf dieser Akte zurücksetzen und die Analyse mit der aktuellen Akte komplett neu starten?"
+        "Gespeicherten Verlauf dieser Akte in der Ansicht zurücksetzen und neu wählen, wie die Auswertung gestartet werden soll?"
       )
     ) {
       return;
     }
-    await startFreshAnalysis(isUnlockedAccount, isPrimaryOwner, sessionUserMeta);
+    abortRunRef.current++;
+    setIsLoading(false);
+    setIsDraftingPhase(false);
+    setLiveStage(0);
+    setIsJudgeApproved(false);
+    setApprovedCleanDraft("");
+    setStrategyBriefing(null);
+    setSelectedOptionIds([]);
+    setBriefingCustomNote("");
+    setMessages([]);
+    setErrorMsg(null);
   };
 
   if (!isOpen) return null;
@@ -2078,11 +2093,9 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                   textOverflow: "ellipsis"
                 }}
               >
-                Akte aktiv | AZ/Ref: {dossier?.aktenzeichen || "Neu"} | Kontakt: {dossier?.kontakt || "Kontakt"} | Absender: {displayMandantName} | Quellen: {loadedDocsCount}
-                {radarChunksCount > 0 || radarRagMeta?.chunks_matched > 0
-                  ? ` | Akten-Radar: ${radarChunksCount || radarRagMeta?.chunks_total || 0} Chunks${
-                      radarRagMeta?.chunks_matched ? ` (${radarRagMeta.chunks_matched} Belege aktiv)` : ""
-                    }`
+                Akte aktiv | AZ/Ref: {dossier?.aktenzeichen || "Neu"} | Kontakt: {dossier?.kontakt || "Kontakt"} | Absender: {displayMandantName}
+                {radarDossierRow && radarDossierRow.status !== "stale"
+                  ? ` | Vorprüfung: ${radarDossierRow.documents_covered || 0} Dokument(e) geprüft`
                   : ""}
               </p>
             )}
@@ -2101,42 +2114,16 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
               </button>
             )}
 
-            {(!isMobileScreen || mobileHeaderExpanded) && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setSelectedEngine("gemini")}
-                  style={getHeaderBtnStyle(selectedEngine === "gemini", false)}
-                >
-                  <span>Gemini Pro</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!isUnlockedAccount) return;
-                    setSelectedEngine("claude");
-                  }}
-                  disabled={!isUnlockedAccount}
-                  style={getHeaderBtnStyle(isUnlockedAccount && selectedEngine === "claude", !isUnlockedAccount)}
-                  title={
-                    !isUnlockedAccount
-                      ? "Claude Sonnet ist exklusiv in aktiven SaaS-Tarifen & Vollzugängen freigeschaltet"
-                      : "Anthropic Claude Sonnet verwenden"
-                  }
-                >
-                  <span>Claude Sonnet {!isUnlockedAccount ? "(Pro)" : ""}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleResetChatMemory}
-                  disabled={isLoading}
-                  style={getHeaderBtnStyle(false, isLoading)}
-                >
-                  <span>Neu starten</span>
-                </button>
-              </>
+            {(!isMobileScreen || mobileHeaderExpanded) && (strategyBriefing || hasDraftMessages) && (
+              <button
+                type="button"
+                onClick={handleResetChatMemory}
+                disabled={isLoading || isRadarRunning}
+                style={getHeaderBtnStyle(false, isLoading || isRadarRunning)}
+                title="Aktuelle Auswertung zurücksetzen und neu starten"
+              >
+                <span>Neu starten</span>
+              </button>
             )}
 
             <button
@@ -2186,7 +2173,8 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
           </div>
         )}
 
-        {/* 3. DIE 4 PFLICHT-STATIONEN (DEZENT IN SONAR-BLAU & ORANGE) */}
+        {/* 3. DIE 4 PFLICHT-STATIONEN (ERSCHEINEN ERST BEI DER SCHREIBEN-AUSARBEITUNG & PRÜFUNG) */}
+        {(isDraftingPhase || allFourApproved || hasDraftMessages) && (
         <div
           data-help="warroom_stations"
           style={{
@@ -2349,6 +2337,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
             </div>
           )}
         </div>
+        )}
 
         {/* 4. HAUPTBEREICH */}
         <div
@@ -2370,8 +2359,153 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
             userSelect: isDemoMode ? "none" : "auto"
           }}
         >
-          {/* SONAR AKTEN-RADAR (1-KLICK-VOLLFLÄCHEN-SCREENING, 5-RASTER-MASTER-DOSSIER & HYBRID-BELEGQUELLEN) */}
-          {Boolean(dossier?.akte_id) && (
+          {/* MANUELLER STARTBILDSCHIRM (0 KONTINGENT-VERBRAUCH BEIM BLOSSEN ÖFFNEN) */}
+          {!strategyBriefing && !hasDraftMessages && !isLoading && (
+            <div
+              data-help="warroom_manual_start"
+              style={{
+                borderRadius: "12px",
+                border: `1.5px solid ${palette.softBlueBorder}`,
+                backgroundColor: palette.cardBg,
+                padding: isMobileScreen ? "16px" : "22px 24px",
+                display: "flex",
+                flexDirection: "column",
+                gap: "14px",
+                textAlign: "left"
+              }}
+            >
+              <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                <h3
+                  style={{
+                    margin: 0,
+                    fontSize: isMobileScreen ? "14.5px" : "16px",
+                    fontWeight: 800,
+                    color: palette.accentBlue,
+                    textTransform: "uppercase",
+                    letterSpacing: "0.02em"
+                  }}
+                >
+                  Akte bereit zur Auswertung
+                </h3>
+                <p style={{ margin: 0, fontSize: "13px", lineHeight: 1.55, color: palette.textMain }}>
+                  Die Prüfung startet erst nach Ihrem Klick – beim bloßen Reinschauen wird kein Kontingent verbraucht.
+                  Wählen Sie aus, wie gründlich Ihre Unterlagen vor dem Entwurf ausgewertet werden sollen:
+                </p>
+              </div>
+
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: isMobileScreen ? "1fr" : "repeat(2, minmax(0, 1fr))",
+                  gap: "12px"
+                }}
+              >
+                <div
+                  style={{
+                    padding: "14px 16px",
+                    borderRadius: "10px",
+                    border: `1px solid ${palette.border}`,
+                    backgroundColor: palette.surfaceBg,
+                    display: "flex",
+                    flexDirection: "column",
+                    justifyContent: "space-between",
+                    gap: "12px"
+                  }}
+                >
+                  <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                    <div style={{ fontSize: "13.5px", fontWeight: 800, color: palette.textMain }}>
+                      Standard-Auswertung (Schnell)
+                    </div>
+                    <p style={{ margin: 0, fontSize: "12.5px", lineHeight: 1.5, color: palette.textMuted }}>
+                      Ideal für übersichtliche Schreiben und normale Vorgänge. Erstellt direkt die Sachstands-Auswertung mit 4 klaren Handlungswegen.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isRadarRunning || isLoading}
+                    onClick={() => startFreshAnalysis(isUnlockedAccount, isPrimaryOwner, sessionUserMeta, false)}
+                    style={{
+                      width: "100%",
+                      padding: "11px 14px",
+                      borderRadius: "8px",
+                      backgroundColor: palette.primaryBlue,
+                      color: "#FFFFFF",
+                      border: `1px solid ${palette.primaryBlue}`,
+                      fontWeight: 800,
+                      fontSize: "13px",
+                      cursor: isRadarRunning || isLoading ? "not-allowed" : "pointer",
+                      opacity: isRadarRunning || isLoading ? 0.6 : 1
+                    }}
+                  >
+                    Akte auswerten &amp; 4 Handlungswege vorschlagen
+                  </button>
+                </div>
+
+                {Boolean(dossier?.akte_id) && (
+                  <div
+                    style={{
+                      padding: "14px 16px",
+                      borderRadius: "10px",
+                      border: `1px solid ${palette.orangeBorder}`,
+                      backgroundColor: palette.orangeSoftBg,
+                      display: "flex",
+                      flexDirection: "column",
+                      justifyContent: "space-between",
+                      gap: "12px"
+                    }}
+                  >
+                    <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+                        <span style={{ fontSize: "13.5px", fontWeight: 800, color: palette.textMain }}>
+                          Gründliche Akten-Vorprüfung + Auswertung
+                        </span>
+                        <span
+                          style={{
+                            padding: "2px 7px",
+                            borderRadius: "5px",
+                            fontSize: "10px",
+                            fontWeight: 800,
+                            backgroundColor: palette.orangeAccent,
+                            color: "#FFFFFF",
+                            textTransform: "uppercase"
+                          }}
+                        >
+                          Für dicke Akten
+                        </span>
+                      </div>
+                      <p style={{ margin: 0, fontSize: "12.5px", lineHeight: 1.5, color: palette.textMuted }}>
+                        Prüft zuerst jede Seite aller Unterlagen einzeln auf Fristen, Widersprüche, fehlende Anlagen und Risiken – und erstellt direkt danach die 4 Handlungswege.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isRadarRunning || isLoading}
+                      onClick={() => handleRunOneClickAktenRadar({ autoStartBriefing: true })}
+                      style={{
+                        width: "100%",
+                        padding: "11px 14px",
+                        borderRadius: "8px",
+                        backgroundColor: palette.orangeAccent,
+                        color: "#FFFFFF",
+                        border: `1px solid ${palette.orangeAccent}`,
+                        fontWeight: 800,
+                        fontSize: "13px",
+                        cursor: isRadarRunning || isLoading ? "not-allowed" : "pointer",
+                        opacity: isRadarRunning || isLoading ? 0.6 : 1
+                      }}
+                    >
+                      {isRadarRunning
+                        ? "Unterlagen werden vorgeprüft..."
+                        : "Alle Seiten gründlich vorprüfen & 4 Handlungswege vorschlagen"}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* SONAR AKTEN-RADAR – AKTEN-VORPRÜFUNG & FAKTEN-ÜBERSICHT (KLARES DEUTSCH) */}
+          {Boolean(dossier?.akte_id) && (radarDossierRow || isRadarRunning || strategyBriefing || hasDraftMessages) && (
             <div
               data-help="warroom_akten_radar"
               style={{
@@ -2443,7 +2577,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                           color: palette.accentBlue
                         }}
                       >
-                        SONAR AKTEN-RADAR
+                        SONAR AKTEN-RADAR – AKTEN-VORPRÜFUNG
                       </span>
 
                       {radarDossierRow && radarDossierRow.status !== "stale" ? (
@@ -2459,8 +2593,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                             textTransform: "uppercase"
                           }}
                         >
-                          5-RASTER AKTIV ({radarDossierRow.documents_covered || 0} DOK. •{" "}
-                          {radarChunksCount || radarDossierRow.chunks_screened || 0} CHUNKS)
+                          ALLE UNTERLAGEN GEPRÜFT ({radarDossierRow.documents_covered || 0} DOKUMENTE)
                         </span>
                       ) : radarDossierRow?.status === "stale" ? (
                         <span
@@ -2475,7 +2608,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                             textTransform: "uppercase"
                           }}
                         >
-                          NEUE DOKUMENTE ERKANNT – UPDATE EMPFOHLEN
+                          NEUE UNTERLAGEN ERKANNT – AKTUALISIERUNG EMPFOHLEN
                         </span>
                       ) : (
                         <span
@@ -2490,32 +2623,13 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                             textTransform: "uppercase"
                           }}
                         >
-                          {radarChunksCount > 0
-                            ? `${radarChunksCount} SEITEN-CHUNKS INDEXIERT • VOLL-SCREENING BEREIT`
-                            : "HYBRID-INDEX & 5-RASTER-DOSSIER BEREIT"}
-                        </span>
-                      )}
-
-                      {radarRagMeta?.active && (
-                        <span
-                          style={{
-                            padding: "2px 8px",
-                            borderRadius: "5px",
-                            fontSize: "10.5px",
-                            fontWeight: 700,
-                            backgroundColor: palette.softBlueBg,
-                            color: palette.accentBlue,
-                            border: `1px solid ${palette.softBlueBorder}`
-                          }}
-                        >
-                          Hybrid-RAG: {radarRagMeta.chunks_matched || 0} Akten-Belege •{" "}
-                          {radarRagMeta.wissen_matched || 0} Rechtsquellen ({radarRagMeta.elapsed_ms || 0} ms)
+                          UNTERLAGEN BEREIT
                         </span>
                       )}
                     </div>
 
                     <span style={{ fontSize: "11.5px", color: palette.textMuted }}>
-                      Vollflächen-Prüfung über alle Aktenseiten (Fristen, Ansprüche, Beweise, Widersprüche, Gefahren) mit Belegpflicht [Dokumentname, S. X]
+                      Prüft alle Seiten Ihrer Akte einzeln auf Fristen, Ansprüche, fehlende Anlagen, Widersprüche und Risiken.
                     </span>
                   </div>
                 </div>
@@ -2524,7 +2638,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                   <button
                     type="button"
                     disabled={isRadarRunning || isLoading}
-                    onClick={handleRunOneClickAktenRadar}
+                    onClick={() => handleRunOneClickAktenRadar({ autoStartBriefing: false })}
                     style={{
                       height: "34px",
                       padding: "0 13px",
@@ -2545,13 +2659,13 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                       opacity: isRadarRunning || isLoading ? 0.6 : 1,
                       whiteSpace: "nowrap"
                     }}
-                    title="Indexiert alle Akten-Dokumente per pgvector (1536d) und erstellt/aktualisiert das 5-Raster-Master-Dossier"
+                    title="Liest alle Unterlagen der Akte seitenweise ein und erstellt eine vollständige Fakten-Übersicht"
                   >
                     {isRadarRunning
-                      ? "Akten-Radar läuft..."
+                      ? "Vorprüfung läuft..."
                       : radarDossierRow
-                      ? "Akten-Radar aktualisieren"
-                      : "1-Klick Akten-Radar starten"}
+                      ? "Vorprüfung aktualisieren"
+                      : "Alle Unterlagen gründlich vorprüfen"}
                   </button>
 
                   {(radarDossierRow || radarChunksCount > 0 || (radarRagMeta?.citations || []).length > 0) && (
@@ -2571,7 +2685,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                         whiteSpace: "nowrap"
                       }}
                     >
-                      {radarPanelExpanded ? "5-Raster & Belege ausblenden ▲" : "5-Raster & Belegsuche öffnen ▼"}
+                      {radarPanelExpanded ? "Fakten-Übersicht ausblenden ▲" : "Fakten-Übersicht & Textsuche öffnen ▼"}
                     </button>
                   )}
                 </div>
@@ -2614,7 +2728,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                   }}
                 >
                   <span>{radarStatusMsg.text}</span>
-                  {radarStatusMsg.type === "ok" && !isLoading && (
+                  {radarStatusMsg.type === "ok" && !isLoading && strategyBriefing && (
                     <button
                       type="button"
                       onClick={() =>
@@ -2631,13 +2745,13 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                         cursor: "pointer"
                       }}
                     >
-                      Lagebesprechung mit Radar-Dossier neu berechnen (0 Zusatz-Credit)
+                      Handlungswege mit diesen Fakten aktualisieren
                     </button>
                   )}
                 </div>
               )}
 
-              {/* Aktive Hybrid-RAG-Quellenanker des laufenden War-Room-Kontexts */}
+              {/* Fundstellen aus der Akte */}
               {Array.isArray(radarRagMeta?.citations) && radarRagMeta.citations.length > 0 && (
                 <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                   <span
@@ -2649,7 +2763,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                       marginRight: "2px"
                     }}
                   >
-                    Aktive Beleganker:
+                    Fundstellen aus Ihrer Akte:
                   </span>
                   {radarRagMeta.citations.slice(0, 10).map((cit, cIdx) => (
                     <span
@@ -2675,7 +2789,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                 </div>
               )}
 
-              {/* AUFKLAPPBARES 5-RASTER-MASTER-DOSSIER & 0-CREDIT-BELEGSUCHE */}
+              {/* AUFKLAPPBARE FAKTEN-ÜBERSICHT & TEXTSUCHE IN ALLEN SEITEN */}
               {radarPanelExpanded && (
                 <div
                   style={{
@@ -2686,7 +2800,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                     gap: "12px"
                   }}
                 >
-                  {/* 0-Credit Hybrid-Direktsuche über alle Akten-Chunks */}
+                  {/* Direktsuche in allen Aktenseiten */}
                   <form
                     onSubmit={handleRadarChunkSearch}
                     style={{ display: "flex", gap: "8px", flexWrap: isMobileScreen ? "wrap" : "nowrap" }}
@@ -2695,7 +2809,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                       type="text"
                       value={radarSearchQuery}
                       onChange={(e) => setRadarSearchQuery(e.target.value)}
-                      placeholder="Direktsuche in allen Aktenseiten (z. B. Zustellung, § 227 AO, Vollmacht, Betrag, Seite)..."
+                      placeholder="In allen Aktenseiten suchen (z. B. Zustellung, Vollmacht, Frist, Betrag)..."
                       style={{
                         flex: 1,
                         minWidth: "180px",
@@ -2724,7 +2838,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                         cursor: isRadarSearching || !radarSearchQuery.trim() ? "not-allowed" : "pointer"
                       }}
                     >
-                      {isRadarSearching ? "Suche..." : "Belegstellen suchen"}
+                      {isRadarSearching ? "Suche..." : "Textstellen suchen"}
                     </button>
                     {radarSearchResults.length > 0 && (
                       <button
@@ -2832,7 +2946,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                     </div>
                   )}
 
-                  {/* 5-Raster-Master-Dossier Anzeige */}
+                  {/* Fakten-Übersicht der Akten-Vorprüfung */}
                   {radarDossierRow ? (
                     <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
                       {radarDossierRow.executive_summary && (
@@ -2848,7 +2962,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                           }}
                         >
                           <strong style={{ color: palette.accentBlue, textTransform: "uppercase", fontSize: "11.5px" }}>
-                            Akten-Radar Gesamtbefund:{" "}
+                            Zusammenfassung der Akten-Vorprüfung:{" "}
                           </strong>
                           {renderTextWithCitationBadges(String(radarDossierRow.executive_summary), palette)}
                         </div>
@@ -2863,12 +2977,12 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                       >
                         {[
                           { key: "fristen", title: "1. Fristen & Termine", data: radarDossierRow.raster_fristen, highlight: false },
-                          { key: "ansprueche", title: "2. Parteien & Anspruchsgrundlagen", data: radarDossierRow.raster_ansprueche, highlight: false },
-                          { key: "beweise", title: "3. Beweismittel & fehlende Anlagen", data: radarDossierRow.raster_beweise, highlight: false },
-                          { key: "widersprueche", title: "4. Widersprüche im Sachvortrag", data: radarDossierRow.raster_widersprueche, highlight: true },
-                          { key: "gefahren", title: "5. Akut-Gefahren & Sofort-Prüfpunkte", data: radarDossierRow.raster_gefahren, highlight: true },
-                          { key: "rechtsprechung", title: "6. Rechtsprechungs-Abgleich", data: radarDossierRow.rechtsprechung_abgleich, highlight: false },
-                          { key: "offene_fragen", title: "7. Offene Sachverhalts-Prüfpunkte", data: radarDossierRow.offene_fragen, highlight: false }
+                          { key: "ansprueche", title: "2. Parteien & Ansprüche", data: radarDossierRow.raster_ansprueche, highlight: false },
+                          { key: "beweise", title: "3. Nachweise & fehlende Anlagen", data: radarDossierRow.raster_beweise, highlight: false },
+                          { key: "widersprueche", title: "4. Widersprüche in den Unterlagen", data: radarDossierRow.raster_widersprueche, highlight: true },
+                          { key: "gefahren", title: "5. Risiken & Sofort-Prüfpunkte", data: radarDossierRow.raster_gefahren, highlight: true },
+                          { key: "rechtsprechung", title: "6. Einschlägige Rechtsprechung", data: radarDossierRow.rechtsprechung_abgleich, highlight: false },
+                          { key: "offene_fragen", title: "7. Offene Klärungspunkte", data: radarDossierRow.offene_fragen, highlight: false }
                         ]
                           .map((sec) => ({ ...sec, lines: normalizeRadarRasterLines(sec.data) }))
                           .filter((sec) => sec.lines.length > 0)
@@ -2939,7 +3053,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                     </div>
                   ) : (
                     <div style={{ fontSize: "12px", color: palette.textMuted }}>
-                      Für diese Akte liegt noch kein gespeichertes 5-Raster-Master-Dossier vor. Klicken Sie oben auf „1-Klick Akten-Radar starten“, um sämtliche Seiten auf Fristen, Widersprüche, fehlende Anlagen und Gefahren durchzurattern.
+                      Für diese Akte liegt noch keine gründliche Vorprüfung vor. Klicken Sie oben auf „Alle Unterlagen gründlich vorprüfen“, um sämtliche Seiten einzeln auf Fristen, Widersprüche, fehlende Anlagen und Risiken prüfen zu lassen.
                     </div>
                   )}
                 </div>
@@ -3264,9 +3378,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                 <div style={{ fontSize: "11.5px", fontWeight: 700, color: palette.textMuted, marginBottom: "6px", paddingLeft: "2px", textTransform: "uppercase", letterSpacing: "0.04em", textAlign: "left" }}>
                   {isUser
                     ? "Vorgabe / Gewählte Strategie"
-                    : `Ausgearbeiteter & geprüfter Entwurf (${
-                        isUnlockedAccount && selectedEngine === "claude" ? "Claude Sonnet" : "Gemini Pro"
-                      })`}
+                    : "Ausgearbeiteter & geprüfter Entwurf"}
                 </div>
                 <div
                   style={{
