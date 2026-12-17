@@ -81,6 +81,18 @@ const ADDON_PACKAGES = {
 };
 
 // Mappt beliebige Backend-Metriknamen sauber auf einen der 3 kanonischen Schlüssel ('warroom' | 'scans' | 'fax_pages')
+function getCurrentBerlinPeriod() {
+  try {
+    return new Intl.DateTimeFormat('sv-SE', {
+      timeZone: 'Europe/Berlin',
+      year: 'numeric',
+      month: '2-digit'
+    }).format(new Date());
+  } catch (_e) {
+    return new Date().toISOString().slice(0, 7);
+  }
+}
+
 function normalizeMetricKey(rawMetric) {
   const m = String(rawMetric || '').trim().toLowerCase();
   if (m.includes('fax')) return 'fax_pages';
@@ -183,6 +195,13 @@ export default function QuotaTrafficLightModal({
   const [busyAction, setBusyAction] = useState('');
   const [confirmAddonMetric, setConfirmAddonMetric] = useState(null);
   const [desktopHelpSplit, setDesktopHelpSplit] = useState(false);
+
+  // Stufe 4.8: Kunden-Einzelnachweis („Einzelgesprächsnachweis“ ohne Einkaufspreise/Margen/Roh-Tokens)
+  const [modalView, setModalView] = useState('overview');
+  const [statementPeriod, setStatementPeriod] = useState(() => getCurrentBerlinPeriod());
+  const [statementRows, setStatementRows] = useState([]);
+  const [statementLoading, setStatementLoading] = useState(false);
+  const [statementError, setStatementError] = useState('');
 
   // Berücksichtigt das geöffnete 1/3-Live-Hilfe-Dock auf Desktop-Bildschirmen
   useEffect(() => {
@@ -298,9 +317,37 @@ export default function QuotaTrafficLightModal({
     }
   }, [userId, hasFullAccess]);
 
+  const loadUsageStatement = useCallback(
+    async (periodOverride) => {
+      if (!userId || hasFullAccess) return;
+      const targetPeriod = String(periodOverride ?? statementPeriod ?? getCurrentBerlinPeriod()).trim() || getCurrentBerlinPeriod();
+      setStatementLoading(true);
+      setStatementError('');
+      try {
+        const { data, error } = await supabase.rpc('get_my_ai_usage_statement', {
+          p_billing_period: targetPeriod
+        });
+        if (error) throw error;
+        setStatementRows(Array.isArray(data) ? data : []);
+      } catch (err) {
+        setStatementError(err?.message || 'Einzelnachweis konnte aktuell nicht geladen werden.');
+        setStatementRows([]);
+      } finally {
+        setStatementLoading(false);
+      }
+    },
+    [userId, hasFullAccess, statementPeriod]
+  );
+
   useEffect(() => {
     loadTenantQuota();
   }, [loadTenantQuota]);
+
+  useEffect(() => {
+    if (isModalOpen && modalView === 'statement' && userId && !hasFullAccess) {
+      loadUsageStatement(statementPeriod);
+    }
+  }, [isModalOpen, modalView, statementPeriod, userId, hasFullAccess, loadUsageStatement]);
 
   // Echtzeit-Synchronisation auf public.tenant_quotas
   useEffect(() => {
@@ -397,6 +444,7 @@ export default function QuotaTrafficLightModal({
       const requestedMetric = normalizeMetricKey(ev?.detail?.metric || 'warroom');
       await loadTenantQuota();
       setFocusedMetricKey(requestedMetric);
+      setModalView(ev?.detail?.view === 'statement' ? 'statement' : 'overview');
       setBlockedContext(null);
       setIsModalOpen(true);
     };
@@ -867,6 +915,30 @@ export default function QuotaTrafficLightModal({
               type="button"
               onClick={() => {
                 setFocusedMetricKey(highestSeverityMetric.key);
+                setModalView('statement');
+                setBlockedContext(null);
+                setIsModalOpen(true);
+              }}
+              style={{
+                background: 'transparent',
+                color: theme?.textMain || '#e2e8f0',
+                border: `1px solid ${theme?.border || '#334155'}`,
+                borderRadius: '6px',
+                padding: '5px 10px',
+                fontSize: '11.5px',
+                fontWeight: 700,
+                cursor: 'pointer'
+              }}
+              title="Monatlichen Einzelnachweis für Ihre abgerechneten KI-Einheiten anzeigen"
+            >
+              Einzelnachweis
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setFocusedMetricKey(highestSeverityMetric.key);
+                setModalView('overview');
                 setBlockedContext(null);
                 setIsModalOpen(true);
               }}
@@ -1008,7 +1080,7 @@ export default function QuotaTrafficLightModal({
           <div
             style={{
               width: '100%',
-              maxWidth: '720px',
+              maxWidth: modalView === 'statement' ? '880px' : '720px',
               maxHeight: '92dvh',
               background: theme?.cardBg || '#0f172a',
               border: `2px solid ${activeModalMetric.severity >= 2 ? activeModalMetric.color : (theme?.accent || '#00e5ff')}`,
@@ -1081,6 +1153,304 @@ export default function QuotaTrafficLightModal({
               </button>
             </div>
 
+            {/* HAUPTANSICHT-UMSCHALTER: KONTINGENTE vs. EINZELNACHWEIS (STUFE 4.8) */}
+            <div
+              style={{
+                display: 'flex',
+                gap: '8px',
+                padding: '10px 22px 0 22px',
+                borderBottom: `1px solid ${theme?.border || '#1e293b'}`,
+                background: isDarkMode ? '#020617' : '#f8fafc',
+                flexWrap: 'wrap'
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setModalView('overview')}
+                style={{
+                  padding: '8px 14px',
+                  borderRadius: '8px 8px 0 0',
+                  border: 'none',
+                  borderBottom: modalView === 'overview' ? `3px solid ${theme?.accent || '#0F3D6E'}` : '3px solid transparent',
+                  background: 'transparent',
+                  color: modalView === 'overview' ? (theme?.textMain || '#ffffff') : (theme?.textMuted || '#94a3b8'),
+                  fontSize: '12.5px',
+                  fontWeight: modalView === 'overview' ? 800 : 600,
+                  cursor: 'pointer'
+                }}
+              >
+                Kontingente &amp; Pakete
+              </button>
+              <button
+                type="button"
+                onClick={() => setModalView('statement')}
+                style={{
+                  padding: '8px 14px',
+                  borderRadius: '8px 8px 0 0',
+                  border: 'none',
+                  borderBottom: modalView === 'statement' ? `3px solid ${theme?.accent || '#0F3D6E'}` : '3px solid transparent',
+                  background: 'transparent',
+                  color: modalView === 'statement' ? (theme?.textMain || '#ffffff') : (theme?.textMuted || '#94a3b8'),
+                  fontSize: '12.5px',
+                  fontWeight: modalView === 'statement' ? 800 : 600,
+                  cursor: 'pointer'
+                }}
+              >
+                Einzelnachweis (Verbrauch &amp; Vergleich)
+              </button>
+            </div>
+
+            {modalView === 'statement' ? (
+              <div style={{ padding: '20px 22px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: '10px',
+                    padding: '12px 14px',
+                    borderRadius: '10px',
+                    background: theme?.inputBg || '#020617',
+                    border: `1px solid ${theme?.border || '#334155'}`
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: '13.5px', fontWeight: 800, color: theme?.textMain || '#ffffff' }}>
+                      Ihr monatlicher Einzelgesprächsnachweis für KI-Einheiten
+                    </div>
+                    <div style={{ fontSize: '11.5px', color: theme?.textMuted || '#94a3b8', marginTop: '2px' }}>
+                      Transparente Aufstellung jeder abgebuchten und erstatteten Aktion im gewählten Abrechnungsmonat.
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <label htmlFor="sonar-stmt-period" style={{ fontSize: '11.5px', fontWeight: 700, color: theme?.textMuted || '#94a3b8' }}>
+                      Monat:
+                    </label>
+                    <input
+                      id="sonar-stmt-period"
+                      type="month"
+                      value={statementPeriod}
+                      onChange={(e) => setStatementPeriod(e.target.value)}
+                      style={{
+                        padding: '5px 8px',
+                        borderRadius: '6px',
+                        border: `1px solid ${theme?.border || '#334155'}`,
+                        background: theme?.cardBg || '#0f172a',
+                        color: theme?.textMain || '#ffffff',
+                        fontSize: '12px',
+                        fontWeight: 600
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={statementLoading}
+                      onClick={() => loadUsageStatement(statementPeriod)}
+                      style={{
+                        padding: '5px 10px',
+                        borderRadius: '6px',
+                        border: `1px solid ${theme?.border || '#334155'}`,
+                        background: 'transparent',
+                        color: theme?.textMain || '#ffffff',
+                        fontSize: '12px',
+                        fontWeight: 700,
+                        cursor: statementLoading ? 'wait' : 'pointer'
+                      }}
+                    >
+                      {statementLoading ? 'Lädt...' : 'Aktualisieren'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Relations-Horizont: Konkrete Praxis-Beispiele für schnelle Einordnung (§ 5 UWG / RDG-neutral) */}
+                <div
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: '10px',
+                    background: isDarkMode ? 'rgba(15, 61, 110, 0.25)' : '#EBF4FC',
+                    border: `1px solid ${isDarkMode ? '#1e3a5f' : '#bfd6ec'}`,
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+                    gap: '10px',
+                    fontSize: '12px',
+                    lineHeight: 1.45
+                  }}
+                >
+                  <div>
+                    <strong style={{ color: isDarkMode ? '#93c5fd' : '#0F3D6E' }}>Einordnung KI-Scans:</strong>
+                    <div style={{ color: theme?.textMain || '#e2e8f0' }}>
+                      1 typisches 2-seitiges Mahnschreiben oder Bescheid-PDF einlesen &amp; auswerten = <strong>1 KI-Scan</strong>.
+                    </div>
+                  </div>
+                  <div>
+                    <strong style={{ color: isDarkMode ? '#93c5fd' : '#0F3D6E' }}>Einordnung War-Room-Fall:</strong>
+                    <div style={{ color: theme?.textMain || '#e2e8f0' }}>
+                      Komplette Lagebesprechung inkl. Schriftsatz-Ausarbeitung (bis zu 6 Schritte) = <strong>1 War-Room-Fall</strong>.
+                    </div>
+                  </div>
+                  <div>
+                    <strong style={{ color: isDarkMode ? '#93c5fd' : '#0F3D6E' }}>Fairness-Garantie (0 Einheiten):</strong>
+                    <div style={{ color: theme?.textMain || '#e2e8f0' }}>
+                      Interne Gegenprüfungen, Nachschärfungen und automatische Rollbacks bei Störungen = <strong>0 Einheiten</strong>.
+                    </div>
+                  </div>
+                </div>
+
+                {statementError && (
+                  <div
+                    role="alert"
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: '8px',
+                      background: 'rgba(234, 88, 12, 0.12)',
+                      border: '1px solid #ea580c',
+                      color: '#ea580c',
+                      fontSize: '12.5px',
+                      fontWeight: 600
+                    }}
+                  >
+                    {statementError}
+                  </div>
+                )}
+
+                {(() => {
+                  const chargedScans = statementRows
+                    .filter((r) => r.quota_metric === 'scans')
+                    .reduce((s, r) => s + Number(r.quota_units_charged || 0), 0);
+                  const chargedWarroom = statementRows
+                    .filter((r) => r.quota_metric === 'warroom')
+                    .reduce((s, r) => s + Number(r.quota_units_charged || 0), 0);
+                  const freeEntries = statementRows.filter(
+                    (r) => Number(r.quota_units_charged || 0) === 0 || Boolean(r.is_rollback)
+                  ).length;
+
+                  return (
+                    <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', fontSize: '12px' }}>
+                      <span
+                        style={{
+                          padding: '5px 10px',
+                          borderRadius: '999px',
+                          background: theme?.inputBg || '#020617',
+                          border: `1px solid ${theme?.border || '#334155'}`
+                        }}
+                      >
+                        Abgebuchte KI-Scans: <strong>{chargedScans}</strong>
+                      </span>
+                      <span
+                        style={{
+                          padding: '5px 10px',
+                          borderRadius: '999px',
+                          background: theme?.inputBg || '#020617',
+                          border: `1px solid ${theme?.border || '#334155'}`
+                        }}
+                      >
+                        Abgebuchte War-Room-Fälle: <strong>{chargedWarroom}</strong>
+                      </span>
+                      <span
+                        style={{
+                          padding: '5px 10px',
+                          borderRadius: '999px',
+                          background: theme?.inputBg || '#020617',
+                          border: `1px solid ${theme?.border || '#334155'}`
+                        }}
+                      >
+                        Inklusive / Erstattet (0 Einheiten): <strong>{freeEntries}</strong>
+                      </span>
+                    </div>
+                  );
+                })()}
+
+                {statementLoading ? (
+                  <div style={{ padding: '24px', textAlign: 'center', fontSize: '12.5px', color: theme?.textMuted || '#94a3b8' }}>
+                    Lade Einzelnachweis für {statementPeriod}...
+                  </div>
+                ) : statementRows.length === 0 ? (
+                  <div
+                    style={{
+                      padding: '24px',
+                      textAlign: 'center',
+                      fontSize: '12.5px',
+                      color: theme?.textMuted || '#94a3b8',
+                      borderRadius: '10px',
+                      border: `1px solid ${theme?.border || '#334155'}`,
+                      background: theme?.inputBg || '#020617'
+                    }}
+                  >
+                    Für {statementPeriod} liegen noch keine protokollierten Vorgänge vor.
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      overflowX: 'auto',
+                      borderRadius: '10px',
+                      border: `1px solid ${theme?.border || '#334155'}`,
+                      background: theme?.inputBg || '#020617'
+                    }}
+                  >
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', minWidth: '640px' }}>
+                      <thead>
+                        <tr
+                          style={{
+                            borderBottom: `1px solid ${theme?.border || '#334155'}`,
+                            color: theme?.textMuted || '#94a3b8',
+                            textAlign: 'left'
+                          }}
+                        >
+                          <th style={{ padding: '9px 11px' }}>Datum / Zeit</th>
+                          <th style={{ padding: '9px 11px' }}>Vorgang / Akte</th>
+                          <th style={{ padding: '9px 11px' }}>Aktion</th>
+                          <th style={{ padding: '9px 11px', textAlign: 'right' }}>Einheiten</th>
+                          <th style={{ padding: '9px 11px', textAlign: 'right' }}>Rest</th>
+                          <th style={{ padding: '9px 11px' }}>Hinweis</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {statementRows.map((row) => {
+                          const units = Number(row.quota_units_charged || 0);
+                          return (
+                            <tr
+                              key={row.id}
+                              style={{ borderBottom: `1px solid ${theme?.border || '#1e293b'}` }}
+                            >
+                              <td style={{ padding: '8px 11px', whiteSpace: 'nowrap', color: theme?.textMuted || '#94a3b8' }}>
+                                {row.created_at ? new Date(row.created_at).toLocaleString('de-DE') : '–'}
+                              </td>
+                              <td style={{ padding: '8px 11px', fontWeight: 600 }}>
+                                {row.akte_label || 'Allgemeiner Vorgang'}
+                              </td>
+                              <td style={{ padding: '8px 11px' }}>
+                                {row.action_label_de}
+                              </td>
+                              <td
+                                style={{
+                                  padding: '8px 11px',
+                                  textAlign: 'right',
+                                  fontWeight: 800,
+                                  color: row.is_rollback || units === 0 ? '#10b981' : (theme?.textMain || '#ffffff')
+                                }}
+                              >
+                                {units}
+                              </td>
+                              <td style={{ padding: '8px 11px', textAlign: 'right', color: theme?.textMuted || '#94a3b8' }}>
+                                {typeof row.quota_remaining_after === 'number' ? row.quota_remaining_after : '–'}
+                              </td>
+                              <td style={{ padding: '8px 11px', fontSize: '11.5px', color: row.is_rollback ? '#10b981' : (theme?.textMuted || '#94a3b8') }}>
+                                {row.status_note_de}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                <div style={{ fontSize: '11px', color: theme?.textMuted || '#94a3b8', lineHeight: 1.45 }}>
+                  Hinweis: Die Praxis-Beispiele dienen der unverbindlichen Orientierung zur Einordnung Ihres monatlichen Tarifkontingents.
+                </div>
+              </div>
+            ) : (
+            <>
             {/* METRIK-REITER (UMSCHALTBAR ZWISCHEN WAR-ROOMS, SCANS & FAX-SEITEN) */}
             <div
               style={{
@@ -1392,6 +1762,8 @@ export default function QuotaTrafficLightModal({
                 </div>
               )}
             </div>
+            </>
+            )}
           </div>
         </div>
       )}
