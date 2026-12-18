@@ -1,8 +1,10 @@
 // src/SupportCenterModal.jsx
 // ZENTRALES SUPPORT-, FREIGABE- & TICKET-CENTER (FÜR OWNER/PARTNER-ADMIN & DEMO-/KUNDEN-ACCOUNTS)
+// - Stufe 6.6d (Gehirn-vs.-Organe): Lädt Support-Telefonnummer, Erreichbarkeit, E-Mail & Störungshinweis
+//   live aus public.get_support_system_settings (zentral gepflegt im SONAR_MANAGERCOCKPIT Flügel B)
+// - Neue Tickets senden organ: 'cockpit' + gewählte SLA-Klasse (P1–P4) direkt in den HQ-Leitstand
 // - Echtzeit-Badge-Berechnung via Supabase Realtime (demo_access_requests + support_tickets)
 // - Admin (Jens & Vertriebspartner Nico): Direkte Passwort-Vergabe in Supabase Auth, 1-Klick-Zugangs-Mail & Ticket-Beantwortung
-// - Kunde/Tester: Eigene Inbox (Antworten & Freischalt-Status) + Neues Ticket stellen (Support / Lizenz- & Sales-Anfrage)
 // - Außenauftritt & E-Mail-Signaturen dynamisch gesteuert über src/config/sonarLegalConfig.js
 
 import React, { useState, useEffect, useCallback } from 'react';
@@ -21,6 +23,27 @@ function generateSecurePassword() {
   return `Sonar-${part}!`;
 }
 
+const DEFAULT_SUPPORT_SETTINGS = {
+  support_phone: '+49 176 81559491',
+  support_hours: 'Mo–Fr, 09:00–17:00 Uhr',
+  support_email: 'support@sonar-hub.de',
+  support_notice: ''
+};
+
+const SLA_OPTIONS = [
+  { value: 'P3', label: 'Normal (P3 · Reaktionsziel 24h) – Allgemeine Frage oder Hinweis' },
+  { value: 'P2', label: 'Hoch (P2 · Reaktionsziel 8h) – Wichtige Funktion eingeschränkt' },
+  { value: 'P1', label: 'Kritisch (P1 · Reaktionsziel 2h) – Ausfall oder akute Fristgefahr' },
+  { value: 'P4', label: 'Niedrig (P4 · Reaktionsziel 48h) – Wunsch oder Rückmeldung' }
+];
+
+const SLA_BADGE_LABELS = {
+  P1: 'P1 Kritisch (2h)',
+  P2: 'P2 Hoch (8h)',
+  P3: 'P3 Normal (24h)',
+  P4: 'P4 Niedrig (48h)'
+};
+
 export default function SupportCenterModal({
   session,
   theme,
@@ -36,8 +59,11 @@ export default function SupportCenterModal({
   const op = getActiveLegalOperator();
 
   // Navigation im Modal
-  const [adminTab, setAdminTab] = useState('access'); // 'access' | 'tickets'
+  const [adminTab, setAdminTab] = useState('access'); // 'access' | 'tickets' | 'maintenance'
   const [showAccessHistory, setShowAccessHistory] = useState(false);
+
+  // Zentrale Support-Konfiguration aus dem SONAR_MANAGERCOCKPIT (Single Source of Truth)
+  const [supportSettings, setSupportSettings] = useState(DEFAULT_SUPPORT_SETTINGS);
 
   // Daten-States
   const [accessRequests, setAccessRequests] = useState([]);
@@ -54,9 +80,10 @@ export default function SupportCenterModal({
   const [directSendMail, setDirectSendMail] = useState(true);
   const [busyDirectCreate, setBusyDirectCreate] = useState(false);
 
-  // Formular-States (Kunde/Tester: Neues Ticket)
+  // Formular-States (Kunde/Tester: Neues Ticket inkl. SLA-Klasse)
   const [showNewTicketForm, setShowNewTicketForm] = useState(false);
   const [newTicketType, setNewTicketType] = useState('support'); // 'support' | 'sales_upgrade'
+  const [newSlaClass, setNewSlaClass] = useState('P3'); // 'P1' | 'P2' | 'P3' | 'P4'
   const [newSubject, setNewSubject] = useState('');
   const [newName, setNewName] = useState('');
   const [newFirma, setNewFirma] = useState('');
@@ -107,6 +134,9 @@ export default function SupportCenterModal({
     if (!userId) return;
 
     try {
+      // Zentrale Support-Nummer, Zeiten & Störungshinweis für alle Organe laden
+      const settingsPromise = supabase.rpc('get_support_system_settings');
+
       if (isOwner) {
         const [accRes, tickRes, sysRes] = await Promise.all([
           supabase
@@ -119,14 +149,16 @@ export default function SupportCenterModal({
             .select('*')
             .order('updated_at', { ascending: false })
             .limit(100),
-          supabase
-            .from('system_settings')
-            .select('*')
-            .eq('id', 'global')
-            .maybeSingle()
+          settingsPromise
         ]);
 
-        if (!sysRes.error && sysRes.data) {
+        if (!sysRes.error && sysRes.data && typeof sysRes.data === 'object') {
+          setSupportSettings({
+            support_phone: sysRes.data.support_phone || DEFAULT_SUPPORT_SETTINGS.support_phone,
+            support_hours: sysRes.data.support_hours || DEFAULT_SUPPORT_SETTINGS.support_hours,
+            support_email: sysRes.data.support_email || DEFAULT_SUPPORT_SETTINGS.support_email,
+            support_notice: sysRes.data.support_notice || ''
+          });
           setMaintenanceActive(Boolean(sysRes.data.maintenance_active));
           if (sysRes.data.maintenance_message) {
             setMaintenanceMessage(sysRes.data.maintenance_message);
@@ -158,13 +190,25 @@ export default function SupportCenterModal({
           onUnreadCountChange(pendingAccessCount + unreadTicketCount);
         }
       } else {
-        const { data: tickData, error: tickErr } = await supabase
-          .from('support_tickets')
-          .select('*')
-          .order('updated_at', { ascending: false })
-          .limit(50);
+        const [tickRes, sysRes] = await Promise.all([
+          supabase
+            .from('support_tickets')
+            .select('*')
+            .order('updated_at', { ascending: false })
+            .limit(50),
+          settingsPromise
+        ]);
 
-        const tickList = !tickErr && Array.isArray(tickData) ? tickData : [];
+        if (!sysRes.error && sysRes.data && typeof sysRes.data === 'object') {
+          setSupportSettings({
+            support_phone: sysRes.data.support_phone || DEFAULT_SUPPORT_SETTINGS.support_phone,
+            support_hours: sysRes.data.support_hours || DEFAULT_SUPPORT_SETTINGS.support_hours,
+            support_email: sysRes.data.support_email || DEFAULT_SUPPORT_SETTINGS.support_email,
+            support_notice: sysRes.data.support_notice || ''
+          });
+        }
+
+        const tickList = !tickRes.error && Array.isArray(tickRes.data) ? tickRes.data : [];
         setTickets(tickList);
 
         const unreadUserCount = tickList.filter((t) => Boolean(t.unread_by_user)).length;
@@ -392,6 +436,8 @@ export default function SupportCenterModal({
           user_email: cleanEmail,
           user_name: name || null,
           user_firma: firma || null,
+          organ: 'cockpit',
+          sla_class: 'P4',
           ticket_type: 'access_request',
           subject: 'Zugangs-Freischaltung & Willkommen im SONAR Cockpit',
           status: 'answered',
@@ -524,7 +570,6 @@ export default function SupportCenterModal({
         );
       }
 
-      // Passwortfeld nach erfolgreichem Setzen für bereits bearbeitete Einträge leeren
       setPasswordMap((prev) => ({ ...prev, [reqItem.id]: '' }));
       await loadSupportData();
     } catch (err) {
@@ -593,7 +638,6 @@ export default function SupportCenterModal({
 
     setBusyAccessId(reqItem.id);
     try {
-      // Bei Sperrung eines bestehenden Zugangs auch den Auth-User in Supabase sperren
       if (isRevoke) {
         const { data: banRes, error: banErr } = await supabase.functions.invoke('sonar-send-email', {
           body: {
@@ -642,7 +686,7 @@ export default function SupportCenterModal({
     }
   };
 
-  // --- KUNDE / TESTER: NEUES SUPPORT- ODER SALES-TICKET ANLEGEN ---
+  // --- KUNDE / TESTER: NEUES SUPPORT- ODER SALES-TICKET ANLEGEN (INKL. ORGAN & SLA-KLASSE) ---
   const handleCreateTicket = async (e) => {
     e.preventDefault();
     if (!newSubject.trim() || !newMessage.trim() || busyAction) return;
@@ -650,6 +694,7 @@ export default function SupportCenterModal({
     setBusyAction(true);
     try {
       const nowIso = new Date().toISOString();
+      const chosenSla = ['P1', 'P2', 'P3', 'P4'].includes(newSlaClass) ? newSlaClass : 'P3';
       const firstMsg = {
         id: 'msg_' + Date.now(),
         sender: 'user',
@@ -666,6 +711,8 @@ export default function SupportCenterModal({
             user_email: userEmail,
             user_name: newName.trim() || null,
             user_firma: newFirma.trim() || null,
+            organ: 'cockpit',
+            sla_class: chosenSla,
             ticket_type: newTicketType,
             subject: newSubject.trim(),
             status: 'open',
@@ -686,8 +733,8 @@ export default function SupportCenterModal({
         await supabase.functions.invoke('sonar-send-email', {
           body: {
             to: op.adminNotifyEmail || op.contactEmail,
-            subject: `[SONAR Support-Ticket] ${newSubject.trim()} (${userEmail})`,
-            text: `Neues Ticket im SONAR Cockpit:\n\nVon: ${newName.trim() || '-'} (${userEmail})\nFirma: ${newFirma.trim() || '-'}\nKategorie: ${newTicketType === 'sales_upgrade' ? 'Vollversion / Einrichtung (Sales)' : 'Technischer Support'}\nBetreff: ${newSubject.trim()}\n\nNachricht:\n${newMessage.trim()}`,
+            subject: `[SONAR Support ${chosenSla} · COCKPIT] ${newSubject.trim()} (${userEmail})`,
+            text: `Neues Ticket im SONAR Cockpit (zentral im Managercockpit Flügel B sichtbar):\n\nOrgan: SONAR COCKPIT\nDringlichkeit / SLA: ${SLA_BADGE_LABELS[chosenSla] || chosenSla}\nVon: ${newName.trim() || '-'} (${userEmail})\nFirma: ${newFirma.trim() || '-'}\nKategorie: ${newTicketType === 'sales_upgrade' ? 'Vollversion / Einrichtung (Sales)' : 'Technischer Support / Störung'}\nBetreff: ${newSubject.trim()}\n\nNachricht:\n${newMessage.trim()}`,
             isOwnerAccount: false,
             isFullAccessAccount: true,
             userLoginEmail: op.contactEmail,
@@ -702,11 +749,12 @@ export default function SupportCenterModal({
 
       setNewSubject('');
       setNewMessage('');
+      setNewSlaClass('P3');
       setShowNewTicketForm(false);
       await loadSupportData();
       if (inserted?.id) setSelectedTicketId(inserted.id);
 
-      showToast('Ihre Support-Anfrage wurde übermittelt. Wir melden uns in Kürze hier & per E-Mail!', 'success');
+      showToast('Ihre Support-Anfrage wurde übermittelt. Wir melden uns gemäß SLA hier & per E-Mail!', 'success');
     } catch (err) {
       showToast('Fehler beim Senden des Tickets: ' + (err.message || err), 'error');
     } finally {
@@ -845,7 +893,8 @@ export default function SupportCenterModal({
 
   const handleToggleTicketStatus = async (ticket) => {
     if (!isOwner || !ticket || busyAction) return;
-    const nextStatus = ticket.status === 'closed' ? 'open' : 'closed';
+    const isClosedLike = ticket.status === 'closed' || ticket.status === 'resolved';
+    const nextStatus = isClosedLike ? 'open' : 'resolved';
     setBusyAction(true);
     try {
       await supabase
@@ -858,7 +907,7 @@ export default function SupportCenterModal({
         .eq('id', ticket.id);
       await loadSupportData();
       showToast(
-        nextStatus === 'closed' ? 'Ticket als erledigt geschlossen.' : 'Ticket wieder geöffnet.',
+        nextStatus === 'resolved' ? 'Ticket als erledigt geschlossen.' : 'Ticket wieder geöffnet.',
         'success'
       );
     } catch (err) {
@@ -868,33 +917,22 @@ export default function SupportCenterModal({
     }
   };
 
-  // --- ADMIN AKTION: WARTUNGSHINWEIS 1-KLICK AKTIVIEREN / DEAKTIVIEREN / TEXT SPEICHERN ---
+  // --- ADMIN AKTION: WARTUNGSHINWEIS 1-KLICK AKTIVIEREN / DEAKTIVIEREN ÜBER ZENTRALE HQ-RPC ---
   const handleSaveMaintenanceSettings = async (nextActiveState, customMsgOverride = null) => {
     if (!isOwner || busyMaintenance) return;
     const cleanMsg = String(customMsgOverride !== null ? customMsgOverride : maintenanceMessage).trim() || DEFAULT_MAINTENANCE_MSG;
     setBusyMaintenance(true);
     try {
-      const nowIso = new Date().toISOString();
-      const { error } = await supabase
-        .from('system_settings')
-        .upsert(
-          [
-            {
-              id: 'global',
-              maintenance_active: Boolean(nextActiveState),
-              maintenance_message: cleanMsg,
-              updated_at: nowIso,
-              updated_by: userId
-            }
-          ],
-          { onConflict: 'id' }
-        );
+      const { data, error } = await supabase.rpc('hq_update_support_system_settings', {
+        p_maintenance_active: Boolean(nextActiveState),
+        p_maintenance_message: cleanMsg
+      });
 
       if (error) throw new Error(error.message);
 
       setMaintenanceActive(Boolean(nextActiveState));
       setMaintenanceMessage(cleanMsg);
-      setMaintenanceUpdatedAt(nowIso);
+      setMaintenanceUpdatedAt(data?.updated_at || new Date().toISOString());
 
       if (typeof showToast === 'function') {
         showToast(
@@ -919,6 +957,7 @@ export default function SupportCenterModal({
   const processedAccessList = accessRequests.filter((r) => r.status !== 'pending');
   const unreadTicketsOwnerCount = tickets.filter((t) => Boolean(t.unread_by_owner)).length;
   const activeTicket = tickets.find((t) => t.id === selectedTicketId) || null;
+  const telHref = `tel:${String(supportSettings.support_phone || '').replace(/[^+\d]/g, '')}`;
 
   const inputStyle = {
     width: '100%',
@@ -933,13 +972,16 @@ export default function SupportCenterModal({
   };
 
   const getStatusBadge = (status) => {
-    if (status === 'closed') {
+    if (status === 'closed' || status === 'resolved') {
       return { label: 'Erledigt', color: theme.textMuted, border: theme.border };
     }
-    if (status === 'answered') {
-      return { label: 'Beantwortet', color: '#10b981', border: '#10b981' };
+    if (status === 'answered' || status === 'waiting_customer') {
+      return { label: 'Beantwortet', color: '#0F3D6E', border: '#0F3D6E' };
     }
-    return { label: 'Offen', color: '#f59e0b', border: '#f59e0b' };
+    if (status === 'in_progress') {
+      return { label: 'In Bearbeitung', color: '#0F3D6E', border: '#0F3D6E' };
+    }
+    return { label: 'Offen', color: '#C2410C', border: '#C2410C' };
   };
 
   const getTypeLabel = (type) => {
@@ -998,7 +1040,7 @@ export default function SupportCenterModal({
               <strong style={{ color: theme.textMain, fontSize: '16px' }}>
                 {isOwner
                   ? 'SONAR Support-, Zugangs- & Ticket-Zentrale (Admin)'
-                  : 'SONAR Support & Mitteilungen'}
+                  : 'SONAR Support & Störungsmeldung'}
               </strong>
             </div>
 
@@ -1019,6 +1061,76 @@ export default function SupportCenterModal({
               ✕
             </button>
           </div>
+
+          {/* ZENTRALE SUPPORT-KONTAKTLEISTE (LIVE AUS SONAR_MANAGERCOCKPIT FLÜGEL B) */}
+          <div
+            style={{
+              padding: '10px 14px',
+              borderRadius: '9px',
+              background: theme.cardBg,
+              border: `1px solid ${theme.border}`,
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '10px',
+              fontSize: '12.5px'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flexWrap: 'wrap', color: theme.textMain }}>
+              <span>
+                <strong style={{ color: theme.accent }}>Support-Telefon:</strong>{' '}
+                <a href={telHref} style={{ color: theme.textMain, fontWeight: 700, textDecoration: 'underline' }}>
+                  {supportSettings.support_phone}
+                </a>
+              </span>
+              <span style={{ color: theme.textMuted }}>
+                ({supportSettings.support_hours})
+              </span>
+              <span>
+                <strong style={{ color: theme.accent }}>E-Mail:</strong>{' '}
+                <a
+                  href={`mailto:${supportSettings.support_email}`}
+                  style={{ color: theme.textMain, fontWeight: 600, textDecoration: 'underline' }}
+                >
+                  {supportSettings.support_email}
+                </a>
+              </span>
+            </div>
+
+            {isOwner && (
+              <a
+                href="https://management.sonar-hub.de"
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{
+                  fontSize: '11.5px',
+                  fontWeight: 700,
+                  color: theme.accent,
+                  textDecoration: 'underline'
+                }}
+              >
+                Zentral im Managercockpit (Flügel B) pflegen →
+              </a>
+            )}
+          </div>
+
+          {supportSettings.support_notice && (
+            <div
+              role="status"
+              style={{
+                padding: '9px 13px',
+                borderRadius: '8px',
+                background: isDarkMode ? 'rgba(194, 65, 12, 0.16)' : '#FFF7ED',
+                border: '1px solid #C2410C',
+                color: isDarkMode ? '#FDBA74' : '#C2410C',
+                fontSize: '12.5px',
+                fontWeight: 600
+              }}
+            >
+              Hinweis vom SONAR Support: {supportSettings.support_notice}
+            </div>
+          )}
 
           {isOwner ? (
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -1103,18 +1215,18 @@ export default function SupportCenterModal({
                   cursor: 'pointer',
                   border:
                     adminTab === 'maintenance'
-                      ? `1px solid ${maintenanceActive ? '#f59e0b' : theme.accent}`
+                      ? `1px solid ${maintenanceActive ? '#C2410C' : theme.accent}`
                       : maintenanceActive
-                      ? '1px solid #f59e0b'
+                      ? '1px solid #C2410C'
                       : `1px solid ${theme.border}`,
                   background:
                     adminTab === 'maintenance'
-                      ? (maintenanceActive ? '#f59e0b' : theme.accent)
+                      ? (maintenanceActive ? '#C2410C' : theme.accent)
                       : theme.cardBg,
                   color:
                     adminTab === 'maintenance'
-                      ? (maintenanceActive ? '#020617' : (isDarkMode ? '#020617' : '#ffffff'))
-                      : (maintenanceActive ? '#f59e0b' : theme.textMain),
+                      ? '#ffffff'
+                      : (maintenanceActive ? '#C2410C' : theme.textMain),
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: '8px'
@@ -1163,7 +1275,7 @@ export default function SupportCenterModal({
                 }}
               >
                 <Icon name="send" size={14} />
-                <span>Neue Anfrage stellen</span>
+                <span>Neue Störung / Anfrage melden</span>
               </button>
             </div>
           )}
@@ -1231,7 +1343,7 @@ export default function SupportCenterModal({
                 </div>
               </div>
 
-              {/* DIREKT-ANLAGE FORMULAR (NEUER MANDANT / PARTNER / TESTER MIT FESTEM PASSWORT) */}
+              {/* DIREKT-ANLAGE FORMULAR */}
               {showDirectCreate && (
                 <form
                   onSubmit={handleDirectProvisionSubmit}
@@ -1338,12 +1450,12 @@ export default function SupportCenterModal({
                       type="submit"
                       disabled={busyDirectCreate}
                       style={{
-                        background: '#10b981',
-                        color: '#020617',
+                        background: '#0F3D6E',
+                        color: '#ffffff',
                         border: 'none',
                         padding: '9px 16px',
                         borderRadius: '8px',
-                        fontWeight: 900,
+                        fontWeight: 800,
                         fontSize: '12.5px',
                         cursor: busyDirectCreate ? 'wait' : 'pointer'
                       }}
@@ -1372,7 +1484,7 @@ export default function SupportCenterModal({
                           borderRadius: '10px',
                           background: theme.inputBg,
                           border: `1px solid ${theme.border}`,
-                          borderLeft: '4px solid #f59e0b',
+                          borderLeft: '4px solid #C2410C',
                           display: 'flex',
                           flexDirection: 'column',
                           gap: '12px'
@@ -1381,7 +1493,7 @@ export default function SupportCenterModal({
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '10px' }}>
                           <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', flex: '1 1 260px' }}>
                             <div style={{ fontSize: '14px', fontWeight: 'bold', color: theme.textMain }}>
-                              Interessent: <span style={{ color: '#f59e0b' }}>{req.name || 'Ohne Namensangabe'}</span>
+                              Interessent: <span style={{ color: '#C2410C' }}>{req.name || 'Ohne Namensangabe'}</span>
                               {req.firma ? ` (${req.firma})` : ''}
                             </div>
                             <div style={{ fontSize: '13px', color: theme.accent, fontWeight: 'bold', wordBreak: 'break-all' }}>
@@ -1443,12 +1555,12 @@ export default function SupportCenterModal({
                               disabled={isBusy}
                               onClick={() => handleApproveAndNotify(req, true)}
                               style={{
-                                background: '#10b981',
-                                color: '#020617',
+                                background: '#0F3D6E',
+                                color: '#ffffff',
                                 border: 'none',
                                 padding: '9px 14px',
                                 borderRadius: '8px',
-                                fontWeight: 900,
+                                fontWeight: 800,
                                 fontSize: '12.5px',
                                 cursor: isBusy ? 'wait' : 'pointer',
                                 display: 'inline-flex',
@@ -1466,8 +1578,8 @@ export default function SupportCenterModal({
                               onClick={() => handleApproveAndNotify(req, false)}
                               style={{
                                 background: 'transparent',
-                                color: '#10b981',
-                                border: '1px solid #10b981',
+                                color: '#0F3D6E',
+                                border: '1px solid #0F3D6E',
                                 padding: '8px 12px',
                                 borderRadius: '8px',
                                 fontWeight: 'bold',
@@ -1504,7 +1616,7 @@ export default function SupportCenterModal({
                 </div>
               )}
 
-              {/* BEREITS BEARBEITETE ZUGÄNGE (INKL. DIREKTER PASSWORT-VERGABE FÜR BESTEHENDE EINTRÄGE WIE NICO!) */}
+              {/* BEREITS BEARBEITETE ZUGÄNGE */}
               {(showAccessHistory || pendingAccessList.length === 0) && processedAccessList.length > 0 && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '6px' }}>
                   <strong style={{ fontSize: '12px', color: theme.textMuted, textTransform: 'uppercase' }}>
@@ -1538,8 +1650,8 @@ export default function SupportCenterModal({
                                 fontSize: '10px',
                                 fontWeight: 'bold',
                                 textTransform: 'uppercase',
-                                border: `1px solid ${isApproved ? '#10b981' : theme.warningBorder}`,
-                                color: isApproved ? '#10b981' : theme.warningBorder
+                                border: `1px solid ${isApproved ? '#0F3D6E' : theme.warningBorder}`,
+                                color: isApproved ? '#0F3D6E' : theme.warningBorder
                               }}
                             >
                               {isApproved ? 'Freigegeben' : 'Gesperrt'}
@@ -1557,12 +1669,12 @@ export default function SupportCenterModal({
                                   borderRadius: '4px',
                                   fontSize: '10px',
                                   fontWeight: 'bold',
-                                  background: 'rgba(16, 185, 129, 0.14)',
-                                  color: '#10b981'
+                                  background: 'rgba(15, 61, 110, 0.12)',
+                                  color: '#0F3D6E'
                                 }}
                                 title={`Erst-Login-Bedingungen bestätigt am ${formatTs(item.disclaimer_accepted_at)}`}
                               >
-                                ✓ Bedingungen bestätigt
+                                Bedingungen bestätigt
                               </span>
                             )}
                           </div>
@@ -1606,7 +1718,6 @@ export default function SupportCenterModal({
                           </div>
                         </div>
 
-                        {/* Direkt-Zeile zum Passwort setzen / neu senden für diesen Account */}
                         <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px', paddingTop: '8px', borderTop: `1px solid ${theme.border}` }}>
                           <input
                             type="text"
@@ -1638,13 +1749,13 @@ export default function SupportCenterModal({
                             disabled={isBusy}
                             onClick={() => handleApproveAndNotify(item, true)}
                             style={{
-                              background: '#10b981',
-                              color: '#020617',
+                              background: '#0F3D6E',
+                              color: '#ffffff',
                               border: 'none',
                               padding: '7px 12px',
                               borderRadius: '6px',
                               fontSize: '11.5px',
-                              fontWeight: 900,
+                              fontWeight: 800,
                               cursor: isBusy ? 'wait' : 'pointer'
                             }}
                           >
@@ -1657,8 +1768,8 @@ export default function SupportCenterModal({
                             onClick={() => handleApproveAndNotify(item, false)}
                             style={{
                               background: 'transparent',
-                              border: '1px solid #10b981',
-                              color: '#10b981',
+                              border: '1px solid #0F3D6E',
+                              color: '#0F3D6E',
                               padding: '6px 10px',
                               borderRadius: '6px',
                               fontSize: '11px',
@@ -1686,14 +1797,14 @@ export default function SupportCenterModal({
                 padding: '18px',
                 borderRadius: '12px',
                 background: theme.inputBg,
-                border: maintenanceActive ? '2px solid #f59e0b' : `1px solid ${theme.border}`
+                border: maintenanceActive ? '2px solid #C2410C' : `1px solid ${theme.border}`
               }}
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
                 <div>
                   <strong style={{ fontSize: '15px', color: theme.textMain, display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <Icon name="alert" size={18} style={{ color: maintenanceActive ? '#f59e0b' : theme.textMuted }} />
-                    Globaler Wartungs- &amp; Update-Hinweis (Login-Seite &amp; Cockpit)
+                    <Icon name="alert" size={18} style={{ color: maintenanceActive ? '#C2410C' : theme.textMuted }} />
+                    Globaler Wartungs- &amp; Update-Hinweis (synchron mit Managercockpit Flügel B)
                   </strong>
                   <div style={{ fontSize: '12.5px', color: theme.textMuted, marginTop: '4px' }}>
                     Wenn aktiv, sehen Tester und Kunden diesen Hinweis sofort vorne auf der Anmeldeseite sowie oben im Cockpit.
@@ -1706,13 +1817,13 @@ export default function SupportCenterModal({
                   disabled={busyMaintenance}
                   onClick={() => handleSaveMaintenanceSettings(!maintenanceActive)}
                   style={{
-                    background: maintenanceActive ? '#dc2626' : '#10b981',
-                    color: maintenanceActive ? '#ffffff' : '#020617',
+                    background: maintenanceActive ? '#dc2626' : '#0F3D6E',
+                    color: '#ffffff',
                     border: 'none',
                     borderRadius: '8px',
                     padding: '10px 18px',
                     fontSize: '13px',
-                    fontWeight: 900,
+                    fontWeight: 800,
                     cursor: busyMaintenance ? 'wait' : 'pointer',
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -1785,6 +1896,36 @@ export default function SupportCenterModal({
 
           {(!isOwner || adminTab === 'tickets') && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              {isOwner && !activeTicket && (
+                <div
+                  style={{
+                    padding: '10px 14px',
+                    borderRadius: '9px',
+                    background: isDarkMode ? 'rgba(15, 61, 110, 0.18)' : '#EBF4FC',
+                    border: `1px solid ${theme.border}`,
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: '10px',
+                    fontSize: '12.5px',
+                    color: theme.textMain
+                  }}
+                >
+                  <span>
+                    <strong>Zentrale Bearbeitung (Gehirn-vs.-Organe):</strong> SLA-Steuerung, Organ-Filter und 1-Klick-Backlog-Übergabe laufen zentral in Flügel B des Managercockpits.
+                  </span>
+                  <a
+                    href="https://management.sonar-hub.de"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{ color: theme.accent, fontWeight: 700, textDecoration: 'underline', whiteSpace: 'nowrap' }}
+                  >
+                    Zum Support-Leitstand →
+                  </a>
+                </div>
+              )}
+
               {!isOwner && (showNewTicketForm || tickets.length === 0) && !activeTicket && (
                 <form
                   onSubmit={handleCreateTicket}
@@ -1800,7 +1941,7 @@ export default function SupportCenterModal({
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <strong style={{ color: theme.accent, fontSize: '14px' }}>
-                      Neue Anfrage an das SONAR-Team senden
+                      Neue Störung oder Support-Anfrage melden
                     </strong>
                     {tickets.length > 0 && (
                       <button
@@ -1820,7 +1961,7 @@ export default function SupportCenterModal({
                     )}
                   </div>
 
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '10px' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '10px' }}>
                     <div>
                       <label style={{ display: 'block', fontSize: '11px', fontWeight: 'bold', color: theme.textMuted, marginBottom: '5px', textTransform: 'uppercase' }}>
                         Anliegen / Kategorie
@@ -1830,8 +1971,25 @@ export default function SupportCenterModal({
                         onChange={(e) => setNewTicketType(e.target.value)}
                         style={inputStyle}
                       >
-                        <option value="support">Technischer Support / Rückfrage zur Funktion</option>
+                        <option value="support">Technischer Support / Störungsmeldung</option>
                         <option value="sales_upgrade">Eigene Unternehmens-Vollversion / Angebot anfragen</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label style={{ display: 'block', fontSize: '11px', fontWeight: 'bold', color: theme.textMuted, marginBottom: '5px', textTransform: 'uppercase' }}>
+                        Dringlichkeit / SLA-Klasse
+                      </label>
+                      <select
+                        value={newSlaClass}
+                        onChange={(e) => setNewSlaClass(e.target.value)}
+                        style={inputStyle}
+                      >
+                        {SLA_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
                       </select>
                     </div>
 
@@ -1869,7 +2027,7 @@ export default function SupportCenterModal({
                     <input
                       type="text"
                       required
-                      placeholder="Kurze Zusammenfassung Ihres Anliegens..."
+                      placeholder="Kurze Zusammenfassung Ihres Anliegens oder der Störung..."
                       value={newSubject}
                       onChange={(e) => setNewSubject(e.target.value)}
                       style={inputStyle}
@@ -1883,7 +2041,7 @@ export default function SupportCenterModal({
                     <textarea
                       required
                       rows={4}
-                      placeholder="Beschreiben Sie kurz Ihre Frage oder Ihren Einrichtungswunsch..."
+                      placeholder="Beschreiben Sie kurz Ihre Frage, den Fehler oder Ihren Einrichtungswunsch..."
                       value={newMessage}
                       onChange={(e) => setNewMessage(e.target.value)}
                       style={{ ...inputStyle, resize: 'vertical' }}
@@ -1942,8 +2100,8 @@ export default function SupportCenterModal({
                         onClick={() => handleToggleTicketStatus(activeTicket)}
                         style={{
                           background: 'transparent',
-                          border: `1px solid ${activeTicket.status === 'closed' ? '#10b981' : theme.border}`,
-                          color: activeTicket.status === 'closed' ? '#10b981' : theme.textMuted,
+                          border: `1px solid ${activeTicket.status === 'closed' || activeTicket.status === 'resolved' ? '#0F3D6E' : theme.border}`,
+                          color: activeTicket.status === 'closed' || activeTicket.status === 'resolved' ? '#0F3D6E' : theme.textMuted,
                           borderRadius: '8px',
                           padding: '6px 12px',
                           fontSize: '12px',
@@ -1951,7 +2109,9 @@ export default function SupportCenterModal({
                           cursor: 'pointer'
                         }}
                       >
-                        {activeTicket.status === 'closed' ? 'Ticket wieder öffnen' : 'Als erledigt schließen'}
+                        {activeTicket.status === 'closed' || activeTicket.status === 'resolved'
+                          ? 'Ticket wieder öffnen'
+                          : 'Als erledigt schließen'}
                       </button>
                     )}
                   </div>
@@ -1978,6 +2138,20 @@ export default function SupportCenterModal({
                       >
                         {getStatusBadge(activeTicket.status).label}
                       </span>
+                      {activeTicket.sla_class && (
+                        <span
+                          style={{
+                            fontSize: '10.5px',
+                            fontWeight: 'bold',
+                            padding: '2px 8px',
+                            borderRadius: '4px',
+                            border: `1px solid ${activeTicket.sla_class === 'P1' || activeTicket.sla_class === 'P2' ? '#C2410C' : theme.border}`,
+                            color: activeTicket.sla_class === 'P1' || activeTicket.sla_class === 'P2' ? '#C2410C' : theme.textMuted
+                          }}
+                        >
+                          {SLA_BADGE_LABELS[activeTicket.sla_class] || activeTicket.sla_class}
+                        </span>
+                      )}
                       <span style={{ fontSize: '11.5px', color: theme.accent, fontWeight: 'bold' }}>
                         {getTypeLabel(activeTicket.ticket_type)}
                       </span>
@@ -1994,7 +2168,7 @@ export default function SupportCenterModal({
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                     {(Array.isArray(activeTicket.messages) ? activeTicket.messages : []).map((msg, idx) => {
-                      const fromAdmin = msg.sender === 'admin';
+                      const fromAdmin = msg.sender === 'admin' || msg.sender === 'owner' || msg.sender === 'hq';
                       return (
                         <div
                           key={msg.id || idx}
@@ -2005,11 +2179,11 @@ export default function SupportCenterModal({
                             minWidth: '220px',
                             padding: '12px 15px',
                             borderRadius: '10px',
-                            background: fromAdmin ? 'rgba(6, 182, 212, 0.12)' : theme.inputBg,
-                            border: `1px solid ${fromAdmin ? '#06b6d4' : theme.border}`
+                            background: fromAdmin ? 'rgba(15, 61, 110, 0.10)' : theme.inputBg,
+                            border: `1px solid ${fromAdmin ? '#0F3D6E' : theme.border}`
                           }}
                         >
-                          <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', fontSize: '11px', marginBottom: '5px', color: fromAdmin ? '#06b6d4' : theme.textMuted, fontWeight: 'bold' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', fontSize: '11px', marginBottom: '5px', color: fromAdmin ? theme.accent : theme.textMuted, fontWeight: 'bold' }}>
                             <span>{fromAdmin ? op.supportSenderName : (msg.sender_name || activeTicket.user_email)}</span>
                             <span>{formatTs(msg.created_at)}</span>
                           </div>
@@ -2021,7 +2195,7 @@ export default function SupportCenterModal({
                     })}
                   </div>
 
-                  {activeTicket.status !== 'closed' && (
+                  {activeTicket.status !== 'closed' && activeTicket.status !== 'resolved' && (
                     <form
                       onSubmit={handleSendReply}
                       style={{
@@ -2049,12 +2223,12 @@ export default function SupportCenterModal({
                           type="submit"
                           disabled={busyAction}
                           style={{
-                            background: '#10b981',
-                            color: '#020617',
+                            background: '#0F3D6E',
+                            color: '#ffffff',
                             border: 'none',
                             borderRadius: '8px',
                             padding: '10px 18px',
-                            fontWeight: 900,
+                            fontWeight: 800,
                             fontSize: '13px',
                             cursor: busyAction ? 'wait' : 'pointer',
                             display: 'inline-flex',
@@ -2083,6 +2257,8 @@ export default function SupportCenterModal({
                       const statusInfo = getStatusBadge(tItem.status);
                       const msgList = Array.isArray(tItem.messages) ? tItem.messages : [];
                       const lastMsg = msgList.length > 0 ? msgList[msgList.length - 1] : null;
+                      const lastFromAdmin =
+                        lastMsg && (lastMsg.sender === 'admin' || lastMsg.sender === 'owner' || lastMsg.sender === 'hq');
 
                       return (
                         <div
@@ -2092,7 +2268,7 @@ export default function SupportCenterModal({
                             padding: '13px 16px',
                             borderRadius: '10px',
                             background: theme.inputBg,
-                            border: isUnread ? '2px solid #ef4444' : `1px solid ${theme.border}`,
+                            border: isUnread ? '2px solid #C2410C' : `1px solid ${theme.border}`,
                             cursor: 'pointer',
                             display: 'flex',
                             justifyContent: 'space-between',
@@ -2106,7 +2282,7 @@ export default function SupportCenterModal({
                               {isUnread && (
                                 <span
                                   style={{
-                                    background: '#ef4444',
+                                    background: '#C2410C',
                                     color: '#ffffff',
                                     fontSize: '10px',
                                     fontWeight: 900,
@@ -2131,6 +2307,20 @@ export default function SupportCenterModal({
                               >
                                 {statusInfo.label}
                               </span>
+                              {tItem.sla_class && (
+                                <span
+                                  style={{
+                                    fontSize: '10px',
+                                    fontWeight: 'bold',
+                                    padding: '2px 7px',
+                                    borderRadius: '4px',
+                                    border: `1px solid ${tItem.sla_class === 'P1' || tItem.sla_class === 'P2' ? '#C2410C' : theme.border}`,
+                                    color: tItem.sla_class === 'P1' || tItem.sla_class === 'P2' ? '#C2410C' : theme.textMuted
+                                  }}
+                                >
+                                  {tItem.sla_class}
+                                </span>
+                              )}
                               <span style={{ fontSize: '11px', color: theme.accent, fontWeight: 'bold' }}>
                                 {getTypeLabel(tItem.ticket_type)}
                               </span>
@@ -2157,7 +2347,7 @@ export default function SupportCenterModal({
                                   maxWidth: '620px'
                                 }}
                               >
-                                {lastMsg.sender === 'admin' ? `${op.supportSenderName}: ` : 'Nachricht: '}
+                                {lastFromAdmin ? `${op.supportSenderName}: ` : 'Nachricht: '}
                                 {lastMsg.text}
                               </div>
                             )}
