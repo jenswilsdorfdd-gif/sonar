@@ -65,7 +65,7 @@ export default function GegnerCrm({ session, theme, gegnerListe, ladeDaten, show
 
   const contactGrid = 'minmax(240px, 3fr) minmax(180px, 2fr) minmax(220px, 2.5fr) 50px';
 
-  const gefilterteGegner = gegnerListe.filter((g) => {
+  const gefilterteGegner = (gegnerListe || []).filter((g) => {
     if (!suchbegriff || !suchbegriff.trim()) return true;
     const s = suchbegriff.toLowerCase();
     const gName = (g.name || '').toLowerCase();
@@ -278,7 +278,7 @@ export default function GegnerCrm({ session, theme, gegnerListe, ladeDaten, show
           <span>
             {editGegnerId
               ? `Kontakt bearbeiten${g_name ? `: ${g_name}` : ''}`
-              : 'Neuen Kontakt / Behörde anlegen'}
+              : 'Neuen Gegner / Behörde anlegen'}
           </span>
         </h2>
 
@@ -316,18 +316,18 @@ export default function GegnerCrm({ session, theme, gegnerListe, ladeDaten, show
         <form onSubmit={speichereGegner} style={{ ...panelStyle, marginBottom: '20px' }}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', textAlign: 'left' }}>
 
-            {/* 1. HAUPTDATEN DES KONTAKTS / DER BEHÖRDE */}
+            {/* 1. HAUPTDATEN DES GEGNERS / DER BEHÖRDE */}
             <div
               data-help="gegner_hauptdaten_1"
               style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: '15px' }}
             >
               <div style={{ gridColumn: '1 / -1' }}>
                 <h4 style={{ margin: 0, color: accentBlue, display: 'flex', alignItems: 'center', gap: '8px', fontSize: '15px', fontWeight: 800 }}>
-                  <Icon name="building" size={16} /> 1. Hauptdaten (Kontakt / Behörde / Geschäftspartner)
+                  <Icon name="building" size={16} /> 1. Hauptdaten (Gegner / Behörde / Beteiligter)
                 </h4>
               </div>
               <div>
-                <label style={labelStyle}>Name (Firma / Behörde / Kontakt)*</label>
+                <label style={labelStyle}>Name (Firma / Behörde / Gegner)*</label>
                 <input required value={g_name} onChange={(e) => setG_name(e.target.value)} placeholder="z. B. Finanzamt Dresden-Süd" style={inputStyle} />
               </div>
               <div>
@@ -348,7 +348,7 @@ export default function GegnerCrm({ session, theme, gegnerListe, ladeDaten, show
             <div data-help="gegner_abteilungen_2" style={{ marginTop: '4px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '10px' }}>
                 <h4 style={{ margin: 0, color: theme.textMain, display: 'flex', alignItems: 'center', gap: '8px', fontSize: '15px', fontWeight: 800 }}>
-                  <Icon name="users" size={16} style={{ color: accentBlue }} /> 2. Abteilungen &amp; Ansprechpartner
+                  <Icon name="user" size={16} style={{ color: accentBlue }} /> 2. Abteilungen &amp; Ansprechpartner
                 </h4>
                 <button
                   type="button"
@@ -436,7 +436,7 @@ export default function GegnerCrm({ session, theme, gegnerListe, ladeDaten, show
                 gap: '8px'
               }}
             >
-              {laedt ? 'Speichere...' : (editGegnerId ? <><Icon name="check" size={16} /> Änderungen speichern</> : '+ Kontakt speichern')}
+              {laedt ? 'Speichere...' : (editGegnerId ? <><Icon name="check" size={16} /> Änderungen speichern</> : '+ Gegner speichern')}
             </button>
             <button
               type="button"
@@ -462,7 +462,7 @@ export default function GegnerCrm({ session, theme, gegnerListe, ladeDaten, show
         </form>
       )}
 
-      {/* --- KLICKBARE KOPFLEISTE: GESPEICHERTE KONTAKTE & BEHÖRDEN --- */}
+      {/* --- KLICKBARE KOPFLEISTE: GESPEICHERTE GEGNER & BEHÖRDEN --- */}
       <div
         onClick={() => setIsListOpen(!isListOpen)}
         style={{
@@ -483,7 +483,7 @@ export default function GegnerCrm({ session, theme, gegnerListe, ladeDaten, show
       >
         <h3 style={{ margin: 0, color: theme.textMain, textAlign: 'left', display: 'flex', alignItems: 'center', gap: '10px', fontSize: '16.5px', fontWeight: 800 }}>
           <Icon name="shield" size={20} style={{ color: accentBlue }} />
-          <span>Gespeicherte Kontakte &amp; Behörden ({gefilterteGegner.length})</span>
+          <span>Gespeicherte Gegner &amp; Behörden ({gefilterteGegner.length})</span>
         </h3>
 
         <button
@@ -512,7 +512,7 @@ export default function GegnerCrm({ session, theme, gegnerListe, ladeDaten, show
         </button>
       </div>
 
-      {/* GESPEICHERTE KONTAKTE */}
+      {/* GESPEICHERTE GEGNER */}
       {isListOpen && (
         <div
           data-help="gegner_liste_overview"
@@ -522,7 +522,7 @@ export default function GegnerCrm({ session, theme, gegnerListe, ladeDaten, show
 
             {/* DESKTOP HEADER */}
             <div className="crm-desktop-header" style={{ background: theme.inputBg, borderBottom: `1px solid ${theme.border}`, color: theme.textMuted }}>
-              <div>Kontakt / Behörde</div>
+              <div>Gegner / Behörde</div>
               <div>Telefon / Fax</div>
               <div>E-Mail</div>
               <div style={{ textAlign: 'center' }}>Aktion</div>
@@ -595,7 +595,7 @@ export default function GegnerCrm({ session, theme, gegnerListe, ladeDaten, show
 
                       {g.adresse && (
                         <div style={{ padding: '9px 20px', fontSize: '12.5px', color: theme.textMain, display: 'flex', alignItems: 'center', gap: '6px', borderTop: `1px dashed ${theme.border}`, background: theme.inputBg }}>
-                          <Icon name="map" size={13} style={{ color: accentBlue, flexShrink: 0 }} /> {g.adresse}
+                          <Icon name="globe" size={13} style={{ color: accentBlue, flexShrink: 0 }} /> {g.adresse}
                         </div>
                       )}
 
@@ -648,7 +648,7 @@ export default function GegnerCrm({ session, theme, gegnerListe, ladeDaten, show
                             gap: '6px'
                           }}
                         >
-                          <Icon name="trash" size={14} /> Kontakt löschen
+                          <Icon name="trash" size={14} /> Gegner löschen
                         </button>
                       </div>
 
