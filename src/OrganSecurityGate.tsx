@@ -1,6 +1,7 @@
 // src/OrganSecurityGate.tsx
-// Stufe 6.2d Paket 4 + Stufe 6.1b-2 + Stufe 6.4b: DEFCON-Wartungsmaske, Quarantäne-Schutz, HQ-Pflicht-2FA,
-// optionale SaaS-2FA & 60-Min.-Support-Freigabe im ruhigen Papier-Weiß- & 3-Farben-System (0 Emojis)
+// Stufe 6.2d Paket 4 + Stufe 6.1b-2 + Stufe 6.4b + Stufe 6.5e-Fix: DEFCON-Wartungsmaske, Quarantäne-Schutz,
+// HQ-Pflicht-2FA, optionale SaaS-2FA (update-festes 30-Tage-Gerätevertrauen inkl. Subdomain-Cookie) &
+// 60-Min.-Support-Freigabe im ruhigen Papier-Weiß- & 3-Farben-System (0 Emojis)
 
 import { useState, useEffect, useCallback, type FormEvent, type ReactNode } from 'react'
 import { supabase } from './supabaseClient'
@@ -33,6 +34,7 @@ export interface OrganSecurityGateProps {
 }
 
 const PAID_SAAS_TIERS = new Set(['bronze', 'silber', 'gold', 'enterprise', 'enterprise_byok'])
+const DEVICE_STORAGE_KEY = 'sonar_device_id_v1'
 
 const C = {
   pageBg: '#F4F3EE', cardBg: '#FDFCF9', inputBg: '#F9F8F4', border: '#D5D9E0', inputBorder: '#CBD5E1',
@@ -42,20 +44,71 @@ const C = {
 }
 const FONT = "'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif"
 
+function readDeviceSeedCookie(): string {
+  if (typeof document === 'undefined' || !document.cookie) return ''
+  try {
+    const parts = document.cookie.split(';')
+    for (const part of parts) {
+      const trimmed = part.trim()
+      if (trimmed.startsWith(`${DEVICE_STORAGE_KEY}=`)) {
+        const val = decodeURIComponent(trimmed.slice(DEVICE_STORAGE_KEY.length + 1)).trim()
+        if (val.length >= 16) return val
+      }
+    }
+  } catch {
+    return ''
+  }
+  return ''
+}
+
+function writeDeviceSeedCookie(seed: string): void {
+  if (typeof document === 'undefined' || !seed) return
+  try {
+    const attrs = [
+      `${DEVICE_STORAGE_KEY}=${encodeURIComponent(seed)}`,
+      'Path=/',
+      'Max-Age=31536000',
+      'SameSite=Lax',
+    ]
+    if (typeof window !== 'undefined') {
+      const host = String(window.location.hostname || '').toLowerCase()
+      if (host === 'sonar-hub.de' || host.endsWith('.sonar-hub.de')) {
+        attrs.push('Domain=.sonar-hub.de')
+      } else if (host === 'agenturbooster.de' || host.endsWith('.agenturbooster.de')) {
+        attrs.push('Domain=.agenturbooster.de')
+      }
+      if (window.location.protocol === 'https:') {
+        attrs.push('Secure')
+      }
+    }
+    document.cookie = attrs.join('; ')
+  } catch {
+    // Cookie-Schreibschutz im eingebetteten Preview-Kontext ignorieren
+  }
+}
+
 export async function computeCockpitDeviceHash(): Promise<string> {
   let seed = ''
   try {
-    seed = localStorage.getItem('sonar_device_id_v1') || ''
-    if (!seed) {
+    // First-Party-Cookie hat Vorrang, damit alle *.sonar-hub.de-Organe denselben Geräte-Seed teilen
+    const cookieSeed = readDeviceSeedCookie()
+    const lsSeed = localStorage.getItem(DEVICE_STORAGE_KEY) || ''
+    seed = cookieSeed || lsSeed
+    if (!seed || seed.length < 16) {
       seed = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
         ? crypto.randomUUID()
-        : `${Date.now()}-${Math.random().toString(36).slice(2)}`
-      localStorage.setItem('sonar_device_id_v1', seed)
+        : `${Date.now()}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`
     }
+    if (lsSeed !== seed) {
+      localStorage.setItem(DEVICE_STORAGE_KEY, seed)
+    }
+    writeDeviceSeedCookie(seed)
   } catch {
-    seed = `${Date.now()}-fallback`
+    seed = readDeviceSeedCookie() || `${Date.now()}-fallback-device-seed`
   }
-  const raw = `${seed}|${typeof navigator !== 'undefined' ? navigator.userAgent : 'browser'}`
+
+  // Stabiler Hash ohne navigator.userAgent, damit stille Browser-Updates das 30-Tage-Vertrauen nicht brechen
+  const raw = `sonar-trusted-device-v2|${seed}`
   if (typeof crypto !== 'undefined' && crypto.subtle) {
     const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw))
     return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('')
@@ -199,11 +252,14 @@ export default function OrganSecurityGate({ session, children }: OrganSecurityGa
 
       if (trustDevice) {
         const hash = await computeCockpitDeviceHash()
-        await supabase.rpc('register_my_trusted_device', {
+        const { error: trustErr } = await supabase.rpc('register_my_trusted_device', {
           p_device_hash: hash,
-          p_device_label: 'SONAR Cockpit Arbeitsgerät (30 Tage)',
+          p_device_label: 'SONAR Arbeitsgerät (30 Tage)',
           p_days: 30,
         })
+        if (trustErr) {
+          console.error('[SONAR 2FA] 30-Tage-Gerätevertrauen konnte nicht gespeichert werden:', trustErr)
+        }
       }
 
       setCode('')
