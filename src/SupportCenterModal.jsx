@@ -1,9 +1,9 @@
 // src/SupportCenterModal.jsx
 // SCHLANKES ORGAN-SUPPORT-CENTER (REINE BENUTZER-ANSICHT FÜR ALLE NUTZER IM SONAR_COCKPIT)
-// - Stufe 6.6d (Gehirn-vs.-Organe): Vollständige Entkopplung von Admin-Funktionen.
-//   Zugangs-Freischaltungen liegen in Flügel A (SaasControlCenter), Ticket-Leitstand & Wartungsschalter
-//   in Flügel B (SupportControlPanel) des SONAR_MANAGERCOCKPIT.
-// - Jeder Nutzer (inkl. Jens & Nico) sieht im SONAR_COCKPIT ausschließlich eigene Tickets,
+// - Stufe 6.6d (Gehirn-vs.-Organe): Vollständige Entkopplung von Admin-Funktionen & internen System-Alarmen.
+//   Zugangs-Freischaltungen liegen in Flügel A (SaasControlCenter), Ticket-Leitstand, System-Alarme &
+//   Wartungsschalter liegen in Flügel B (SupportControlPanel / TechControlRoom) des SONAR_MANAGERCOCKPIT.
+// - Jeder Nutzer (inkl. Jens & Nico) sieht im SONAR_COCKPIT ausschließlich eigene echte Support-Tickets,
 //   die zentral gepflegte Support-Nummer/Erreichbarkeit und kann Störungen (SLA P1–P4) melden.
 
 import React, { useState, useEffect, useCallback } from 'react';
@@ -31,6 +31,21 @@ const SLA_BADGE_LABELS = {
   P3: 'P3 Normal (24h)',
   P4: 'P4 Niedrig (48h)'
 };
+
+// Filtert interne System-Check-up- & Technik-Alarme aus der normalen Benutzer-Ansicht im Cockpit aus
+// (diese gehören exklusiv in Flügel B des SONAR_MANAGERCOCKPIT)
+function isInternalSystemTicket(t) {
+  if (!t) return false;
+  const subj = String(t.subject || '').toUpperCase();
+  const type = String(t.ticket_type || '').toLowerCase();
+  return (
+    subj.includes('[SYSTEM-CHECK-UP ALARM]') ||
+    subj.includes('[SONAR-TECH]') ||
+    subj.includes('REPARATURBEDARF (CHK-') ||
+    type.includes('system') ||
+    type.includes('tech_alert')
+  );
+}
 
 export default function SupportCenterModal({
   session,
@@ -78,7 +93,7 @@ export default function SupportCenterModal({
 
   const isOwnTicket = useCallback(
     (t) => {
-      if (!t) return false;
+      if (!t || isInternalSystemTicket(t)) return false;
       if (userId && t.user_id === userId) return true;
       if (userEmail && String(t.user_email || '').trim().toLowerCase() === userEmail) return true;
       return false;
@@ -86,7 +101,7 @@ export default function SupportCenterModal({
     [userId, userEmail]
   );
 
-  // --- NUR EIGENE TICKETS & ZENTRALE SUPPORT-DATEN LADEN ---
+  // --- NUR EIGENE BENUTZER-TICKETS & ZENTRALE SUPPORT-DATEN LADEN ---
   const loadSupportData = useCallback(async () => {
     if (!userId) return;
 
@@ -123,7 +138,7 @@ export default function SupportCenterModal({
     }
   }, [userId, isOwnTicket, onUnreadCountChange]);
 
-  // --- ECHTZEIT-LISTENER AUSSCHLIESSLICH FÜR ANTWORTEN AUF EIGENE TICKETS ---
+  // --- ECHTZEIT-LISTENER AUSSCHLIESSLICH FÜR ANTWORTEN AUF EIGENE BENUTZER-TICKETS ---
   useEffect(() => {
     if (!userId) return;
     loadSupportData();
