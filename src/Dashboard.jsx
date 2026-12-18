@@ -5,6 +5,8 @@ import AktenCockpit from './AktenCockpit';
 import Wissensspeicher from './Wissensspeicher';
 import FirmenTresor from './FirmenTresor';
 import GegnerCrm from './GegnerCrm';
+import SonarAdressbuchPanel from './SonarAdressbuchPanel';
+import SonarKalenderPanel from './SonarKalenderPanel';
 import ComplianceRadar from './ComplianceRadar';
 import RssFeedHealthAlert from './RssFeedHealthAlert';
 import InteractiveHelpDock from './InteractiveHelpDock';
@@ -76,7 +78,7 @@ export default function Dashboard({ session }) {
   const [resetLoading, setResetLoading] = useState(false);
 
   // --- STUFE 6.5a: EXKLUSIV-TOGGLE FÜR STARTSEITEN-BEREICHE & TOP-MENÜ SCANNER-SETUP ---
-  // Werte: null | 'scanner' | 'posteingang' | 'fristen' | 'schnellanalyse'
+  // Werte: null | 'scanner' | 'posteingang' | 'fristen' | 'schnellanalyse' | 'kalender' | 'kontakte'
   const [activeStartPanel, setActiveStartPanel] = useState(null);
   const isScannerSetupOpen = activeTab === 'start' && activeStartPanel === 'scanner';
   const handleToggleScannerSetup = () => {
@@ -1587,7 +1589,7 @@ export default function Dashboard({ session }) {
           showToast={showToast}
         />
 
-        {/* --- TAB NAVIGATION (STUFE 6.4b: STARTSEITE – AKTEN – MEINE FIRMA – ANALYSE – KONTAKTE – COMPLIANCE [+ WISSEN NUR FULLACCESS]) --- */}
+        {/* --- TAB NAVIGATION (STUFE 6.4b / 4.6: STARTSEITE – AKTEN – MEINE FIRMA – ANALYSE – GEGNER – COMPLIANCE [+ WISSEN NUR FULLACCESS]) --- */}
         <nav
           aria-label="Hauptbereiche im Cockpit"
           data-help="nav_tabs"
@@ -1640,7 +1642,7 @@ export default function Dashboard({ session }) {
             onClick={() => setActiveTab('gegner')}
             style={getNavTabStyle(activeTab === 'gegner')}
           >
-            <Icon name="shield" size={20} /> KONTAKTE
+            <Icon name="shield" size={20} /> GEGNER
           </button>
 
           <button
@@ -1949,6 +1951,169 @@ export default function Dashboard({ session }) {
               activeStartPanel={activeStartPanel}
               setActiveStartPanel={setActiveStartPanel}
             />
+          )}
+
+          {/* --- STUFE 4.6: STARTSEITEN-BEREICHE KALENDER & KONTAKTE (EXKLUSIV-TOGGLE MIT POSTEINGANG / FRISTEN / SCHNELLANALYSE) --- */}
+          {activeTab === 'start' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', marginTop: '14px' }}>
+              {/* 1. KALENDER & GEBURTSTAGE */}
+              <section
+                aria-label="Kalender und Geburtstage"
+                style={{
+                  background: theme.cardBg,
+                  border: `1px solid ${activeStartPanel === 'kalender' ? theme.accent : theme.border}`,
+                  borderRadius: '12px',
+                  overflow: 'hidden',
+                  transition: 'border-color 0.15s ease'
+                }}
+              >
+                <div
+                  onClick={() =>
+                    setActiveStartPanel(activeStartPanel === 'kalender' ? null : 'kalender')
+                  }
+                  style={{
+                    padding: '14px 20px',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: '10px',
+                    cursor: 'pointer',
+                    userSelect: 'none'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <Icon name="note" size={20} style={{ color: theme.accent }} />
+                    <div style={{ textAlign: 'left' }}>
+                      <div style={{ fontSize: '15.5px', fontWeight: 800, color: theme.textMain }}>
+                        Kalender &amp; Geburtstage
+                      </div>
+                      <div style={{ fontSize: '12px', color: theme.textMuted }}>
+                        Termine, Fristen, anstehende Geburtstage &amp; Handy-/Outlook-Abo (webcal)
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setActiveStartPanel(activeStartPanel === 'kalender' ? null : 'kalender');
+                    }}
+                    style={{
+                      background: activeStartPanel === 'kalender' ? theme.accent : theme.cardBg,
+                      color:
+                        activeStartPanel === 'kalender'
+                          ? isDarkMode
+                            ? '#0B1329'
+                            : '#FFFFFF'
+                          : theme.accent,
+                      border: `1px solid ${theme.accent}`,
+                      borderRadius: '8px',
+                      padding: '7px 13px',
+                      fontSize: '12.5px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px'
+                    }}
+                  >
+                    <span>{activeStartPanel === 'kalender' ? 'Zuklappen' : 'Öffnen'}</span>
+                    <Icon name={activeStartPanel === 'kalender' ? 'down' : 'right'} size={15} />
+                  </button>
+                </div>
+
+                {activeStartPanel === 'kalender' && (
+                  <div style={{ padding: '0 20px 20px 20px', borderTop: `1px solid ${theme.border}`, paddingTop: '16px' }}>
+                    <SonarKalenderPanel
+                      session={session}
+                      theme={theme}
+                      showToast={showToast}
+                      suchbegriff={searchScope === 'akten' ? suchbegriff : ''}
+                    />
+                  </div>
+                )}
+              </section>
+
+              {/* 2. KONTAKTE / ADRESSBUCH */}
+              <section
+                aria-label="Kontakte und Adressbuch"
+                style={{
+                  background: theme.cardBg,
+                  border: `1px solid ${activeStartPanel === 'kontakte' ? theme.accent : theme.border}`,
+                  borderRadius: '12px',
+                  overflow: 'hidden',
+                  transition: 'border-color 0.15s ease'
+                }}
+              >
+                <div
+                  onClick={() =>
+                    setActiveStartPanel(activeStartPanel === 'kontakte' ? null : 'kontakte')
+                  }
+                  style={{
+                    padding: '14px 20px',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: '10px',
+                    cursor: 'pointer',
+                    userSelect: 'none'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <Icon name="book" size={20} style={{ color: theme.accent }} />
+                    <div style={{ textAlign: 'left' }}>
+                      <div style={{ fontSize: '15.5px', fontWeight: 800, color: theme.textMain }}>
+                        Kontakte &amp; Adressbuch
+                      </div>
+                      <div style={{ fontSize: '12px', color: theme.textMuted }}>
+                        Kunden, Partner, CSV-/vCard-Import &amp; DSGVO-Geburtstagsgrüße
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setActiveStartPanel(activeStartPanel === 'kontakte' ? null : 'kontakte');
+                    }}
+                    style={{
+                      background: activeStartPanel === 'kontakte' ? theme.accent : theme.cardBg,
+                      color:
+                        activeStartPanel === 'kontakte'
+                          ? isDarkMode
+                            ? '#0B1329'
+                            : '#FFFFFF'
+                          : theme.accent,
+                      border: `1px solid ${theme.accent}`,
+                      borderRadius: '8px',
+                      padding: '7px 13px',
+                      fontSize: '12.5px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px'
+                    }}
+                  >
+                    <span>{activeStartPanel === 'kontakte' ? 'Zuklappen' : 'Öffnen'}</span>
+                    <Icon name={activeStartPanel === 'kontakte' ? 'down' : 'right'} size={15} />
+                  </button>
+                </div>
+
+                {activeStartPanel === 'kontakte' && (
+                  <div style={{ padding: '0 20px 20px 20px', borderTop: `1px solid ${theme.border}`, paddingTop: '16px' }}>
+                    <SonarAdressbuchPanel
+                      session={session}
+                      theme={theme}
+                      showToast={showToast}
+                      suchbegriff={searchScope === 'akten' ? suchbegriff : ''}
+                    />
+                  </div>
+                )}
+              </section>
+            </div>
           )}
 
           {activeTab === 'tresor' && (
