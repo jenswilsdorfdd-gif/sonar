@@ -10,6 +10,12 @@ import RecipientSwitcherPanel from './outbound/RecipientSwitcherPanel';
 const MAX_DEMO_AKTEN_LIMIT = 10;
 const PAID_SAAS_TIERS = ['bronze', 'silber', 'gold', 'enterprise_byok', 'owner_unlimited'];
 
+function stripUnterakteSuffix(zeichen) {
+  return String(zeichen || '')
+    .trim()
+    .replace(/-[uU]\d{1,4}$/, '');
+}
+
 export default function AktenFormular({
   theme,
   btnTextColor,
@@ -20,6 +26,7 @@ export default function AktenFormular({
   modus,
   setModus,
   selectedAkteId,
+  setSelectedAkteId,
   handleAkteAuswahl,
   sortedAktenForDropdown,
   getAkteDropdownText,
@@ -102,7 +109,14 @@ export default function AktenFormular({
   setTriageWvDate,
   session,
   ladeDaten,
-  showToast
+  showToast,
+  // Stufe 1.2f: 3-Wege-Unterakten-Weiche (-U01), parent_akte_id & Vorgangs-Auslagerung
+  parentAkteId = null,
+  setParentAkteId,
+  subakteWeichePrompt = null,
+  setSubakteWeichePrompt,
+  onApplySubakteWeicheChoice,
+  splitHistorieIntoUnterakte
 }) {
   const panelStyle = {
     background: theme.cardBg,
@@ -113,6 +127,16 @@ export default function AktenFormular({
     wordBreak: 'break-word',
     boxSizing: 'border-box'
   };
+
+  // 3-Farben-System (Papier-Weiß / Schiefer-Dark: Dunkelblau, Hellblau, Webseiten-Orange; Rot nur bei Gefahr/RDG)
+  const isDarkMode = theme.bg === '#121722' || theme.bg === '#020617';
+  const primaryBlue = isDarkMode ? '#1E4F8A' : '#0F3D6E';
+  const accentBlue = isDarkMode ? '#38BDF8' : '#0F3D6E';
+  const softBlueBg = isDarkMode ? 'rgba(56, 189, 248, 0.11)' : '#EBF4FC';
+  const softBlueBorder = isDarkMode ? 'rgba(56, 189, 248, 0.42)' : '#BFD9F2';
+  const orangeAccent = isDarkMode ? '#F97316' : '#C2410C';
+  const orangeSoftBg = isDarkMode ? 'rgba(249, 115, 22, 0.13)' : '#FFF7ED';
+  const orangeBorder = isDarkMode ? 'rgba(249, 115, 22, 0.5)' : '#FDBA74';
 
   // --- DREISTUFIGE BERECHTIGUNGS-WEICHE: VOLLZUGANG (JENS & NICO) + AKTIVE SAAS-/BYOK-MANDANTEN VS. REINER DEMO-MODUS ---
   const isFullAccessUser = isFullAccessSession(session);
@@ -210,7 +234,15 @@ export default function AktenFormular({
   const prevVersandUrlBeforeSendRef = useRef('');
   const lastSentKanalRef = useRef('');
 
-  // Setzt Pflicht-Bestätigung, Dritt-Empfänger & Versand-Status beim Wechsel einer Akte oder des Modus konsequent zurück
+  // --- STUFE 1.2f: AUSLAGERUNGS-PANEL ("VORGÄNGE IN UNTERAKTE AUSLAGERN") FÜR GEWACHSENE SAMMELAKTEN ---
+  const [showSplitPanel, setShowSplitPanel] = useState(false);
+  const [selectedSplitHistIds, setSelectedSplitHistIds] = useState([]);
+  const [splitThema, setSplitThema] = useState('');
+  const [splitAktenzeichen, setSplitAktenzeichen] = useState('');
+  const [splitNextZeichenPreview, setSplitNextZeichenPreview] = useState('');
+  const [splitBusy, setSplitBusy] = useState(false);
+
+  // Setzt Pflicht-Bestätigung, Dritt-Empfänger, Auslagerungs-Panel & Versand-Status beim Wechsel einer Akte oder des Modus konsequent zurück
   useEffect(() => {
     setIsLegalConfirmed(false);
     setThirdPartyRecipient(null);
@@ -218,9 +250,39 @@ export default function AktenFormular({
     setAwaitingVersandPdf(false);
     setVersandAbgeschlossen(false);
     setVersandKanalLabel('');
+    setShowSplitPanel(false);
+    setSelectedSplitHistIds([]);
     prevVersandUrlBeforeSendRef.current = '';
     lastSentKanalRef.current = '';
   }, [selectedAkteId, modus]);
+
+  // Lädt bei geöffnetem Auslagerungs-Panel das nächste freie -Uxx-Zeichen live über get_next_unterakte_zeichen
+  useEffect(() => {
+    let active = true;
+    if (!showSplitPanel || !activeAkteObj?.id || activeAkteObj.is_demo_showcase) {
+      return () => {
+        active = false;
+      };
+    }
+
+    const baseZeichen = stripUnterakteSuffix(activeAkteObj.unser_zeichen) || 'AKTE';
+    setSplitNextZeichenPreview(`${baseZeichen}-U01`);
+    setSplitAktenzeichen((prev) => prev || activeAkteObj.aktenzeichen || '');
+
+    supabase
+      .rpc('get_next_unterakte_zeichen', { p_parent_akte_id: activeAkteObj.id })
+      .then(({ data, error }) => {
+        if (!active) return;
+        if (!error && data?.next_unser_zeichen) {
+          setSplitNextZeichenPreview(data.next_unser_zeichen);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [showSplitPanel, activeAkteObj?.id, activeAkteObj?.unser_zeichen, activeAkteObj?.aktenzeichen, activeAkteObj?.is_demo_showcase]);
 
   // Bestätigt ein Versand-PDF erst dann als "generiert & verschickt", wenn nach realem Klick auf E-Mail/E-Fax eine neue URL zurückkommt
   useEffect(() => {
@@ -257,6 +319,171 @@ export default function AktenFormular({
   const isConfirmedVersandPdf = Boolean(
     versandPdfUrl && confirmedSentPdfUrl && versandPdfUrl === confirmedSentPdfUrl
   );
+
+  // --- STUFE 1.2f: HANDLER FÜR DIE 3-WEGE-STREITGEGENSTANDS- & UNTERAKTEN-WEICHE ---
+  const handleSelectWeicheOption = (choiceKey) => {
+    if (typeof onApplySubakteWeicheChoice === 'function') {
+      onApplySubakteWeicheChoice(choiceKey, subakteWeichePrompt);
+      return;
+    }
+    if (!subakteWeichePrompt) return;
+
+    if (choiceKey === 'unterakte') {
+      const rootId = subakteWeichePrompt.rootAkteId || subakteWeichePrompt.targetAkteId || null;
+      if (typeof setParentAkteId === 'function') setParentAkteId(rootId);
+      setModus('neu');
+      if (typeof setSelectedAkteId === 'function') setSelectedAkteId(null);
+      setBezugId('');
+      if (subakteWeichePrompt.nextUnterakteZeichen) {
+        setUnserZeichen(subakteWeichePrompt.nextUnterakteZeichen);
+      }
+      if (subakteWeichePrompt.suggestedThema) {
+        setThema(subakteWeichePrompt.suggestedThema);
+      }
+      if (subakteWeichePrompt.suggestedAktenzeichen) {
+        setAktenzeichen(subakteWeichePrompt.suggestedAktenzeichen);
+      }
+      setClearOldFristen(false);
+      if (typeof setSubakteWeichePrompt === 'function') {
+        setSubakteWeichePrompt((prev) => (prev ? { ...prev, activeChoice: 'unterakte' } : null));
+      }
+      if (typeof showToast === 'function') {
+        showToast(
+          `Unterakte [${subakteWeichePrompt.nextUnterakteZeichen}] vorbereitet – eigene Fristen & eigener Abschluss aktiv.`,
+          'success'
+        );
+      }
+    } else if (choiceKey === 'hauptakte') {
+      if (typeof setParentAkteId === 'function') setParentAkteId(null);
+      setModus('neu');
+      if (typeof setSelectedAkteId === 'function') setSelectedAkteId(null);
+      setBezugId('');
+      setUnserZeichen('');
+      if (subakteWeichePrompt.suggestedThema) {
+        setThema(subakteWeichePrompt.suggestedThema);
+      }
+      setClearOldFristen(true);
+      if (typeof setSubakteWeichePrompt === 'function') {
+        setSubakteWeichePrompt((prev) => (prev ? { ...prev, activeChoice: 'hauptakte' } : null));
+      }
+      if (typeof showToast === 'function') {
+        showToast('Als komplett eigenständige neue Hauptakte vorbereitet.', 'success');
+      }
+    } else if (choiceKey === 'bestehend') {
+      if (typeof setParentAkteId === 'function') setParentAkteId(null);
+      setModus('bestehend');
+      if (typeof setSelectedAkteId === 'function') {
+        setSelectedAkteId(subakteWeichePrompt.targetAkteId);
+      }
+      if (subakteWeichePrompt.targetUnserZeichen) {
+        setUnserZeichen(subakteWeichePrompt.targetUnserZeichen);
+      }
+      setBezugId(subakteWeichePrompt.originalMatchedBezugId || '');
+      if (subakteWeichePrompt.protectExistingDeadlines) {
+        setClearOldFristen(false);
+      }
+      if (typeof setSubakteWeichePrompt === 'function') {
+        setSubakteWeichePrompt((prev) => (prev ? { ...prev, activeChoice: 'bestehend' } : null));
+      }
+      if (typeof showToast === 'function') {
+        showToast(
+          `Vorgang verbleibt in Bestandsakte [${subakteWeichePrompt.targetUnserZeichen}]${
+            subakteWeichePrompt.protectExistingDeadlines ? ' (bestehende Fristen bleiben geschützt)' : ''
+          }.`,
+          'success'
+        );
+      }
+    }
+  };
+
+  // Startet aus einer geöffneten Bestandsakte heraus per 1-Klick eine neue leere Unterakte (-U01) mit übernommenen Parteidaten
+  const handleStartManualSubakteFromActive = async () => {
+    if (!activeAkteObj || activeAkteObj.is_demo_showcase) return;
+    const rootId = activeAkteObj.parent_akte_id || activeAkteObj.id;
+    let nextZeichen = `${stripUnterakteSuffix(activeAkteObj.unser_zeichen) || 'AKTE'}-U01`;
+
+    try {
+      const { data, error } = await supabase.rpc('get_next_unterakte_zeichen', {
+        p_parent_akte_id: activeAkteObj.id
+      });
+      if (!error && data?.next_unser_zeichen) {
+        nextZeichen = data.next_unser_zeichen;
+      }
+    } catch (_err) {}
+
+    if (typeof setParentAkteId === 'function') {
+      setParentAkteId(rootId);
+    }
+    setModus('neu');
+    if (typeof setSelectedAkteId === 'function') {
+      setSelectedAkteId(null);
+    }
+    setBezugId('');
+    setUnserZeichen(nextZeichen);
+    setGegnerName(activeAkteObj.gegner_name || gegnerName || '');
+    setGegnerAnsprechpartner(activeAkteObj.gegner_ansprechpartner || gegnerAnsprechpartner || '');
+    setGegnerTelefon(formatRufnummer(activeAkteObj.gegner_telefon || gegnerTelefon || ''));
+    setGegnerEmail(activeAkteObj.gegner_email || gegnerEmail || '');
+    setUnsereFirma(activeAkteObj.unsere_firma || unsereFirma || '');
+    setUnserAnsprechpartner(activeAkteObj.unser_ansprechpartner || unserAnsprechpartner || '');
+    setUnserTelefon(formatRufnummer(activeAkteObj.unser_telefon || unserTelefon || ''));
+    setUnserEmail(activeAkteObj.unser_email || unserEmail || '');
+    setAktenzeichen(activeAkteObj.aktenzeichen || aktenzeichen || '');
+    setThema('');
+    setClearOldFristen(false);
+
+    if (typeof showToast === 'function') {
+      showToast(
+        `Neue Unterakte [${nextZeichen}] vorbereitet – bitte Gegenstand für diesen Teilvorgang eintragen.`,
+        'success'
+      );
+    }
+  };
+
+  const toggleSplitHistSelection = (histId) => {
+    const key = String(histId);
+    setSelectedSplitHistIds((prev) =>
+      prev.includes(key) ? prev.filter((id) => id !== key) : [...prev, key]
+    );
+  };
+
+  const handleExecuteSplitIntoUnterakte = async () => {
+    if (!activeAkteObj?.id || typeof splitHistorieIntoUnterakte !== 'function') return;
+    if (selectedSplitHistIds.length === 0) {
+      if (typeof showToast === 'function') {
+        showToast('Bitte wähle mindestens einen Vorgang zum Auslagern aus.', 'warning');
+      }
+      return;
+    }
+
+    const chosenThema =
+      String(splitThema || '').trim() ||
+      `${activeAkteObj.thema || 'Einzelvorgang'} (${splitNextZeichenPreview.split('-').pop() || 'U01'})`;
+
+    setSplitBusy(true);
+    try {
+      const res = await splitHistorieIntoUnterakte({
+        sourceAkteId: activeAkteObj.id,
+        historieIds: selectedSplitHistIds,
+        themaOverride: chosenThema,
+        aktenzeichenOverride: splitAktenzeichen,
+        writeAuditNote: true
+      });
+
+      if (res?.ok && res.new_akte_id) {
+        setShowSplitPanel(false);
+        setSelectedSplitHistIds([]);
+        setSplitThema('');
+        if (typeof handleAkteAuswahl === 'function') {
+          handleAkteAuswahl({ target: { value: String(res.new_akte_id) } });
+        } else if (typeof setSelectedAkteId === 'function') {
+          setSelectedAkteId(res.new_akte_id);
+        }
+      }
+    } finally {
+      setSplitBusy(false);
+    }
+  };
 
   // --- STUFE 5.3: SCHEDULED OUTBOUND & WARTESCHLANGEN-KORREKTUR-ZUSTAND ---
   const [editingQueueJob, setEditingQueueJob] = useState(null);
@@ -809,7 +1036,7 @@ export default function AktenFormular({
     if (taskType === 'Zahlung / Überweisung') {
       neuAktion = `TERMIN ZAHLUNG: ${taskBetrag ? taskBetrag + ' € ' : ''}an ${empf} (Fällig: ${formatDatum(zielDatum)})`;
       blockLines = [
-        `=== INTERNE ZAHLUNGSANWESTUNG / TERMIN ===`.replace('ZAHLUNGSANWESTUNG', 'ZAHLUNGSANWEISUNG'),
+        `=== INTERNE ZAHLUNGSANWEISUNG / TERMIN ===`,
         `Aufgabe: ${taskType}`,
         `Fälligkeitsdatum (WV): ${formatDatum(zielDatum)}`,
         `Empfänger: ${empf}`,
@@ -981,7 +1208,8 @@ export default function AktenFormular({
     }
   };
 
-  // Prüft strikt NUR für reine Demo-Tester (!isUnlockedAccount) das löschsichere 10-Vorgänge-Kontingent (aktive SaaS-/BYOK-Mandanten sind frei!)
+  // Prüft strikt NUR für reine Demo-Tester (!isUnlockedAccount) das löschsichere 10-Vorgänge-Kontingent
+  // Stufe 1.2f Fairness: Unterakten (parentAkteId !== null bzw. -U01) belegen keinen Demo-Hauptakten-Slot!
   const hasSavableContent = Boolean(
     String(thema || '').trim() ||
     String(aktion || '').trim() ||
@@ -995,19 +1223,24 @@ export default function AktenFormular({
   );
   const isAbheftenDisabled = Boolean(laedt || isAbheftenBlockedByVersand || !hasSavableContent);
 
+  const isCreatingSubakte = Boolean(
+    modus === 'neu' && (parentAkteId || /-[uU]\d{1,4}$/.test(String(unserZeichen || '').trim()))
+  );
+
   const handleProtectedSubmit = async (e) => {
     e.preventDefault();
     if (isAbheftenBlockedByVersand || !hasSavableContent) {
       return;
     }
 
-    if (!isUnlockedAccount && modus === 'neu') {
+    if (!isUnlockedAccount && modus === 'neu' && !isCreatingSubakte) {
       try {
         const { count: aktenCount } = await supabase
           .from('akten')
           .select('id', { count: 'exact', head: true })
           .eq('user_id', session.user.id)
-          .eq('is_demo_showcase', false);
+          .eq('is_demo_showcase', false)
+          .is('parent_akte_id', null);
 
         const { count: logCount } = await supabase
           .from('demo_usage_log')
@@ -1024,7 +1257,7 @@ export default function AktenFormular({
             );
           }
           showToast(
-            `Demo-Limit erreicht: In der kostenfreien Testversion können maximal ${MAX_DEMO_AKTEN_LIMIT} Vorgänge angelegt werden (auch das Löschen von Akten setzt den Zähler nicht zurück).`,
+            `Demo-Limit erreicht: In der kostenfreien Testversion können maximal ${MAX_DEMO_AKTEN_LIMIT} Hauptakten angelegt werden (Unterakten -U01 zählen fairerweise nicht als zusätzliche Hauptakte).`,
             'error'
           );
           return;
@@ -1082,6 +1315,30 @@ export default function AktenFormular({
       ? activeAkteObj.akten_historie.length
       : 0;
 
+  const activeOpenFristenList =
+    activeAkteObj &&
+    activeAkteObj.status !== 'Erledigt' &&
+    Array.isArray(activeAkteObj.akten_historie)
+      ? activeAkteObj.akten_historie.filter((h) => Boolean(h?.frist_extern))
+      : [];
+
+  const linkedParentAkteObj =
+    parentAkteId && Array.isArray(sortedAktenForDropdown)
+      ? sortedAktenForDropdown.find((a) => String(a.id) === String(parentAkteId)) || null
+      : null;
+
+  const activeRootParentForExisting =
+    activeAkteObj?.parent_akte_id && Array.isArray(sortedAktenForDropdown)
+      ? sortedAktenForDropdown.find((a) => String(a.id) === String(activeAkteObj.parent_akte_id)) || null
+      : null;
+
+  const sortedActiveHistForSplit =
+    activeAkteObj && Array.isArray(activeAkteObj.akten_historie)
+      ? [...activeAkteObj.akten_historie].sort(
+          (a, b) => new Date(b.datum || b.created_at || 0) - new Date(a.datum || a.created_at || 0)
+        )
+      : [];
+
   // Geladenen Einzelschritt (bezugId) inkl. seiner verknüpften Dokumente direkt sichtbar machen
   const loadedBezugHistObj =
     bezugId && activeAkteObj && Array.isArray(activeAkteObj.akten_historie)
@@ -1116,8 +1373,8 @@ export default function AktenFormular({
         >
           <div
             style={{
-              background: theme.cardBg || '#0f172a',
-              border: demoVersandWarningStep === 2 ? '3px solid #dc2626' : '2px solid #f59e0b',
+              background: theme.cardBg || '#1B2230',
+              border: demoVersandWarningStep === 2 ? '3px solid #DC2626' : `2px solid ${orangeAccent}`,
               borderRadius: '14px',
               padding: '28px',
               maxWidth: demoVersandWarningStep === 2 ? '500px' : '620px',
@@ -1133,8 +1390,8 @@ export default function AktenFormular({
               <>
                 <div
                   style={{
-                    background: '#f59e0b',
-                    color: '#000000',
+                    background: orangeAccent,
+                    color: '#FFFFFF',
                     padding: '10px 14px',
                     borderRadius: '8px',
                     fontWeight: 900,
@@ -1160,15 +1417,15 @@ export default function AktenFormular({
                       marginBottom: '10px',
                       padding: '12px 14px',
                       background: 'rgba(220, 38, 38, 0.14)',
-                      border: '1px solid #dc2626',
+                      border: '1px solid #DC2626',
                       borderRadius: '8px',
                       color: theme.textMain,
                       fontWeight: 'bold',
                       fontSize: '14px'
                     }}
                   >
-                    Empfänger / Behörde: <span style={{ color: '#f87171' }}>{demoBehoerdenLabel}</span><br />
-                    Ziel-Adresse ({pendingDemoKanal === 'email' ? 'E-Mail' : 'Fax'}): <span style={{ color: '#fbbf24', fontFamily: 'monospace', fontSize: '15px' }}>{demoTargetLabel}</span>
+                    Empfänger / Behörde: <span style={{ color: '#DC2626' }}>{demoBehoerdenLabel}</span><br />
+                    Ziel-Adresse ({pendingDemoKanal === 'email' ? 'E-Mail' : 'Fax'}): <span style={{ color: orangeAccent, fontFamily: 'monospace', fontSize: '15px' }}>{demoTargetLabel}</span>
                   </div>
                   Da Ihr Entwurf im Demo-Modus deutliche <strong>„MUSTER / DEMO-ANSICHT“</strong>-Aufdrucke enthält, sollte dieses Testschreiben <strong>nicht an echte Behörden, Gerichte oder Finanzämter</strong> versendet werden!
                 </div>
@@ -1178,16 +1435,15 @@ export default function AktenFormular({
                     type="button"
                     onClick={handleAbortDemoVersandAndFocusField}
                     style={{
-                      background: '#10b981',
-                      color: '#000000',
+                      background: primaryBlue,
+                      color: '#FFFFFF',
                       border: 'none',
                       padding: '16px 20px',
                       borderRadius: '8px',
                       cursor: 'pointer',
                       fontWeight: 900,
                       fontSize: '15px',
-                      textAlign: 'center',
-                      boxShadow: '0 4px 14px rgba(16, 185, 129, 0.35)'
+                      textAlign: 'center'
                     }}
                   >
                     {testerLoginEmailPreview
@@ -1218,7 +1474,7 @@ export default function AktenFormular({
               <>
                 <div
                   style={{
-                    background: '#dc2626',
+                    background: '#DC2626',
                     color: '#ffffff',
                     padding: '10px 14px',
                     borderRadius: '8px',
@@ -1243,16 +1499,15 @@ export default function AktenFormular({
                     type="button"
                     onClick={handleAbortDemoVersandAndFocusField}
                     style={{
-                      background: '#10b981',
-                      color: '#000000',
+                      background: primaryBlue,
+                      color: '#FFFFFF',
                       border: 'none',
                       padding: '15px 18px',
                       borderRadius: '8px',
                       cursor: 'pointer',
                       fontWeight: 900,
                       fontSize: '15px',
-                      textAlign: 'center',
-                      boxShadow: '0 4px 14px rgba(16, 185, 129, 0.35)'
+                      textAlign: 'center'
                     }}
                   >
                     Nein, abbrechen & meine Login-E-Mail eintragen
@@ -1286,8 +1541,8 @@ export default function AktenFormular({
         {(!Array.isArray(mandanten) || mandanten.length === 0) && (
           <div
             style={{
-              background: 'rgba(245, 158, 11, 0.12)',
-              border: '1.5px solid #f59e0b',
+              background: orangeSoftBg,
+              border: `1.5px solid ${orangeAccent}`,
               color: theme.textMain,
               padding: '14px 16px',
               borderRadius: '8px',
@@ -1297,7 +1552,7 @@ export default function AktenFormular({
               lineHeight: '1.55'
             }}
           >
-            <strong style={{ color: '#f59e0b', display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
+            <strong style={{ color: orangeAccent, display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
               <Icon name="shield" size={16} /> Datenschutz-Schranke aktiv (Erst-Einrichtung): Stammdaten im Reiter „WIR“ erforderlich
             </strong>
             <span>
@@ -1306,9 +1561,197 @@ export default function AktenFormular({
           </div>
         )}
 
-        {/* --- NEUES ZWEISTUFIGES GEGNER- & ANSPRECHPARTNER-ASSIGNMENT UI --- */}
+        {/* --- STUFE 1.2f: PROAKTIVE 3-WEGE-STREITGEGENSTANDS- & AKTEN-HYGIENE-WEICHE (-U01) --- */}
+        {subakteWeichePrompt && (
+          <div
+            data-help="akten_hygiene_weiche"
+            style={{
+              background: orangeSoftBg,
+              border: `1.5px solid ${orangeAccent}`,
+              borderRadius: '10px',
+              padding: '16px 18px',
+              marginBottom: '22px',
+              textAlign: 'left',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '12px'
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '10px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '9px', flexWrap: 'wrap' }}>
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    width: '28px',
+                    height: '28px',
+                    borderRadius: '7px',
+                    background: orangeAccent,
+                    color: '#FFFFFF',
+                    flexShrink: 0
+                  }}
+                >
+                  <Icon name="cabinet" size={16} />
+                </span>
+                <div>
+                  <strong style={{ fontSize: '14px', color: orangeAccent, display: 'block' }}>
+                    AKTEN-HYGIENE &amp; FRISTENSCHUTZ – DAUER-KONTAKT [{subakteWeichePrompt.targetUnserZeichen || 'Bestand'}] ERKANNT
+                  </strong>
+                  <span style={{ fontSize: '12.5px', color: theme.textMuted }}>
+                    Empfehlung ohne Zwang: Eigene Unterakte verhindert Endlos-Sammelakten und schützt laufende Fristen anderer Sachverhalte.
+                  </span>
+                </div>
+              </div>
+
+              {typeof setSubakteWeichePrompt === 'function' && (
+                <button
+                  type="button"
+                  onClick={() => setSubakteWeichePrompt(null)}
+                  style={{
+                    background: theme.cardBg,
+                    color: theme.textMuted,
+                    border: `1px solid ${theme.border}`,
+                    borderRadius: '6px',
+                    padding: '4px 10px',
+                    fontSize: '11.5px',
+                    fontWeight: 700,
+                    cursor: 'pointer'
+                  }}
+                  title="Empfehlungs-Hinweis schließen (aktuelle Auswahl bleibt erhalten)"
+                >
+                  ✕ Hinweis ausblenden
+                </button>
+              )}
+            </div>
+
+            {/* Erkannte Auslöser (Streitgegenstand, Zeitraum, Az., Umfang >= 12, offene Fremdfristen) */}
+            {Array.isArray(subakteWeichePrompt.reasons) && subakteWeichePrompt.reasons.length > 0 && (
+              <div
+                style={{
+                  background: theme.cardBg,
+                  border: `1px solid ${orangeBorder}`,
+                  borderRadius: '8px',
+                  padding: '10px 14px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '5px',
+                  fontSize: '12.5px',
+                  color: theme.textMain
+                }}
+              >
+                {subakteWeichePrompt.reasons.map((r, idx) => (
+                  <div key={idx} style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', lineHeight: 1.45 }}>
+                    <span style={{ color: orangeAccent, fontWeight: 900, flexShrink: 0 }}>•</span>
+                    <span>{r}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* 3-Wege-Auswahl-Buttons */}
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))',
+                gap: '10px'
+              }}
+            >
+              {/* WEG 1: ALS UNTERAKTE (-U01) ANLEGEN (EMPFOHLEN) */}
+              <button
+                type="button"
+                onClick={() => handleSelectWeicheOption('unterakte')}
+                style={{
+                  background:
+                    subakteWeichePrompt.activeChoice === 'unterakte' ? orangeAccent : primaryBlue,
+                  color: '#FFFFFF',
+                  border: `1.5px solid ${
+                    subakteWeichePrompt.activeChoice === 'unterakte' ? orangeAccent : primaryBlue
+                  }`,
+                  borderRadius: '8px',
+                  padding: '11px 14px',
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '4px'
+                }}
+              >
+                <span style={{ fontSize: '13px', fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                  <span>+ Als Unterakte anlegen [{subakteWeichePrompt.nextUnterakteZeichen}]</span>
+                  {subakteWeichePrompt.activeChoice === 'unterakte' && <span>✓ Aktiv</span>}
+                </span>
+                <span style={{ fontSize: '11.5px', opacity: 0.92, lineHeight: 1.35 }}>
+                  Empfohlen: Eigene Fristen, eigene schlanke KI-Fallakte &amp; eigener Abschluss – bleibt mit [{subakteWeichePrompt.rootUnserZeichen || subakteWeichePrompt.targetUnserZeichen}] verknüpft.
+                </span>
+              </button>
+
+              {/* WEG 2: ALS NEUE HAUPTAKTE ANLEGEN */}
+              <button
+                type="button"
+                onClick={() => handleSelectWeicheOption('hauptakte')}
+                style={{
+                  background:
+                    subakteWeichePrompt.activeChoice === 'hauptakte' ? softBlueBg : theme.cardBg,
+                  color: accentBlue,
+                  border:
+                    subakteWeichePrompt.activeChoice === 'hauptakte'
+                      ? `2px solid ${accentBlue}`
+                      : `1px solid ${accentBlue}`,
+                  borderRadius: '8px',
+                  padding: '11px 14px',
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '4px'
+                }}
+              >
+                <span style={{ fontSize: '13px', fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                  <span>+ Als neue Hauptakte anlegen</span>
+                  {subakteWeichePrompt.activeChoice === 'hauptakte' && <span>✓ Aktiv</span>}
+                </span>
+                <span style={{ fontSize: '11.5px', color: theme.textMuted, lineHeight: 1.35 }}>
+                  Neue fortlaufende Hauptakten-Nummer ohne Unterakten-Verknüpfung zur bisherigen Stammakte.
+                </span>
+              </button>
+
+              {/* WEG 3: TROTZDEM IN BESTEHENDE AKTE LEGEN */}
+              <button
+                type="button"
+                onClick={() => handleSelectWeicheOption('bestehend')}
+                style={{
+                  background:
+                    subakteWeichePrompt.activeChoice === 'bestehend' ? softBlueBg : theme.cardBg,
+                  color: theme.textMain,
+                  border:
+                    subakteWeichePrompt.activeChoice === 'bestehend'
+                      ? `2px solid ${accentBlue}`
+                      : `1px solid ${theme.border}`,
+                  borderRadius: '8px',
+                  padding: '11px 14px',
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '4px'
+                }}
+              >
+                <span style={{ fontSize: '13px', fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                  <span>-&gt; Trotzdem in [{subakteWeichePrompt.targetUnserZeichen}] legen</span>
+                  {subakteWeichePrompt.activeChoice === 'bestehend' && <span>✓ Aktiv</span>}
+                </span>
+                <span style={{ fontSize: '11.5px', color: theme.textMuted, lineHeight: 1.35 }}>
+                  In bestehende Akte anfügen ({subakteWeichePrompt.vorgaengeCount} Vorgänge); offene Fristen bleiben geschützt.
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* --- ZWEISTUFIGES GEGNER- & ANSPRECHPARTNER-ASSIGNMENT UI (3-FARBEN-SYSTEM, 0 EMOJIS) --- */}
         {gegnerPrompt && (
-          <div style={{ background: theme.gegnerAccent || '#f43f5e', color: '#fff', padding: '18px 20px', borderRadius: '8px', marginBottom: '25px', textAlign: 'left' }}>
+          <div style={{ background: primaryBlue, color: '#fff', padding: '18px 20px', borderRadius: '8px', marginBottom: '25px', textAlign: 'left' }}>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               <strong style={{ fontSize: '15px', display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <Icon name="alert" size={16} />
@@ -1357,19 +1800,19 @@ export default function AktenFormular({
                       onChange={(e) => setPromptSelectedApMode(e.target.value)}
                       style={{ width: '100%', padding: '9px', borderRadius: '4px', border: 'none', color: '#000', fontWeight: 'bold', fontSize: '13px' }}
                     >
-                      <option value="existing_zentrale">🏢 Zentrale / Allgemein ({currentSelectedGegnerObj?.email || currentSelectedGegnerObj?.fax || 'Hauptkontakt'})</option>
+                      <option value="existing_zentrale">[Zentrale] Allgemein ({currentSelectedGegnerObj?.email || currentSelectedGegnerObj?.fax || 'Hauptkontakt'})</option>
                       {currentPromptContacts.map((c, idx) => {
                         const labelAbt = c.abteilung ? `${c.abteilung}: ` : '';
                         const labelName = c.name || 'Ohne Namen';
                         const labelExtra = c.telefon || c.email ? ` (${[c.telefon, c.email].filter(Boolean).join(', ')})` : '';
                         return (
                           <option key={idx} value={`existing_${idx}`}>
-                            👤 {labelAbt}{labelName}{labelExtra}
+                            {labelAbt}{labelName}{labelExtra}
                           </option>
                         );
                       })}
                       <option value="new">
-                        ➕ Neuen Ansprechpartner hinzufügen {gegnerPrompt.obj.ansprechpartner ? `("${gegnerPrompt.obj.ansprechpartner}")` : ''}
+                        + Neuen Ansprechpartner hinzufügen {gegnerPrompt.obj.ansprechpartner ? `("${gegnerPrompt.obj.ansprechpartner}")` : ''}
                       </option>
                     </select>
                   </div>
@@ -1433,7 +1876,7 @@ export default function AktenFormular({
                 <button
                   type="button"
                   onClick={executeGegnerPromptSubmit}
-                  style={{ background: '#fff', color: theme.gegnerAccent || '#f43f5e', border: 'none', padding: '9px 18px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold', fontSize: '13px' }}
+                  style={{ background: '#fff', color: primaryBlue, border: 'none', padding: '9px 18px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold', fontSize: '13px' }}
                 >
                   {promptTargetGegnerId === '__NEU__'
                     ? '+ Als neue Behörde im CRM anlegen & übernehmen'
@@ -1451,11 +1894,11 @@ export default function AktenFormular({
           </div>
         )}
 
-        {/* --- NEUES INTELLIGENTES TRESOR-ASSIGNMENT UI --- */}
+        {/* --- INTELLIGENTES TRESOR-ASSIGNMENT UI --- */}
         {tresorPrompt && (
-          <div style={{ background: theme.accent, color: '#000', padding: '18px 20px', borderRadius: '8px', marginBottom: '25px', textAlign: 'left' }}>
+          <div style={{ background: softBlueBg, border: `1.5px solid ${accentBlue}`, color: theme.textMain, padding: '18px 20px', borderRadius: '8px', marginBottom: '25px', textAlign: 'left' }}>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              <strong style={{ fontSize: '15px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <strong style={{ fontSize: '15px', color: accentBlue, display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <Icon name="alert" size={16} />
                 {tresorPrompt.typ === 'auswahl' ? `Mandant "${tresorPrompt.obj.unsere_firma}" erkannt. Bitte im Tresor zuweisen:` : `Unbekannter Mandant: "${tresorPrompt.obj.unsere_firma}" neu in den Tresor aufnehmen?`}
               </strong>
@@ -1463,32 +1906,46 @@ export default function AktenFormular({
               <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginTop: '5px' }}>
                 {tresorPrompt.typ === 'auswahl' ? (
                   <>
-                    <select id="tresor-match-select" style={{ padding: '8px', borderRadius: '4px', border: '1px solid #000', color: '#000', flex: '1 1 200px' }} defaultValue={tresorPrompt.vorschlaege[0]?.id}>
+                    <select id="tresor-match-select" style={{ ...inputStyle, padding: '8px', flex: '1 1 200px' }} defaultValue={tresorPrompt.vorschlaege[0]?.id}>
                       {tresorPrompt.vorschlaege.map(v => <option key={v.id} value={v.id}>{v.firmenname}</option>)}
                     </select>
-                    <button type="button" onClick={() => handleTresorPromptAccept('zuweisen', document.getElementById('tresor-match-select').value)} style={{ background: '#000', color: theme.accent, border: 'none', padding: '8px 16px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}>Zuweisen</button>
-                    <button type="button" onClick={() => handleTresorPromptAccept('neu')} style={{ background: 'transparent', color: '#000', border: '1px solid #000', padding: '8px 16px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}>+ Neu anlegen</button>
+                    <button type="button" onClick={() => handleTresorPromptAccept('zuweisen', document.getElementById('tresor-match-select').value)} style={{ background: primaryBlue, color: '#FFFFFF', border: 'none', padding: '8px 16px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}>Zuweisen</button>
+                    <button type="button" onClick={() => handleTresorPromptAccept('neu')} style={{ background: theme.cardBg, color: accentBlue, border: `1px solid ${accentBlue}`, padding: '8px 16px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}>+ Neu anlegen</button>
                   </>
                 ) : (
-                  <button type="button" onClick={() => handleTresorPromptAccept('neu')} style={{ background: '#000', color: theme.accent, border: 'none', padding: '8px 16px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}>Ja, anlegen</button>
+                  <button type="button" onClick={() => handleTresorPromptAccept('neu')} style={{ background: primaryBlue, color: '#FFFFFF', border: 'none', padding: '8px 16px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}>Ja, anlegen</button>
                 )}
-                <button type="button" onClick={() => setTresorPrompt(null)} style={{ background: 'transparent', border: '1px solid #000', color: '#000', padding: '8px 16px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}>Ignorieren</button>
+                <button type="button" onClick={() => setTresorPrompt(null)} style={{ background: 'transparent', border: `1px solid ${theme.border}`, color: theme.textMuted, padding: '8px 16px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}>Ignorieren</button>
               </div>
             </div>
           </div>
         )}
 
-        {/* --- MODUS-WAHL: NEUE AKTE VS. ZU BESTEHENDER AKTE HINZUFÜGEN (+ SCHNELLÖFFNER FALLAKTE) --- */}
+        {/* --- MODUS-WAHL: NEUE AKTE VS. ZU BESTEHENDER AKTE HINZUFÜGEN (+ FALLAKTE, + UNTERAKTE -U01 & AUSLAGERUNG) --- */}
         <div
           data-help="akten_modus_wahl"
-          style={{ display: 'flex', gap: '20px', marginBottom: '25px', borderBottom: `1px solid ${theme.border}`, paddingBottom: '20px', textAlign: 'left', flexWrap: 'wrap', alignItems: 'center' }}
+          style={{ display: 'flex', gap: '20px', marginBottom: '20px', borderBottom: `1px solid ${theme.border}`, paddingBottom: '20px', textAlign: 'left', flexWrap: 'wrap', alignItems: 'center' }}
         >
           <label style={{ fontWeight: 'bold', cursor: 'pointer', color: modus === 'neu' ? theme.accent : theme.textMuted, display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <input type="radio" checked={modus === 'neu'} onChange={() => setModus('neu')} />
-            <Icon name="folder" size={16} /> Neue Akte / Hülle anlegen
+            <input
+              type="radio"
+              checked={modus === 'neu'}
+              onChange={() => {
+                setModus('neu');
+              }}
+            />
+            <Icon name="folder" size={16} />
+            <span>{isCreatingSubakte ? 'Neue Unterakte (-Uxx) anlegen' : 'Neue Akte / Hülle anlegen'}</span>
           </label>
           <label style={{ fontWeight: 'bold', cursor: 'pointer', color: modus === 'bestehend' ? theme.accent : theme.textMuted, display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <input type="radio" checked={modus === 'bestehend'} onChange={() => setModus('bestehend')} />
+            <input
+              type="radio"
+              checked={modus === 'bestehend'}
+              onChange={() => {
+                if (typeof setParentAkteId === 'function') setParentAkteId(null);
+                setModus('bestehend');
+              }}
+            />
             <Icon name="folder" size={16} /> Zu bestehender Akte hinzufügen
           </label>
           {modus === 'bestehend' && (
@@ -1520,13 +1977,349 @@ export default function AktenFormular({
                   <Icon name="cabinet" size={15} /> Fallakte öffnen ({activeVorgaengeCount})
                 </button>
               )}
+
+              {selectedAkteId && activeAkteObj && !activeAkteObj.is_demo_showcase && (
+                <button
+                  type="button"
+                  onClick={handleStartManualSubakteFromActive}
+                  style={{
+                    background: theme.cardBg,
+                    color: accentBlue,
+                    border: `1px solid ${accentBlue}`,
+                    borderRadius: '6px',
+                    padding: '8px 12px',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                    whiteSpace: 'nowrap'
+                  }}
+                  title="Neuen Sachverhalt bei demselben Gegner als verknüpfte Unterakte (-U01) mit eigenen Fristen starten"
+                >
+                  <Icon name="folder" size={14} /> + Unterakte (-Uxx)
+                </button>
+              )}
+
+              {selectedAkteId &&
+                activeAkteObj &&
+                !activeAkteObj.is_demo_showcase &&
+                !activeAkteObj.is_locked &&
+                activeVorgaengeCount >= 2 &&
+                typeof splitHistorieIntoUnterakte === 'function' && (
+                  <button
+                    type="button"
+                    onClick={() => setShowSplitPanel((prev) => !prev)}
+                    style={{
+                      background: showSplitPanel ? orangeAccent : activeVorgaengeCount >= 12 ? orangeSoftBg : theme.cardBg,
+                      color: showSplitPanel ? '#FFFFFF' : activeVorgaengeCount >= 12 ? orangeAccent : theme.textMain,
+                      border: `1px solid ${showSplitPanel || activeVorgaengeCount >= 12 ? orangeAccent : theme.border}`,
+                      borderRadius: '6px',
+                      padding: '8px 12px',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      whiteSpace: 'nowrap'
+                    }}
+                    title="Ausgewählte Vorgänge dieser Akte (z. B. eigenen Streitgegenstand) in eine neue Unterakte (-U01) auslagern"
+                  >
+                    <Icon name="cabinet" size={14} />
+                    <span>{showSplitPanel ? 'Auslagerung schließen' : 'Vorgänge auslagern'}</span>
+                  </button>
+                )}
             </div>
           )}
         </div>
 
+        {/* --- STUFE 1.2f: STAMMAKTEN-FAMILIEN-HINWEIS BEI GEÖFFNETER UNTERAKTE --- */}
+        {modus === 'bestehend' && activeRootParentForExisting && (
+          <div
+            style={{
+              marginBottom: '18px',
+              padding: '9px 14px',
+              borderRadius: '8px',
+              background: softBlueBg,
+              border: `1px solid ${softBlueBorder}`,
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '8px',
+              fontSize: '12.5px',
+              color: theme.textMain,
+              textAlign: 'left'
+            }}
+          >
+            <span>
+              <strong>Unterakte</strong> zu Stammakte{' '}
+              <strong>[{activeRootParentForExisting.unser_zeichen || 'Stammakte'}]</strong> ({activeRootParentForExisting.thema || 'Hauptvorgang'}) – Fristen &amp; Abschluss sind eigenständig isoliert; im War-Room bleibt der Querschnitt sichtbar.
+            </span>
+            {typeof handleAkteAuswahl === 'function' && (
+              <button
+                type="button"
+                onClick={() => handleAkteAuswahl({ target: { value: String(activeRootParentForExisting.id) } })}
+                style={{
+                  background: theme.cardBg,
+                  color: accentBlue,
+                  border: `1px solid ${accentBlue}`,
+                  borderRadius: '6px',
+                  padding: '4px 10px',
+                  fontSize: '11.5px',
+                  fontWeight: 800,
+                  cursor: 'pointer'
+                }}
+              >
+                Zur Stammakte wechseln
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* --- STUFE 1.2f: INLINE-PANEL "VORGÄNGE IN UNTERAKTE AUSLAGERN" FÜR GEWACHSENE SAMMELAKTEN --- */}
+        {modus === 'bestehend' && showSplitPanel && activeAkteObj && (
+          <div
+            style={{
+              marginBottom: '22px',
+              padding: '16px 18px',
+              borderRadius: '10px',
+              background: softBlueBg,
+              border: `1.5px solid ${accentBlue}`,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '14px',
+              textAlign: 'left'
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+              <div>
+                <strong style={{ fontSize: '14px', color: accentBlue, display: 'block' }}>
+                  Vorgänge aus [{activeAkteObj.unser_zeichen || 'Akte'}] in neue Unterakte [{splitNextZeichenPreview}] auslagern
+                </strong>
+                <span style={{ fontSize: '12px', color: theme.textMuted }}>
+                  Ausgewählte Historien-Schritte, deren exklusive Akten-Radar-Chunks und geplante Ausgänge ziehen verlustfrei in die neue Unterakte um.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSplitPanel(false);
+                  setSelectedSplitHistIds([]);
+                }}
+                style={{
+                  background: theme.cardBg,
+                  color: theme.textMuted,
+                  border: `1px solid ${theme.border}`,
+                  borderRadius: '6px',
+                  padding: '5px 10px',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  cursor: 'pointer'
+                }}
+              >
+                ✕ Schließen
+              </button>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: '12px' }}>
+              <div>
+                <label style={labelStyle}>Neues Unterakten-Zeichen (automatisch)</label>
+                <input
+                  type="text"
+                  value={splitNextZeichenPreview}
+                  readOnly
+                  style={{ ...inputStyle, padding: '9px 11px', opacity: 0.85, fontWeight: 700 }}
+                />
+              </div>
+              <div>
+                <label style={labelStyle}>Gegenstand (Thema) der neuen Unterakte*</label>
+                <input
+                  type="text"
+                  value={splitThema}
+                  onChange={(e) => setSplitThema(e.target.value)}
+                  placeholder="z.B. Gewerbesteuer-Verspätungszuschlag 2024"
+                  style={{ ...inputStyle, padding: '9px 11px' }}
+                />
+              </div>
+              <div>
+                <label style={labelStyle}>Aktenzeichen / Geschäftszeichen (optional angepasst)</label>
+                <input
+                  type="text"
+                  value={splitAktenzeichen}
+                  onChange={(e) => setSplitAktenzeichen(e.target.value)}
+                  placeholder={activeAkteObj.aktenzeichen || 'Aktenzeichen Gegenseite'}
+                  style={{ ...inputStyle, padding: '9px 11px' }}
+                />
+              </div>
+            </div>
+
+            <div
+              style={{
+                maxHeight: '240px',
+                overflowY: 'auto',
+                background: theme.cardBg,
+                border: `1px solid ${theme.border}`,
+                borderRadius: '8px',
+                padding: '8px 10px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '6px'
+              }}
+            >
+              {sortedActiveHistForSplit.map((h) => {
+                const checked = selectedSplitHistIds.includes(String(h.id));
+                return (
+                  <label
+                    key={h.id}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '10px',
+                      padding: '7px 10px',
+                      borderRadius: '6px',
+                      background: checked ? softBlueBg : 'transparent',
+                      border: checked ? `1px solid ${accentBlue}` : `1px solid ${theme.border}`,
+                      cursor: 'pointer',
+                      fontSize: '12.5px',
+                      color: theme.textMain,
+                      flexWrap: 'wrap'
+                    }}
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '9px', flex: '1 1 280px' }}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleSplitHistSelection(h.id)}
+                        style={{ accentColor: primaryBlue, width: '15px', height: '15px', flexShrink: 0 }}
+                      />
+                      <span style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>{formatDatum(h.datum)}</span>
+                      <span
+                        style={{
+                          padding: '1px 7px',
+                          borderRadius: '4px',
+                          background: theme.inputBg,
+                          border: `1px solid ${theme.border}`,
+                          fontSize: '11px',
+                          fontWeight: 700
+                        }}
+                      >
+                        {h.typ || 'Vorgang'}
+                      </span>
+                      <span style={{ wordBreak: 'break-word' }}>
+                        {h.aktion || (h.brief_entwurf ? h.brief_entwurf.slice(0, 70) + '...' : 'Ohne Betreff')}
+                      </span>
+                    </span>
+
+                    {h.frist_extern && (
+                      <span
+                        style={{
+                          padding: '2px 8px',
+                          borderRadius: '999px',
+                          background: orangeSoftBg,
+                          border: `1px solid ${orangeAccent}`,
+                          color: orangeAccent,
+                          fontSize: '11px',
+                          fontWeight: 800,
+                          whiteSpace: 'nowrap'
+                        }}
+                      >
+                        Frist: {formatDatum(h.frist_extern)}
+                      </span>
+                    )}
+                  </label>
+                );
+              })}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+              <span style={{ fontSize: '12px', color: theme.textMuted, fontWeight: 600 }}>
+                {selectedSplitHistIds.length} von {sortedActiveHistForSplit.length} Vorgängen ausgewählt (Nachweis-Vermerk wird in [{activeAkteObj.unser_zeichen}] protokolliert)
+              </span>
+              <button
+                type="button"
+                disabled={splitBusy || selectedSplitHistIds.length === 0}
+                onClick={handleExecuteSplitIntoUnterakte}
+                style={{
+                  background: primaryBlue,
+                  color: '#FFFFFF',
+                  border: 'none',
+                  borderRadius: '7px',
+                  padding: '9px 16px',
+                  fontSize: '12.5px',
+                  fontWeight: 800,
+                  cursor: splitBusy || selectedSplitHistIds.length === 0 ? 'not-allowed' : 'pointer',
+                  opacity: splitBusy || selectedSplitHistIds.length === 0 ? 0.6 : 1
+                }}
+              >
+                {splitBusy
+                  ? 'Lagere in Unterakte aus...'
+                  : `Ausgewählte Vorgänge (${selectedSplitHistIds.length}) in [${splitNextZeichenPreview}] auslagern`}
+              </button>
+            </div>
+          </div>
+        )}
+
         <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
           {modus === 'neu' && (
             <>
+              {/* --- STUFE 1.2f: KLARE KENNZEICHNUNG BEI NEUANLAGE EINER VERKNÜPFTEN UNTERAKTE (-U01) --- */}
+              {isCreatingSubakte && (
+                <div
+                  style={{
+                    padding: '10px 14px',
+                    borderRadius: '8px',
+                    background: softBlueBg,
+                    border: `1px solid ${accentBlue}`,
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: '10px',
+                    textAlign: 'left',
+                    fontSize: '12.5px',
+                    color: theme.textMain
+                  }}
+                >
+                  <span>
+                    <strong>Verknüpfte Unterakte [{unserZeichen || '-U01'}]</strong>
+                    {linkedParentAkteObj
+                      ? ` zur Stammakte [${linkedParentAkteObj.unser_zeichen}] (${linkedParentAkteObj.thema || 'Hauptakte'})`
+                      : ''}{' '}
+                    — erhält eigene Fristen, eigene Fallakte &amp; eigenen Erledigt-Status (verbraucht keinen zusätzlichen Demo-Hauptakten-Slot).
+                  </span>
+                  {typeof setParentAkteId === 'function' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setParentAkteId(null);
+                        setUnserZeichen('');
+                        if (typeof setSubakteWeichePrompt === 'function') {
+                          setSubakteWeichePrompt((prev) =>
+                            prev ? { ...prev, activeChoice: 'hauptakte' } : null
+                          );
+                        }
+                      }}
+                      style={{
+                        background: theme.cardBg,
+                        color: theme.textMain,
+                        border: `1px solid ${theme.border}`,
+                        borderRadius: '6px',
+                        padding: '4px 10px',
+                        fontSize: '11.5px',
+                        fontWeight: 700,
+                        cursor: 'pointer'
+                      }}
+                    >
+                      Stammakten-Verknüpfung lösen (freie Hauptakte)
+                    </button>
+                  )}
+                </div>
+              )}
+
               {/* --- 1. AKTEN-STAMMDATEN --- */}
               <div
                 data-help="akten_stammdaten_1"
@@ -1534,7 +2327,9 @@ export default function AktenFormular({
               >
                 <div style={{ gridColumn: '1 / -1', textAlign: 'left', marginTop: '6px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', borderBottom: `1px solid ${theme.border}`, paddingBottom: '8px', flexWrap: 'wrap', gap: '10px' }}>
-                    <h4 style={{ margin: 0, color: theme.textMain }}>1. Akten-Stammdaten</h4>
+                    <h4 style={{ margin: 0, color: theme.textMain }}>
+                      {isCreatingSubakte ? '1. Unterakten-Stammdaten (-Uxx)' : '1. Akten-Stammdaten'}
+                    </h4>
                   </div>
                 </div>
                 <div><label style={labelStyle}>Unser Zeichen</label><input type="text" value={unserZeichen} onChange={(e) => setUnserZeichen(e.target.value)} placeholder="z.B. 0001-UBN-Finanzamt" style={inputStyle} /></div>
@@ -1608,17 +2403,17 @@ export default function AktenFormular({
               <input type="text" value={aktion} onChange={(e) => setAktion(e.target.value)} placeholder="z.B. Rechnung Landesjustizkasse / Überweisung fällig" style={inputStyle} />
             </div>
 
-            {activeAkteObj && activeAkteObj.akten_historie && activeAkteObj.akten_historie.length > 0 && (
-              <div style={{ gridColumn: '1 / -1', padding: '12px', background: 'rgba(14, 165, 233, 0.1)', border: '1px dashed #0ea5e9', borderRadius: '8px', textAlign: 'left' }}>
+            {modus === 'bestehend' && activeAkteObj && activeAkteObj.akten_historie && activeAkteObj.akten_historie.length > 0 && (
+              <div style={{ gridColumn: '1 / -1', padding: '12px', background: softBlueBg, border: `1px dashed ${accentBlue}`, borderRadius: '8px', textAlign: 'left' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', flexWrap: 'wrap', gap: '6px' }}>
-                  <label style={{ ...labelStyle, color: theme.textMain, margin: 0 }}>Ist eine Antwort auf / Geladener Akten-Schritt (Bezug & Auto-Kill Frist):</label>
+                  <label style={{ ...labelStyle, color: theme.textMain, margin: 0 }}>Ist eine Antwort auf / Geladener Akten-Schritt (Bezug &amp; gezielte Frist-Erledigung):</label>
                   {bezugId && (
-                    <span style={{ fontSize: '11px', background: '#0ea5e9', color: '#ffffff', padding: '2px 8px', borderRadius: '4px', fontWeight: 'bold' }}>
+                    <span style={{ fontSize: '11px', background: primaryBlue, color: '#ffffff', padding: '2px 8px', borderRadius: '4px', fontWeight: 'bold' }}>
                       ★ Schritt geladen &amp; verknüpft
                     </span>
                   )}
                 </div>
-                <select value={bezugId} onChange={(e) => setBezugId(e.target.value)} style={{ ...inputStyle, borderColor: '#0ea5e9' }}>
+                <select value={bezugId} onChange={(e) => setBezugId(e.target.value)} style={{ ...inputStyle, borderColor: accentBlue }}>
                   <option value="">-- Kein direkter Bezug --</option>
                   {activeAkteObj.akten_historie.map(h => {
                     const briefSnippet = h.brief_entwurf ? ` | "${h.brief_entwurf.substring(0, 40).replace(/\n/g, ' ')}..."` : '';
@@ -1693,11 +2488,48 @@ export default function AktenFormular({
             </div>
 
             {modus === 'bestehend' && (
-              <div style={{ gridColumn: '1 / -1', marginTop: '2px', padding: '10px', background: 'rgba(16, 185, 129, 0.1)', border: '1px dashed #10b981', borderRadius: '6px' }}>
+              <div
+                style={{
+                  gridColumn: '1 / -1',
+                  marginTop: '2px',
+                  padding: '10px 12px',
+                  background:
+                    activeOpenFristenList.length > 0 && clearOldFristen
+                      ? orangeSoftBg
+                      : softBlueBg,
+                  border: `1px dashed ${
+                    activeOpenFristenList.length > 0 && clearOldFristen
+                      ? orangeAccent
+                      : accentBlue
+                  }`,
+                  borderRadius: '6px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '4px',
+                  textAlign: 'left'
+                }}
+              >
                 <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px', color: theme.textMain, fontWeight: 'bold' }}>
-                  <input type="checkbox" checked={clearOldFristen} onChange={(e) => setClearOldFristen(e.target.checked)} style={{ accentColor: '#10b981', width: '16px', height: '16px', flexShrink: 0 }} />
-                  <span>Alle bisherigen Fristen & Wiedervorlagen dieser Akte als erledigt markieren</span>
+                  <input
+                    type="checkbox"
+                    checked={clearOldFristen}
+                    onChange={(e) => setClearOldFristen(e.target.checked)}
+                    style={{ accentColor: primaryBlue, width: '16px', height: '16px', flexShrink: 0 }}
+                  />
+                  <span>Alle bisherigen Fristen &amp; Wiedervorlagen dieser Akte pauschal als erledigt markieren</span>
                 </label>
+
+                {activeOpenFristenList.length > 0 && !clearOldFristen && (
+                  <span style={{ fontSize: '12px', color: accentBlue, paddingLeft: '24px' }}>
+                    Fristenschutz aktiv: {activeOpenFristenList.length === 1 ? '1 offene Frist' : `${activeOpenFristenList.length} offene Fristen`} in dieser Akte {bezugId ? '(nur die direkt verknüpfte Bezugs-Frist wird erledigt)' : 'bleiben unberührt erhalten'}.
+                  </span>
+                )}
+
+                {activeOpenFristenList.length > 0 && clearOldFristen && (
+                  <span style={{ fontSize: '12px', color: orangeAccent, fontWeight: 700, paddingLeft: '24px' }}>
+                    Hinweis: Beim Speichern {activeOpenFristenList.length === 1 ? `wird die laufende Frist (${formatDatum(activeOpenFristenList[0].frist_extern)})` : `werden alle ${activeOpenFristenList.length} laufenden Fristen dieser Akte`} gelöscht. Bei abweichendem Sachverhalt Haken entfernen oder als Unterakte (-U01) ablegen.
+                  </span>
+                )}
               </div>
             )}
           </div>
@@ -1750,8 +2582,8 @@ export default function AktenFormular({
                           gridColumn: '1 / -1',
                           padding: '10px 12px',
                           borderRadius: '6px',
-                          background: 'rgba(245, 158, 11, 0.12)',
-                          border: '1px solid #f59e0b',
+                          background: orangeSoftBg,
+                          border: `1px solid ${orangeAccent}`,
                           color: theme.textMain,
                           fontSize: '12.5px',
                           lineHeight: '1.5',
@@ -1763,7 +2595,7 @@ export default function AktenFormular({
                         }}
                       >
                         <span style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
-                          <Icon name="alert" size={15} style={{ color: '#f59e0b', flexShrink: 0 }} />
+                          <Icon name="alert" size={15} style={{ color: orangeAccent, flexShrink: 0 }} />
                           <span>
                             <strong>Kein digitaler Empfängerkanal eingetragen:</strong> Für Direktversand per E-Mail oder Cloud-Fax bitte unten E-Mail oder Faxnummer der Gegenseite ergänzen <em>(für Post-/Portalversand genügt unten „+ In Akte abheften“)</em>.
                           </span>
@@ -1781,8 +2613,8 @@ export default function AktenFormular({
                                   }
                                 }}
                                 style={{
-                                  background: '#f59e0b',
-                                  color: '#000000',
+                                  background: orangeAccent,
+                                  color: '#FFFFFF',
                                   border: 'none',
                                   borderRadius: '999px',
                                   padding: '4px 11px',
@@ -1833,7 +2665,7 @@ export default function AktenFormular({
                           gridColumn: '1 / -1',
                           padding: '8px 12px',
                           borderRadius: '6px',
-                          background: 'rgba(14, 165, 233, 0.08)',
+                          background: softBlueBg,
                           border: `1px dashed ${theme.accent}`,
                           color: theme.textMain,
                           fontSize: '12px',
@@ -1920,7 +2752,7 @@ export default function AktenFormular({
           </div>
 
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '15px', flexWrap: 'wrap', gap: '10px' }}>
-            <label style={{ ...labelStyle, color: theme.accent, margin: 0, display: 'flex', alignItems: 'center', gap: '6px' }}><Icon name="file" size={16} /> Textentwurf / Schreiben verfassen / Arbeitsanweisung & Notizen</label>
+            <label style={{ ...labelStyle, color: theme.accent, margin: 0, display: 'flex', alignItems: 'center', gap: '6px' }}><Icon name="file" size={16} /> Textentwurf / Schreiben verfassen / Arbeitsanweisung &amp; Notizen</label>
 
             {/* --- STUFE 5.3: VERSANDZEIT-STEUERUNG, FRIST-KOLLISIONSSCHUTZ & LIVE-WARTESCHLANGE --- */}
             <OutboundSchedulePanel
@@ -1947,8 +2779,8 @@ export default function AktenFormular({
                 width: '100%',
                 padding: '12px 14px',
                 borderRadius: '8px',
-                background: isLegalConfirmed ? 'rgba(16, 185, 129, 0.1)' : 'rgba(245, 158, 11, 0.12)',
-                border: isLegalConfirmed ? '1px solid #10b981' : '1px solid #f59e0b',
+                background: isLegalConfirmed ? softBlueBg : orangeSoftBg,
+                border: `1px solid ${isLegalConfirmed ? accentBlue : orangeAccent}`,
                 marginBottom: '6px',
                 transition: 'all 0.2s ease'
               }}
@@ -1973,13 +2805,13 @@ export default function AktenFormular({
                     marginTop: '3px',
                     width: '18px',
                     height: '18px',
-                    accentColor: '#10b981',
+                    accentColor: primaryBlue,
                     cursor: 'pointer',
                     flexShrink: 0
                   }}
                 />
                 <span>
-                  Pflicht-Bestätigung vor Versand (Human-in-the-Loop): Ich bestätige als vertretungsberechtigter Erklärender, dass ich den durch das KI-System unverbindlich vorbereiteten Schriftsatzentwurf, sämtliche darin genannten Fakten, Anträge und Fristen sowie die Empfängeradresse eigenverantwortlich geprüft habe und dieses Schreiben hiermit als meine eigene rechtsverbindliche Erklärung absende (§ 2 Lizenz- & Haftungsbedingungen).
+                  Pflicht-Bestätigung vor Versand (Human-in-the-Loop): Ich bestätige als vertretungsberechtigter Erklärender, dass ich den durch das KI-System unverbindlich vorbereiteten Schriftsatzentwurf, sämtliche darin genannten Fakten, Anträge und Fristen sowie die Empfängeradresse eigenverantwortlich geprüft habe und dieses Schreiben hiermit als meine eigene rechtsverbindliche Erklärung absende (§ 2 Lizenz- &amp; Haftungsbedingungen).
                 </span>
               </label>
             </div>
@@ -1998,7 +2830,7 @@ export default function AktenFormular({
                   className={!isLegalConfirmed ? 'opacity-50 cursor-not-allowed' : ''}
                   style={{
                     width: '100%',
-                    background: isThirdPartyActive ? '#0ea5e9' : theme.accent,
+                    background: isThirdPartyActive ? primaryBlue : theme.accent,
                     color: isThirdPartyActive ? '#ffffff' : btnTextColor,
                     border: 'none',
                     borderRadius: '6px',
@@ -2044,7 +2876,7 @@ export default function AktenFormular({
                   className={!isLegalConfirmed ? 'opacity-50 cursor-not-allowed' : ''}
                   style={{
                     width: '100%',
-                    background: isThirdPartyActive ? '#0ea5e9' : theme.accent,
+                    background: isThirdPartyActive ? primaryBlue : theme.accent,
                     color: isThirdPartyActive ? '#ffffff' : btnTextColor,
                     border: 'none',
                     borderRadius: '6px',
@@ -2082,7 +2914,6 @@ export default function AktenFormular({
                 </button>
               </div>
 
-              {/* KONSISTENTER BUTTON: DURCHGEHEND BLAU MIT DUNKLER SCHRIFT & SCHLICHTEM LINE-ICON */}
               <div data-help="akten_btn_termin_zahlung" style={{ width: '100%' }}>
                 <button
                   type="button"
@@ -2136,7 +2967,8 @@ export default function AktenFormular({
                   });
 
                   setActiveWarRoomDossier({
-                    akte_id: selectedAkteId,
+                    akte_id: modus === 'bestehend' ? selectedAkteId : null,
+                    parent_akte_id: modus === 'neu' ? parentAkteId : activeAkteObj?.parent_akte_id || null,
                     is_demo_showcase: Boolean(activeAkteObj?.is_demo_showcase),
                     unser_zeichen: unserZeichen || activeAkteObj?.unser_zeichen || '',
                     unsere_firma: effectiveFirma,
@@ -2164,8 +2996,8 @@ export default function AktenFormular({
                     );
                   }
                   setIsWarRoomOpen(true);
-                }} style={{ width: '100%', background: '#b91c1c', color: '#fff', border: 'none', borderRadius: '6px', padding: '12px 14px', minHeight: '44px', fontSize: '13px', cursor: 'pointer', fontWeight: 'bold', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }} title="Deine eingescannten Dokumente sind im Akteneingang gesichert und werden zusammen mit der vollständigen Fallakte datenschutzkonform (lokal geschwärzt) in den War-Room übernommen">
-                  <Icon name="alert" size={16} /> In War-Room senden
+                }} style={{ width: '100%', background: orangeAccent, color: '#fff', border: 'none', borderRadius: '6px', padding: '12px 14px', minHeight: '44px', fontSize: '13px', cursor: 'pointer', fontWeight: 'bold', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }} title="Deine eingescannten Dokumente sind im Akteneingang gesichert und werden zusammen mit der vollständigen Fallakte datenschutzkonform (lokal geschwärzt) in den War-Room übernommen">
+                  <Icon name="brain" size={16} /> In War-Room senden
                 </button>
               </div>
             </div>
@@ -2177,7 +3009,7 @@ export default function AktenFormular({
                 marginTop: '2px',
                 padding: '8px 12px',
                 borderRadius: '6px',
-                background: 'rgba(14, 165, 233, 0.08)',
+                background: softBlueBg,
                 border: `1px solid ${theme.border}`,
                 color: theme.textMuted,
                 fontSize: '12px',
@@ -2202,7 +3034,7 @@ export default function AktenFormular({
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: `1px dashed ${theme.border}`, paddingBottom: '8px', flexWrap: 'wrap', gap: '8px' }}>
                 <strong style={{ color: theme.accent, fontSize: '14px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  {renderCalendarIcon(16)} Interne Aufgabe / Zahlung / Termin planen (Wiedervorlage & Google Kalender)
+                  {renderCalendarIcon(16)} Interne Aufgabe / Zahlung / Termin planen (Wiedervorlage &amp; Google Kalender)
                 </strong>
                 <button type="button" onClick={() => setShowTaskPanel(false)} style={{ background: 'transparent', border: 'none', color: theme.textMuted, cursor: 'pointer', fontSize: '13px', fontWeight: 'bold' }}>✕ Schließen</button>
               </div>
@@ -2262,7 +3094,7 @@ export default function AktenFormular({
                   onClick={applyTaskToForm}
                   style={{ background: theme.accent, color: btnTextColor, border: 'none', padding: '10px 16px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold', fontSize: '13px', flex: '1 1 220px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
                 >
-                  <Icon name="check" size={16} /> In Maske & Wiedervorlage übernehmen (Typ: Intern)
+                  <Icon name="check" size={16} /> In Maske &amp; Wiedervorlage übernehmen (Typ: Intern)
                 </button>
                 <button
                   type="button"
@@ -2318,14 +3150,14 @@ export default function AktenFormular({
             )}
           </div>
 
-          {/* KNALLROTER RDG- & StBG-WARNHINWEIS ÜBER DEM TEXTENTWURF-FELD (Weiße Schrift auf Rot – für Hell & Dunkel identisch) */}
-          <div style={{ marginBottom: '10px', padding: '10px 14px', borderRadius: '6px', backgroundColor: '#dc2626', border: '1px solid #991b1b', fontSize: '12px', color: '#ffffff', fontWeight: 'bold', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+          {/* ROTER RDG- & StBG-WARNHINWEIS ÜBER DEM TEXTENTWURF-FELD (Weiße Schrift auf Rot – für Hell & Dunkel identisch) */}
+          <div style={{ marginBottom: '10px', padding: '10px 14px', borderRadius: '6px', backgroundColor: '#DC2626', border: '1px solid #991B1B', fontSize: '12px', color: '#ffffff', fontWeight: 'bold', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
             <span>
               WICHTIGER HINWEIS (RDG / StBG): KI-generierte Entwürfe sind technische Textmuster zur internen Vorbereitung und stellen KEINE Rechts- oder Steuerberatung dar. Vor Versand eigenverantwortlich prüfen!
             </span>
             {isDemoMode && (
-              <span style={{ background: '#0f172a', color: '#fbbf24', padding: '3px 8px', borderRadius: '4px', fontWeight: 'bold', fontSize: '11px', whiteSpace: 'nowrap' }}>
-                DEMO-KOPIERSCHUTZ & MUSTER-BRANDING AKTIV
+              <span style={{ background: '#0F3D6E', color: '#FFFFFF', padding: '3px 8px', borderRadius: '4px', fontWeight: 'bold', fontSize: '11px', whiteSpace: 'nowrap' }}>
+                DEMO-KOPIERSCHUTZ &amp; MUSTER-BRANDING AKTIV
               </span>
             )}
           </div>
@@ -2359,8 +3191,8 @@ export default function AktenFormular({
                 <div
                   style={{
                     transform: 'rotate(-12deg)',
-                    border: '4px solid #dc2626',
-                    color: '#dc2626',
+                    border: '4px solid #DC2626',
+                    color: '#DC2626',
                     fontWeight: 900,
                     fontSize: '26px',
                     padding: '10px 24px',
@@ -2403,7 +3235,7 @@ export default function AktenFormular({
           </div>
 
           {isAbheftenBlockedByVersand && (
-            <div style={{ marginTop: '15px', padding: '12px 14px', background: 'rgba(16, 185, 129, 0.12)', border: '1px solid #10b981', color: '#10b981', borderRadius: '6px', fontSize: '13px', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <div style={{ marginTop: '15px', padding: '12px 14px', background: softBlueBg, border: `1px solid ${accentBlue}`, color: accentBlue, borderRadius: '6px', fontSize: '13px', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '8px' }}>
               <Icon name="check" size={16} />
               <span>
                 Versand{versandKanalLabel ? ` (${versandKanalLabel})` : ''} erfolgreich durchgeführt &amp; ordnungsgemäß in der Akte abgeheftet. Dieser Vorgang ist abgeschlossen – ein erneutes Abheften ist nicht erforderlich.
@@ -2411,7 +3243,7 @@ export default function AktenFormular({
             </div>
           )}
           {versandPdfUrl && !isConfirmedVersandPdf && !versandAbgeschlossen && typ !== 'Ausgang' && (
-            <div style={{ marginTop: '15px', padding: '10px', background: 'rgba(14, 165, 233, 0.1)', border: '1px dashed #0ea5e9', color: '#0ea5e9', borderRadius: '6px', fontSize: '13px', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <div style={{ marginTop: '15px', padding: '10px', background: softBlueBg, border: `1px dashed ${accentBlue}`, color: accentBlue, borderRadius: '6px', fontSize: '13px', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '8px' }}>
               <Icon name="check" size={16} /> Scan-PDF erfolgreich verknüpft! Bereit zum Abheften.
             </div>
           )}
@@ -2448,7 +3280,9 @@ export default function AktenFormular({
                 ? '✓ Versand bereits in der Akte abgeheftet (Vorgang abgeschlossen)'
                 : !hasSavableContent
                   ? '+ In Akte abheften (erst neuen Vorgang laden)'
-                  : '+ In Akte abheften'}
+                  : isCreatingSubakte
+                    ? `+ Unterakte [${unserZeichen || '-Uxx'}] anlegen & abheften`
+                    : '+ In Akte abheften'}
           </button>
         </div>
       </form>
