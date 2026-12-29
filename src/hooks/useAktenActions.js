@@ -1,5 +1,5 @@
 // src/hooks/useAktenActions.js
-// KAPSELT SPEICHERN (TWIN-STORAGE + AUTO-FALLAKTE), RESEND-VERSAND (E-MAIL/FAX + SCHEDULED OUTBOUND STUFE 5.3 + DRITT-EMPFÄNGER STUFE 6.5b), ADMIN-SCHLOSS-LOGIK, DUPLIKAT-SCHUTZ, MERGE & NACHTRAGS-UPLOADS
+// KAPSELT SPEICHERN (TWIN-STORAGE + AUTO-FALLAKTE + UNTERAKTEN parent_akte_id STUFE 1.2f), RESEND-VERSAND (E-MAIL/FAX + SCHEDULED OUTBOUND STUFE 5.3 + DRITT-EMPFÄNGER STUFE 6.5b), ADMIN-SCHLOSS-LOGIK, DUPLIKAT-SCHUTZ, MERGE, VORGANGS-AUSLAGERUNG (-U01) & NACHTRAGS-UPLOADS
 // Saubere Isolierung zwischen primärem Owner (Jens) und Partner-Vollzugang (Nico).
 
 import { supabase } from '../supabaseClient';
@@ -22,6 +22,10 @@ import {
 // Modulweite In-Flight-Sperre gegen parallele Doppel-Syncs derselben Akte im SONAR AKTEN-RADAR
 const activeAktenRadarSyncs = new Set();
 const pendingAktenRadarResyncs = new Set();
+
+function isUnterakteZeichenPattern(zeichen) {
+  return /-[uU]\d{1,4}$/.test(String(zeichen || '').trim());
+}
 
 export function useAktenActions({
   session,
@@ -111,7 +115,11 @@ export function useAktenActions({
   setOpenMenuId,
   setActiveWarRoomDossier,
   setIsWarRoomOpen,
-  autoGenRef
+  autoGenRef,
+  // Stufe 1.2f: Optionale Props für Unterakten-Verknüpfung (parent_akte_id) & 3-Wege-Weiche
+  parentAkteId = null,
+  setParentAkteId,
+  setSubakteWeichePrompt
 }) {
   const effectiveFullAccess = Boolean(hasFullAccess || isOwnerAccount);
 
@@ -334,11 +342,75 @@ export function useAktenActions({
     return await syncFallakteById(id);
   };
 
+  // --- STUFE 1.2f: AUSLAGERUNG AUSGEWÄHLTER VORGÄNGE EINER GROSS-/SAMMELAKTE IN EINE NEUE UNTERAKTE (-U01) ---
+  const splitHistorieIntoUnterakte = async ({
+    sourceAkteId,
+    historieIds = [],
+    themaOverride = '',
+    aktenzeichenOverride = '',
+    writeAuditNote = true
+  } = {}) => {
+    if (!sourceAkteId || !Array.isArray(historieIds) || historieIds.length === 0) {
+      showToast('Bitte wähle mindestens einen Vorgang zum Auslagern in eine Unterakte aus.', 'warning');
+      return null;
+    }
+
+    setLaedt(true);
+    try {
+      const { data: splitRes, error: splitErr } = await supabase.rpc('split_historie_into_unterakte', {
+        p_source_akte_id: sourceAkteId,
+        p_historie_ids: historieIds,
+        p_thema: String(themaOverride || '').trim() || null,
+        p_aktenzeichen: String(aktenzeichenOverride || '').trim() || null,
+        p_write_audit_note: Boolean(writeAuditNote)
+      });
+
+      if (splitErr || !splitRes?.ok) {
+        throw new Error(splitErr?.message || 'Auslagerung in Unterakte fehlgeschlagen.');
+      }
+
+      const newSubAkteId = splitRes.new_akte_id;
+      const newSubZeichen = splitRes.new_unser_zeichen || 'Unterakte';
+      const movedCnt = Number(splitRes.moved_historie_count || historieIds.length);
+
+      // Beide Fallakten-Dossiers (Quellakte + neue Unterakte) sowie Akten-Radar-Index aktualisieren
+      await Promise.all([
+        syncFallakteById(sourceAkteId),
+        newSubAkteId ? syncFallakteById(newSubAkteId) : Promise.resolve(null)
+      ]);
+
+      if (newSubAkteId) {
+        syncAktenRadarInBackground(newSubAkteId);
+      }
+
+      await ladeDaten();
+
+      showToast(
+        `${movedCnt} ${movedCnt === 1 ? 'Vorgang' : 'Vorgänge'} in neue Unterakte [${newSubZeichen}] ausgelagert!`,
+        'success'
+      );
+
+      return splitRes;
+    } catch (err) {
+      console.error('Fehler bei splitHistorieIntoUnterakte:', err);
+      showToast('Auslagerung fehlgeschlagen: ' + (err?.message || err), 'error');
+      return null;
+    } finally {
+      setLaedt(false);
+    }
+  };
+
   // --- NAVIGATION & MASKEN-LADEN ---
   const handleAkteAuswahl = (e) => {
     const val = e.target.value;
     setSelectedAkteId(val);
     setBezugId('');
+    if (typeof setParentAkteId === 'function') {
+      setParentAkteId(null);
+    }
+    if (typeof setSubakteWeichePrompt === 'function') {
+      setSubakteWeichePrompt(null);
+    }
     if (val) {
       const a = akten.find((x) => x.id === val);
       if (a) {
@@ -406,6 +478,12 @@ export function useAktenActions({
     setSelectedAkteId(akte.id);
     setModus('bestehend');
     setBezugId(hist.id);
+    if (typeof setParentAkteId === 'function') {
+      setParentAkteId(null);
+    }
+    if (typeof setSubakteWeichePrompt === 'function') {
+      setSubakteWeichePrompt(null);
+    }
 
     setUnserZeichen(akte.unser_zeichen || '');
     setGegnerName(akte.gegner_name || '');
@@ -478,6 +556,12 @@ export function useAktenActions({
     setSelectedAkteId(akteId);
     setModus('bestehend');
     setBezugId('');
+    if (typeof setParentAkteId === 'function') {
+      setParentAkteId(null);
+    }
+    if (typeof setSubakteWeichePrompt === 'function') {
+      setSubakteWeichePrompt(null);
+    }
     setUnserZeichen(akte.unser_zeichen || '');
     setGegnerName(akte.gegner_name || '');
     setGegnerAnsprechpartner(akte.gegner_ansprechpartner || '');
@@ -611,9 +695,9 @@ export function useAktenActions({
       .select('akte_id');
 
     if (!error) {
-      const parentAkteId = updatedRows?.[0]?.akte_id || null;
-      if (parentAkteId) {
-        syncFallakteById(parentAkteId);
+      const targetAkteId = updatedRows?.[0]?.akte_id || null;
+      if (targetAkteId) {
+        syncFallakteById(targetAkteId);
       }
       ladeDaten();
     } else {
@@ -752,11 +836,23 @@ export function useAktenActions({
 
     if (feld === 'unser_zeichen' && wert && String(wert).trim() !== '') {
       const trimmedZeichen = String(wert).trim();
+      const isSubakteTarget =
+        Boolean(aktuelleAkte?.parent_akte_id) || isUnterakteZeichenPattern(trimmedZeichen);
       const candidateNum = parseAktenNummer(trimmedZeichen);
       const konfligierendeAkte = akten.find((a) => {
         if (a.id === akteId || a.is_demo_showcase) return false;
         if (cleanZeichenString(a.unser_zeichen) === cleanZeichenString(trimmedZeichen)) return true;
-        if (candidateNum !== null && parseAktenNummer(a.unser_zeichen) === candidateNum) return true;
+        // Unterakten (-U01) teilen sich regulär die 4-stellige Stammakten-Nummer mit ihrer Familie
+        const isOtherSubakte =
+          Boolean(a.parent_akte_id) || isUnterakteZeichenPattern(a.unser_zeichen);
+        if (
+          !isSubakteTarget &&
+          !isOtherSubakte &&
+          candidateNum !== null &&
+          parseAktenNummer(a.unser_zeichen) === candidateNum
+        ) {
+          return true;
+        }
         return false;
       });
 
@@ -1021,6 +1117,12 @@ export function useAktenActions({
     setBezugId('');
     setClearOldFristen(true);
     setVersandPdfUrl(null);
+    if (typeof setParentAkteId === 'function') {
+      setParentAkteId(null);
+    }
+    if (typeof setSubakteWeichePrompt === 'function') {
+      setSubakteWeichePrompt(null);
+    }
     autoGenRef.current = '';
     if (document.getElementById('datei-upload-manuell')) {
       document.getElementById('datei-upload-manuell').value = '';
@@ -1030,7 +1132,7 @@ export function useAktenActions({
     }
   };
 
-  // --- SPEICHERN (TWIN-STORAGE + DUPLIKAT-SPERRE + AUTO-FALLAKTE) & RESEND-VERSAND ---
+  // --- SPEICHERN (TWIN-STORAGE + DUPLIKAT-SPERRE + UNTERAKTEN parent_akte_id + AUTO-FALLAKTE) & RESEND-VERSAND ---
   const speichereEintragLogik = async (autoSaveOverrides = null) => {
     setShowUploadReminder(false);
     setLaedt(true);
@@ -1327,50 +1429,130 @@ export function useAktenActions({
     let aktuelleAkteId = selectedAkteId;
     const cleanedOwnApForDb = sanitizeOwnContactName(unserAnsprechpartner, gegnerAnsprechpartner, gegnerName) || null;
 
+    const effectiveParentAkteId =
+      autoSaveOverrides && autoSaveOverrides.overrideParentAkteId !== undefined
+        ? autoSaveOverrides.overrideParentAkteId
+        : parentAkteId;
+
     if (modus === 'neu') {
       let finalesUnserZeichen = unserZeichen ? String(unserZeichen).trim() : '';
-      if (finalesUnserZeichen) {
-        const gepruefteNummer = parseAktenNummer(finalesUnserZeichen);
-        const duplikatAkte = akten.find((a) => {
-          if (a.is_demo_showcase) return false;
-          if (cleanZeichenString(a.unser_zeichen) === cleanZeichenString(finalesUnserZeichen)) return true;
-          if (gepruefteNummer !== null && parseAktenNummer(a.unser_zeichen) === gepruefteNummer) return true;
-          return false;
-        });
+      let resolvedParentAkteId = effectiveParentAkteId || null;
 
-        if (duplikatAkte) {
-          let maxFreieNum = 0;
-          akten.forEach((a) => {
-            if (a.is_demo_showcase) return;
-            const n = parseAktenNummer(a.unser_zeichen);
-            if (n !== null && n > maxFreieNum) maxFreieNum = n;
+      // Falls eine Unterakte (-U01) angelegt wird und noch kein Zeichen gesetzt ist, serverseitig nächstes -Uxx-Zeichen holen
+      if (resolvedParentAkteId && !finalesUnserZeichen) {
+        try {
+          const { data: nextSubInfo } = await supabase.rpc('get_next_unterakte_zeichen', {
+            p_parent_akte_id: resolvedParentAkteId
           });
-          const naechsteFreieStr = String(maxFreieNum + 1).padStart(4, '0');
-          const vorgeschlagenesZeichen = finalesUnserZeichen.match(/^\d+-/)
-            ? finalesUnserZeichen.replace(/^\d+-/, `${naechsteFreieStr}-`)
-            : `${naechsteFreieStr}-${finalesUnserZeichen}`;
-
-          const autoKorrekturOk = window.confirm(
-            `ACHTUNG – Doppelte Aktennummer verhindert!\n\n` +
-              `Die Nummer aus "${finalesUnserZeichen}" ist bereits bei der Akte [${duplikatAkte.unser_zeichen}] (${duplikatAkte.gegner_name || 'Unbekannt'}) vergeben.\n\n` +
-              `Soll diese neue Akte stattdessen automatisch mit der nächsten freien Nummer "${vorgeschlagenesZeichen}" angelegt werden?`
-          );
-
-          if (!autoKorrekturOk) {
-            setLaedt(false);
-            showToast('Speichern abgebrochen – bitte ein freies Aktenzeichen wählen.', 'warning');
-            return null;
+          if (nextSubInfo?.next_unser_zeichen) {
+            finalesUnserZeichen = nextSubInfo.next_unser_zeichen;
+            setUnserZeichen(finalesUnserZeichen);
           }
-          finalesUnserZeichen = vorgeschlagenesZeichen;
-          setUnserZeichen(vorgeschlagenesZeichen);
+          if (nextSubInfo?.root_akte_id) {
+            resolvedParentAkteId = nextSubInfo.root_akte_id;
+          }
+        } catch (_nextSubErr) {}
+      }
+
+      const isSubakteCreation =
+        Boolean(resolvedParentAkteId) || isUnterakteZeichenPattern(finalesUnserZeichen);
+
+      // Falls der Nutzer manuell ein -U01-Zeichen ohne gesetzte parentAkteId eingetragen hat, Stammakte lokal auflösen
+      if (!resolvedParentAkteId && isSubakteCreation && finalesUnserZeichen) {
+        const strippedBase = finalesUnserZeichen.replace(/-[uU]\d{1,4}$/, '').trim().toLowerCase();
+        const localRoot = akten.find(
+          (a) =>
+            !a.is_demo_showcase &&
+            !a.parent_akte_id &&
+            String(a.unser_zeichen || '').trim().toLowerCase() === strippedBase
+        );
+        if (localRoot?.id) {
+          resolvedParentAkteId = localRoot.id;
         }
       }
+
+      if (finalesUnserZeichen) {
+        if (isSubakteCreation) {
+          // Bei Unterakten (-U01) ist die gleiche 4-stellige Stammnummer gewollt; geprüft wird nur auf exakte Zeichen-Kollision!
+          const exactSubDup = akten.find(
+            (a) =>
+              !a.is_demo_showcase &&
+              cleanZeichenString(a.unser_zeichen) === cleanZeichenString(finalesUnserZeichen)
+          );
+          if (exactSubDup && resolvedParentAkteId) {
+            try {
+              const { data: freshSubInfo } = await supabase.rpc('get_next_unterakte_zeichen', {
+                p_parent_akte_id: resolvedParentAkteId
+              });
+              if (freshSubInfo?.next_unser_zeichen) {
+                finalesUnserZeichen = freshSubInfo.next_unser_zeichen;
+                setUnserZeichen(finalesUnserZeichen);
+              }
+            } catch (_subDupErr) {}
+          } else if (exactSubDup) {
+            setLaedt(false);
+            showToast(
+              `Das Unterakten-Zeichen [${finalesUnserZeichen}] existiert bereits. Bitte nächste Nummer (z. B. -U02) wählen.`,
+              'warning'
+            );
+            return null;
+          }
+        } else {
+          const gepruefteNummer = parseAktenNummer(finalesUnserZeichen);
+          const duplikatAkte = akten.find((a) => {
+            if (a.is_demo_showcase) return false;
+            if (cleanZeichenString(a.unser_zeichen) === cleanZeichenString(finalesUnserZeichen)) return true;
+            const isExistingSubakte =
+              Boolean(a.parent_akte_id) || isUnterakteZeichenPattern(a.unser_zeichen);
+            if (
+              !isExistingSubakte &&
+              gepruefteNummer !== null &&
+              parseAktenNummer(a.unser_zeichen) === gepruefteNummer
+            ) {
+              return true;
+            }
+            return false;
+          });
+
+          if (duplikatAkte) {
+            let maxFreieNum = 0;
+            akten.forEach((a) => {
+              if (a.is_demo_showcase) return;
+              const n = parseAktenNummer(a.unser_zeichen);
+              if (n !== null && n > maxFreieNum) maxFreieNum = n;
+            });
+            const naechsteFreieStr = String(maxFreieNum + 1).padStart(4, '0');
+            const vorgeschlagenesZeichen = finalesUnserZeichen.match(/^\d+-/)
+              ? finalesUnserZeichen.replace(/^\d+-/, `${naechsteFreieStr}-`)
+              : `${naechsteFreieStr}-${finalesUnserZeichen}`;
+
+            const autoKorrekturOk = window.confirm(
+              `ACHTUNG – Doppelte Aktennummer verhindert!\n\n` +
+                `Die Nummer aus "${finalesUnserZeichen}" ist bereits bei der Akte [${duplikatAkte.unser_zeichen}] (${duplikatAkte.gegner_name || 'Unbekannt'}) vergeben.\n\n` +
+                `Soll diese neue Akte stattdessen automatisch mit der nächsten freien Nummer "${vorgeschlagenesZeichen}" angelegt werden?`
+            );
+
+            if (!autoKorrekturOk) {
+              setLaedt(false);
+              showToast('Speichern abgebrochen – bitte ein freies Aktenzeichen wählen.', 'warning');
+              return null;
+            }
+            finalesUnserZeichen = vorgeschlagenesZeichen;
+            setUnserZeichen(vorgeschlagenesZeichen);
+          }
+        }
+      }
+
+      const parentRootObj = resolvedParentAkteId
+        ? akten.find((a) => String(a.id) === String(resolvedParentAkteId))
+        : null;
 
       const { data: neueAkte, error: aktenError } = await supabase
         .from('akten')
         .insert([
           {
             user_id: session.user.id,
+            parent_akte_id: resolvedParentAkteId,
             unser_zeichen: finalesUnserZeichen || null,
             aktenzeichen: aktenzeichen || null,
             gegner_name: gegnerName || null,
@@ -1382,7 +1564,10 @@ export function useAktenActions({
             unser_telefon: unserTelefon || null,
             unser_email: unserEmail || null,
             thema: thema || null,
-            status: 'Offen'
+            status: 'Offen',
+            ...(Array.isArray(parentRootObj?.beteiligte) && parentRootObj.beteiligte.length > 0
+              ? { beteiligte: parentRootObj.beteiligte }
+              : {})
           }
         ])
         .select();
@@ -1433,14 +1618,14 @@ export function useAktenActions({
           wiedervorlage: activeWv || null,
           dokument_url: dokumentUrl,
           brief_entwurf: briefEntwurf || null,
-          bezug_id: bezugId || null
+          bezug_id: modus === 'neu' ? null : bezugId || null
         }
       ])
       .select('id');
     const neueHistorieId = insertedHistRows?.[0]?.id || null;
 
     if (!histError) {
-      if (bezugId) {
+      if (modus !== 'neu' && bezugId) {
         await supabase.from('akten_historie').update({ frist_extern: null, wiedervorlage: null }).eq('id', bezugId);
       }
 
@@ -1894,7 +2079,7 @@ export function useAktenActions({
             user_id: session.user.id,
             akte_id: savedPlan.akteId ? String(savedPlan.akteId) : null,
             historie_id: savedPlan.historieId ? String(savedPlan.historieId) : null,
-            bezug_id: bezugId ? String(bezugId) : null,
+            bezug_id: modus === 'neu' ? null : bezugId ? String(bezugId) : null,
             channel: versandArt === 'fax' ? 'fax' : 'email',
             schedule_mode: scheduleOptions.sendMode === 'custom' ? 'custom' : 'next_window',
             status: 'scheduled',
@@ -2308,6 +2493,7 @@ export function useAktenActions({
     loescheHistorieEintrag,
     loescheDateiAusHistorie,
     mergeAkte,
+    splitHistorieIntoUnterakte,
     handleNachtragUploadAkte,
     speichereEintragLogik,
     proceedToSaveOrTriage,
