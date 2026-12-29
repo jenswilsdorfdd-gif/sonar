@@ -202,11 +202,61 @@ export default function AktenFormular({
   const thirdPartyEmailInputRef = useRef(null);
   const thirdPartyFaxInputRef = useRef(null);
 
-  // Setzt Pflicht-Bestätigung & Dritt-Empfänger beim Wechsel einer Akte oder des Modus konsequent zurück
+  // --- VERSAND-VERIFIKATION & ABSCHLUSS-SPERRE: VERHINDERT FALSCHE "VERSCHICKT"-MELDUNG & DOPPEL-ABHEFTEN ---
+  const [confirmedSentPdfUrl, setConfirmedSentPdfUrl] = useState('');
+  const [awaitingVersandPdf, setAwaitingVersandPdf] = useState(false);
+  const [versandAbgeschlossen, setVersandAbgeschlossen] = useState(false);
+  const [versandKanalLabel, setVersandKanalLabel] = useState('');
+  const prevVersandUrlBeforeSendRef = useRef('');
+  const lastSentKanalRef = useRef('');
+
+  // Setzt Pflicht-Bestätigung, Dritt-Empfänger & Versand-Status beim Wechsel einer Akte oder des Modus konsequent zurück
   useEffect(() => {
     setIsLegalConfirmed(false);
     setThirdPartyRecipient(null);
+    setConfirmedSentPdfUrl('');
+    setAwaitingVersandPdf(false);
+    setVersandAbgeschlossen(false);
+    setVersandKanalLabel('');
+    prevVersandUrlBeforeSendRef.current = '';
+    lastSentKanalRef.current = '';
   }, [selectedAkteId, modus]);
+
+  // Bestätigt ein Versand-PDF erst dann als "generiert & verschickt", wenn nach realem Klick auf E-Mail/E-Fax eine neue URL zurückkommt
+  useEffect(() => {
+    if (!versandPdfUrl) {
+      setConfirmedSentPdfUrl('');
+      if (awaitingVersandPdf && !String(briefEntwurf || '').trim()) {
+        setVersandAbgeschlossen(true);
+        setVersandKanalLabel(lastSentKanalRef.current || 'E-Mail / E-Fax');
+        setAwaitingVersandPdf(false);
+      }
+      prevVersandUrlBeforeSendRef.current = '';
+      return;
+    }
+    if (awaitingVersandPdf && versandPdfUrl !== prevVersandUrlBeforeSendRef.current) {
+      setConfirmedSentPdfUrl(versandPdfUrl);
+      setVersandAbgeschlossen(true);
+      setVersandKanalLabel(lastSentKanalRef.current || 'E-Mail / E-Fax');
+      setAwaitingVersandPdf(false);
+    } else if (versandAbgeschlossen && typ !== 'Ausgang' && versandPdfUrl !== confirmedSentPdfUrl) {
+      // Neuer Scan geladen -> Abschluss-Sperre wieder aufheben
+      setVersandAbgeschlossen(false);
+      setVersandKanalLabel('');
+    }
+  }, [versandPdfUrl, awaitingVersandPdf, briefEntwurf, versandAbgeschlossen, typ, confirmedSentPdfUrl]);
+
+  // Hebt die Versand-Abschluss-Sperre automatisch auf, sobald wieder ein neuer Vorgang/Dateien geladen werden
+  useEffect(() => {
+    if (versandAbgeschlossen && ((Array.isArray(dateien) && dateien.length > 0) || (Array.isArray(emailAnhaenge) && emailAnhaenge.length > 0))) {
+      setVersandAbgeschlossen(false);
+      setVersandKanalLabel('');
+    }
+  }, [dateien, emailAnhaenge, versandAbgeschlossen]);
+
+  const isConfirmedVersandPdf = Boolean(
+    versandPdfUrl && confirmedSentPdfUrl && versandPdfUrl === confirmedSentPdfUrl
+  );
 
   // --- STUFE 5.3: SCHEDULED OUTBOUND & WARTESCHLANGEN-KORREKTUR-ZUSTAND ---
   const [editingQueueJob, setEditingQueueJob] = useState(null);
@@ -465,33 +515,32 @@ export default function AktenFormular({
     setPendingDemoKanal(null);
     setIsLegalConfirmed(false);
 
-    const shouldPassScheduleContext = Boolean(
-      (isScheduledModeActive && scheduleConfig.scheduledForIso) ||
-        editingQueueJob ||
-        isThirdPartyActive
-    );
+    const kanalText = kanalTyp === 'fax' ? 'E-Fax' : 'E-Mail';
+    if (!isScheduledModeActive) {
+      lastSentKanalRef.current = kanalText;
+      prevVersandUrlBeforeSendRef.current = versandPdfUrl || '';
+      setAwaitingVersandPdf(true);
+    }
 
-    handleResendVersand(
-      kanalTyp,
-      shouldPassScheduleContext
-        ? {
-            sendMode: isDemoMode ? 'immediate' : scheduleConfig.sendMode,
-            scheduledForIso: isScheduledModeActive ? scheduleConfig.scheduledForIso : null,
-            editingQueueJob: editingQueueJob || null,
-            recipientOverride: isThirdPartyActive ? thirdPartyRecipient : null,
-            onAfterQueueSuccess: () => {
-              setEditingQueueJob(null);
-              setThirdPartyRecipient(null);
-              if (typeof scheduleConfig.reloadQueue === 'function') {
-                scheduleConfig.reloadQueue();
-              }
-            },
-            onAfterSendSuccess: () => {
-              setThirdPartyRecipient(null);
-            }
-          }
-        : null
-    );
+    handleResendVersand(kanalTyp, {
+      sendMode: isDemoMode ? 'immediate' : scheduleConfig.sendMode,
+      scheduledForIso: isScheduledModeActive ? scheduleConfig.scheduledForIso : null,
+      editingQueueJob: editingQueueJob || null,
+      recipientOverride: isThirdPartyActive ? thirdPartyRecipient : null,
+      onAfterQueueSuccess: () => {
+        setEditingQueueJob(null);
+        setThirdPartyRecipient(null);
+        if (typeof scheduleConfig.reloadQueue === 'function') {
+          scheduleConfig.reloadQueue();
+        }
+      },
+      onAfterSendSuccess: () => {
+        setThirdPartyRecipient(null);
+        setVersandAbgeschlossen(true);
+        setVersandKanalLabel(kanalText);
+        setAwaitingVersandPdf(false);
+      }
+    });
   };
 
   // Fängt Klick auf "E-Mail senden" oder "E-Fax" ab (inkl. Stammdaten-Schranke, Empfänger-/Formatprüfung, Dritt-Empfänger, Frist-Kollisionsschutz & Demo-Warn-Pop-up)
@@ -933,8 +982,24 @@ export default function AktenFormular({
   };
 
   // Prüft strikt NUR für reine Demo-Tester (!isUnlockedAccount) das löschsichere 10-Vorgänge-Kontingent (aktive SaaS-/BYOK-Mandanten sind frei!)
+  const hasSavableContent = Boolean(
+    String(thema || '').trim() ||
+    String(aktion || '').trim() ||
+    String(briefEntwurf || '').trim() ||
+    (Array.isArray(dateien) && dateien.length > 0) ||
+    (Array.isArray(emailAnhaenge) && emailAnhaenge.length > 0) ||
+    (versandPdfUrl && !isConfirmedVersandPdf)
+  );
+  const isAbheftenBlockedByVersand = Boolean(
+    versandAbgeschlossen || (isConfirmedVersandPdf && typ === 'Ausgang')
+  );
+  const isAbheftenDisabled = Boolean(laedt || isAbheftenBlockedByVersand || !hasSavableContent);
+
   const handleProtectedSubmit = async (e) => {
     e.preventDefault();
+    if (isAbheftenBlockedByVersand || !hasSavableContent) {
+      return;
+    }
 
     if (!isUnlockedAccount && modus === 'neu') {
       try {
@@ -981,6 +1046,12 @@ export default function AktenFormular({
     setIsLegalConfirmed(false);
     setEditingQueueJob(null);
     setThirdPartyRecipient(null);
+    setConfirmedSentPdfUrl('');
+    setAwaitingVersandPdf(false);
+    setVersandAbgeschlossen(false);
+    setVersandKanalLabel('');
+    prevVersandUrlBeforeSendRef.current = '';
+    lastSentKanalRef.current = '';
 
     if (typeof handleSpeichernCheck === 'function') {
       handleSpeichernCheck(e);
@@ -1666,7 +1737,7 @@ export default function AktenFormular({
                   const hasEmail = Boolean((gegnerEmail || '').trim());
                   const hasFax = Boolean((gegnerFax || '').trim());
                   // Warnung nur anzeigen, wenn wirklich ein aktiver Textentwurf vorliegt (nicht nach geleertem Formular nach erfolgreichem Versand)
-                  const alreadySent = Boolean(versandPdfUrl && typ === 'Ausgang');
+                  const alreadySent = Boolean(versandAbgeschlossen || (isConfirmedVersandPdf && typ === 'Ausgang'));
                   const hasActiveDraft =
                     !alreadySent && ((briefEntwurf || '').trim().length >= 15 || isLegalConfirmed);
                   const canFillEmailFromCrm = !hasEmail && Boolean(crmChannelMatch.suggestedEmail);
@@ -2086,11 +2157,40 @@ export default function AktenFormular({
                     mandanten_snapshot: mandanten,
                     gegner_snapshot: gegnerListe
                   });
+                  if (typeof showToast === 'function') {
+                    showToast(
+                      'Deine eingescannten Dokumente sind im Akteneingang gesichert und werden zusammen mit der vollständigen Fallakte in den War-Room übernommen.',
+                      'success'
+                    );
+                  }
                   setIsWarRoomOpen(true);
-                }} style={{ width: '100%', background: '#b91c1c', color: '#fff', border: 'none', borderRadius: '6px', padding: '12px 14px', minHeight: '44px', fontSize: '13px', cursor: 'pointer', fontWeight: 'bold', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }} title="Diesen Vorgang samt Fallakte datenschutzkonform (lokal geschwärzt) zur strategischen Analyse in den War-Room schicken">
+                }} style={{ width: '100%', background: '#b91c1c', color: '#fff', border: 'none', borderRadius: '6px', padding: '12px 14px', minHeight: '44px', fontSize: '13px', cursor: 'pointer', fontWeight: 'bold', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }} title="Deine eingescannten Dokumente sind im Akteneingang gesichert und werden zusammen mit der vollständigen Fallakte datenschutzkonform (lokal geschwärzt) in den War-Room übernommen">
                   <Icon name="alert" size={16} /> In War-Room senden
                 </button>
               </div>
+            </div>
+
+            {/* VERTRAUENSBILDENDER DATENSICHERHEITS-HINWEIS FÜR DIE WAR-ROOM-ÜBERGABE */}
+            <div
+              style={{
+                width: '100%',
+                marginTop: '2px',
+                padding: '8px 12px',
+                borderRadius: '6px',
+                background: 'rgba(14, 165, 233, 0.08)',
+                border: `1px solid ${theme.border}`,
+                color: theme.textMuted,
+                fontSize: '12px',
+                lineHeight: '1.45',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px'
+              }}
+            >
+              <Icon name="shield" size={14} style={{ color: theme.accent, flexShrink: 0 }} />
+              <span>
+                <strong style={{ color: theme.textMain }}>Sicherheits-Hinweis War-Room:</strong> Deine eingescannten Dokumente sind im Akteneingang gesichert und werden zusammen mit der vollständigen Fallakte verlustfrei in den War-Room übernommen.
+              </span>
             </div>
           </div>
 
@@ -2275,7 +2375,13 @@ export default function AktenFormular({
             )}
             <textarea
               value={briefEntwurf}
-              onChange={(e) => setBriefEntwurf(e.target.value)}
+              onChange={(e) => {
+                if (versandAbgeschlossen && e.target.value.trim() !== '') {
+                  setVersandAbgeschlossen(false);
+                  setVersandKanalLabel('');
+                }
+                setBriefEntwurf(e.target.value);
+              }}
               onCopy={handleDemoCopyBlock}
               onCut={handleDemoCopyBlock}
               onContextMenu={handleDemoCopyBlock}
@@ -2296,29 +2402,53 @@ export default function AktenFormular({
             />
           </div>
 
-          {versandPdfUrl && typ === 'Ausgang' && (<div style={{ marginTop: '15px', padding: '10px', background: 'rgba(16, 185, 129, 0.1)', border: '1px dashed #10b981', color: '#10b981', borderRadius: '6px', fontSize: '13px', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '8px' }}><Icon name="check" size={16} /> Versand-PDF generiert & verschickt! Vergiss nicht, unten auf "+ In Akte abheften" zu klicken.</div>)}
-          {versandPdfUrl && typ !== 'Ausgang' && (<div style={{ marginTop: '15px', padding: '10px', background: 'rgba(14, 165, 233, 0.1)', border: '1px dashed #0ea5e9', color: '#0ea5e9', borderRadius: '6px', fontSize: '13px', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '8px' }}><Icon name="check" size={16} /> Scan-PDF erfolgreich verknüpft! Bereit zum Abheften.</div>)}
+          {isAbheftenBlockedByVersand && (
+            <div style={{ marginTop: '15px', padding: '12px 14px', background: 'rgba(16, 185, 129, 0.12)', border: '1px solid #10b981', color: '#10b981', borderRadius: '6px', fontSize: '13px', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <Icon name="check" size={16} />
+              <span>
+                Versand{versandKanalLabel ? ` (${versandKanalLabel})` : ''} erfolgreich durchgeführt &amp; ordnungsgemäß in der Akte abgeheftet. Dieser Vorgang ist abgeschlossen – ein erneutes Abheften ist nicht erforderlich.
+              </span>
+            </div>
+          )}
+          {versandPdfUrl && !isConfirmedVersandPdf && !versandAbgeschlossen && typ !== 'Ausgang' && (
+            <div style={{ marginTop: '15px', padding: '10px', background: 'rgba(14, 165, 233, 0.1)', border: '1px dashed #0ea5e9', color: '#0ea5e9', borderRadius: '6px', fontSize: '13px', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <Icon name="check" size={16} /> Scan-PDF erfolgreich verknüpft! Bereit zum Abheften.
+            </div>
+          )}
         </div>
 
-        {/* --- ABSCHLUSS-BUTTON: IN AKTE ABHEFTEN --- */}
+        {/* --- ABSCHLUSS-BUTTON: IN AKTE ABHEFTEN (NACH VERSAND ODER BEI LEERER MASKE AUSGEGRAUT & GESPERRT) --- */}
         <div data-help="akten_manuell_upload_save" style={{ marginTop: '25px', width: '100%' }}>
           <button
             type="submit"
-            disabled={laedt}
+            disabled={isAbheftenDisabled}
             style={{
               padding: '15px',
-              background: theme.accent,
-              color: btnTextColor,
+              background: isAbheftenDisabled && !laedt ? theme.border : theme.accent,
+              color: isAbheftenDisabled && !laedt ? theme.textMuted : btnTextColor,
               border: 'none',
               borderRadius: '8px',
-              cursor: laedt ? 'wait' : 'pointer',
+              cursor: laedt ? 'wait' : isAbheftenDisabled ? 'not-allowed' : 'pointer',
               fontWeight: 'bold',
               width: '100%',
               fontSize: '16px',
-              opacity: laedt ? 0.75 : 1
+              opacity: laedt ? 0.75 : isAbheftenDisabled ? 0.55 : 1
             }}
+            title={
+              isAbheftenBlockedByVersand
+                ? 'Der Versand wurde bereits automatisch in der Akte abgeheftet. Erst bei einem neuen Vorgang wieder aktiv.'
+                : !hasSavableContent
+                  ? 'Erst ein Dokument, einen Scan oder Text laden, um in die Akte abzuheften.'
+                  : 'Vorgang manuell in der Akte abheften'
+            }
           >
-            {laedt ? 'Speichere Eintrag & Fallakte...' : '+ In Akte abheften'}
+            {laedt
+              ? 'Speichere Eintrag & Fallakte...'
+              : isAbheftenBlockedByVersand
+                ? '✓ Versand bereits in der Akte abgeheftet (Vorgang abgeschlossen)'
+                : !hasSavableContent
+                  ? '+ In Akte abheften (erst neuen Vorgang laden)'
+                  : '+ In Akte abheften'}
           </button>
         </div>
       </form>
