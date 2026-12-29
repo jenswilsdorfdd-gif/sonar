@@ -43,6 +43,121 @@ function buildSmartExcerptForIngestion(fullText, maxChars = 32000) {
   ].join('');
 }
 
+const MD_MATCH_STOPWORDS = new Set([
+  'schreiben',
+  'bescheid',
+  'betreff',
+  'geehrte',
+  'damen',
+  'herren',
+  'anlage',
+  'anlagen',
+  'unser',
+  'unsere',
+  'zeichen',
+  'aktenzeichen',
+  'steuernummer',
+  'datum',
+  'seite',
+  'sehr',
+  'ihrem',
+  'ihrer',
+  'ihren',
+  'ihres',
+  'gegen',
+  'wegen',
+  'durch',
+  'unter',
+  'ueber',
+  'diese',
+  'dieser',
+  'dieses',
+  'diesen',
+  'einen',
+  'einem',
+  'einer',
+  'eines',
+  'nicht',
+  'werden',
+  'wurde',
+  'wurden',
+  'bitte',
+  'freundlichen',
+  'gruessen',
+  'gruss',
+  'mitteilung',
+  'behoerde',
+  'finanzamt',
+  'dresden',
+  'sachsen',
+  'gmbh',
+  'euro',
+  'nach',
+  'fuer',
+  'oder',
+  'aber',
+  'auch',
+  'noch',
+  'sind',
+  'wird',
+  'kann',
+  'haben',
+  'hatte',
+  'dass',
+  'sich',
+  'hiermit',
+  'gemaess',
+  'eingang',
+  'ausgang',
+  'pruefen',
+  'post',
+  'email',
+  'telefax'
+]);
+
+// Extrahiert priorisierte Fachbegriffe & Jahreszahlen für die serverseitige .md-Volltext-RPC (match_akte_by_md_fulltext)
+function buildMdSearchTokensAndYears({ thema = '', aktion = '', briefEntwurf = '', rawText = '' }) {
+  const prioritySource = `${thema || ''} ${aktion || ''} ${briefEntwurf || ''}`;
+  const fullSource = `${prioritySource} ${String(rawText || '').slice(0, 10000)}`;
+
+  const norm = (s) =>
+    String(s || '')
+      .toLowerCase()
+      .replace(/ä/g, 'ae')
+      .replace(/ö/g, 'oe')
+      .replace(/ü/g, 'ue')
+      .replace(/ß/g, 'ss')
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const tokens = [];
+  const seen = new Set();
+
+  const collectFrom = (txt, limit) => {
+    const n = norm(txt);
+    if (!n) return;
+    for (const w of n.split(' ')) {
+      if (w.length < 4 || MD_MATCH_STOPWORDS.has(w)) continue;
+      if (/^\d+$/.test(w)) continue; // Jahreszahlen werden separat in years übergeben
+      if (!seen.has(w)) {
+        seen.add(w);
+        tokens.push(w);
+        if (tokens.length >= limit) break;
+      }
+    }
+  };
+
+  // Zuerst Kernbegriffe aus Thema, Aktion & Zusammenfassung, danach Vertiefung aus dem .md-Volltext
+  collectFrom(prioritySource, 25);
+  collectFrom(rawText ? String(rawText).slice(0, 10000) : '', 45);
+
+  const yearMatches = fullSource.match(/\b(20[1-3]\d)\b/g) || [];
+  const years = Array.from(new Set(yearMatches));
+
+  return { tokens, years };
+}
+
 
 // Normalisiert sowohl das flache SONAR-Cockpit-JSON als auch verschachtelte Kanzlei-Skill-JSONs
 // (z. B. { akte: {...}, ausgang: {...}, fristen: [...] } oder { akte: {...}, eingang: {...} }).
@@ -230,6 +345,15 @@ export function useAktenScannerImport({
   gegnerPrompt,
   setGegnerPrompt
 }) {
+  const latestImportSeqRef = useRef(0);
+  const processedQueueIdsRef = useRef(new Set());
+  const aktenReadyRef = useRef(false);
+  useEffect(() => {
+    if ((Array.isArray(akten) && akten.length > 0) || (Array.isArray(mandanten) && mandanten.length > 0)) {
+      aktenReadyRef.current = true;
+    }
+  }, [akten, mandanten]);
+
   // --- INTELLIGENTE GEGNER-PRÜFUNG MIT MEHREREN VORSCHLÄGEN & ANSPRECHPARTNER-TIEFE ---
   const checkGegnerDiff = (neuName, neuFax, neuEmail, neuAnsprechpartner, neuTelefon) => {
     if (!neuName) return false;
@@ -415,12 +539,45 @@ export function useAktenScannerImport({
       const rawWiedervorlage = normalizeDateForInput(obj.wiedervorlage || obj.wv_intern || obj.wv || '');
       const parsedDocDatum = normalizeDateForInput(obj.datum || '') || new Date().toISOString().split('T')[0];
 
+      const importSeq = ++latestImportSeqRef.current;
+
       const fallbackBriefEntwurf = obj.brief_entwurf || obj.textentwurf || obj.nachricht || '';
-      const fallbackRawText = obj.raw_text || '';
+      let effectiveRawText =
+        obj.raw_text ||
+        obj.extracted_ocr_text ||
+        obj.volltext ||
+        obj.md_text ||
+        obj.ocr_auszug ||
+        '';
       const fallbackAktion = obj.aktion || obj.status || '';
       const fallbackKanal = obj.kanal || obj.versandweg || 'Post / Fax / E-Mail';
       const fallbackTyp = obj.typ || obj.dokumententyp || 'Eingang';
       const fallbackUnsereFirma = obj.unsere_firma || (obj.absender ? obj.absender.name : '') || '';
+      const incomingPdfUrl = obj.pdf_url || obj.dokument_url || '';
+
+      // Falls der Python-Scanner / Ingest-Worker nur die PDF-URL (ohne kompletten raw_text) in import_queue gelegt hat:
+      // den zugehörigen .md-Zwilling aus dem Twin-Storage sofort nachladen, damit Volltext-Abgleich & War-Room 100 % Kontext haben!
+      const candidateMdUrl =
+        obj.md_url ||
+        obj.twin_md_url ||
+        (incomingPdfUrl && /\.pdf(\?.*)?$/i.test(incomingPdfUrl)
+          ? incomingPdfUrl.replace(/\.pdf(\?.*)?$/i, '.md')
+          : '');
+
+      if ((!effectiveRawText || effectiveRawText.trim().length < 150) && candidateMdUrl) {
+        try {
+          const mdResp = await fetch(candidateMdUrl);
+          if (mdResp.ok) {
+            const fetchedMd = await mdResp.text();
+            if (fetchedMd && fetchedMd.trim().length > effectiveRawText.trim().length) {
+              effectiveRawText = fetchedMd.trim();
+            }
+          }
+        } catch (_mdFetchErr) {
+          // Stilles Fallback auf mitgelieferte JSON-Felder
+        }
+        if (importSeq !== latestImportSeqRef.current) return null;
+      }
 
       if (fallbackUnserZeichen) setUnserZeichen(fallbackUnserZeichen);
       setAktenzeichen(fallbackAktenzeichen);
@@ -432,7 +589,7 @@ export function useAktenScannerImport({
       setGegnerEmail(fallbackGegnerEmail);
 
       const aktionLower = fallbackAktion.toLowerCase();
-      const rawLower = fallbackRawText.toLowerCase();
+      const rawLower = effectiveRawText.toLowerCase();
       const hasExplicitAuthorityDeadlineInText =
         rawLower.includes('frist') ||
         rawLower.includes('innerhalb von') ||
@@ -460,15 +617,15 @@ export function useAktenScannerImport({
       }
 
       setBriefEntwurf(fallbackBriefEntwurf);
-      setRawText(fallbackRawText);
+      setRawText(effectiveRawText);
       setAktion(fallbackAktion);
       setKanal(fallbackKanal);
       setTyp(fallbackTyp);
       setDatum(parsedDocDatum);
       setFaxZhd(fallbackGegnerAnsprechpartner);
 
-      if (obj.pdf_url) {
-        setVersandPdfUrl(obj.pdf_url);
+      if (incomingPdfUrl) {
+        setVersandPdfUrl(incomingPdfUrl);
       }
 
       const promptNeeded = checkGegnerDiff(
@@ -482,62 +639,176 @@ export function useAktenScannerImport({
         setGegnerPrompt(null);
       }
 
-      // Mehrstufige Bestandsakten-Erkennung (inkl. Duplikat-Sicherung bei doppelt vergebenen Alt-Nummern)
-      const matchResult = findBestMatchingAkteInList(
+      // STUFE A: Schneller lokaler Bestandsakten-Abgleich (jetzt inkl. Ansprechpartner & vollem .md-OCR-Text)
+      const localMatchResult = findBestMatchingAkteInList(
         akten,
         fallbackUnserZeichen,
         fallbackAktenzeichen,
         fallbackGegnerName,
         fallbackUnsereFirma,
         fallbackThema,
-        fallbackBriefEntwurf
+        fallbackBriefEntwurf,
+        fallbackGegnerAnsprechpartner,
+        effectiveRawText
       );
 
-      if (matchResult && matchResult.akte) {
-        const matchedAkte = matchResult.akte;
-        setModus('bestehend');
-        setSelectedAkteId(matchedAkte.id);
+      // STUFE B: Serverseitiger .md-Volltext-Abgleich gegen alle vorhandenen .md-Zwillinge
+      // (akte_document_chunks, wissensdatenbank, Fallakte.md & akten_historie)
+      let mdRpcMatch = null;
+      const isExplicitUzMatch = Boolean(
+        localMatchResult?.akte && String(localMatchResult.reason || '').startsWith('Unser Zeichen')
+      );
 
-        if (!fallbackUnserZeichen && matchedAkte.unser_zeichen) setUnserZeichen(matchedAkte.unser_zeichen);
-        if (!fallbackAktenzeichen && matchedAkte.aktenzeichen) setAktenzeichen(matchedAkte.aktenzeichen);
-        if (!fallbackUnsereFirma && matchedAkte.unsere_firma) setUnsereFirma(matchedAkte.unsere_firma);
-        if (!fallbackGegnerEmail && matchedAkte.gegner_email) setGegnerEmail(matchedAkte.gegner_email);
-        if (!fallbackGegnerTelefon && matchedAkte.gegner_telefon) {
-          setGegnerTelefon(formatRufnummer(matchedAkte.gegner_telefon));
+      if (session?.user?.id && !isExplicitUzMatch) {
+        const { tokens: mdSearchTokens, years: mdSearchYears } = buildMdSearchTokensAndYears({
+          thema: fallbackThema,
+          aktion: fallbackAktion,
+          briefEntwurf: fallbackBriefEntwurf,
+          rawText: effectiveRawText
+        });
+
+        if (
+          mdSearchTokens.length > 0 ||
+          fallbackAktenzeichen.trim().length >= 5 ||
+          fallbackUnserZeichen.trim().length >= 4
+        ) {
+          try {
+            const { data: rpcRows, error: rpcErr } = await supabase.rpc('match_akte_by_md_fulltext', {
+              p_tokens: mdSearchTokens,
+              p_aktenzeichen: fallbackAktenzeichen || '',
+              p_unser_zeichen: fallbackUnserZeichen || '',
+              p_gegner: fallbackGegnerName || '',
+              p_firma: fallbackUnsereFirma || '',
+              p_ansprechpartner: fallbackGegnerAnsprechpartner || '',
+              p_years: mdSearchYears,
+              p_raw_excerpt: String(effectiveRawText || fallbackBriefEntwurf || '').slice(0, 12000)
+            });
+
+            if (importSeq !== latestImportSeqRef.current) return null;
+
+            if (!rpcErr && Array.isArray(rpcRows) && rpcRows.length > 0 && rpcRows[0]?.akte_id) {
+              mdRpcMatch = rpcRows[0];
+            }
+          } catch (mdRpcErr) {
+            console.warn('Hinweis beim .md-Volltext-Abgleich (match_akte_by_md_fulltext):', mdRpcErr);
+          }
+        }
+      }
+
+      // Ergebnisse aus lokalem Abgleich & .md-Volltext-RPC zusammenführen
+      let finalMatchedAkte = localMatchResult?.akte || null;
+      let finalMatchReason = localMatchResult?.reason || '';
+
+      if (mdRpcMatch?.akte_id) {
+        let rpcAkteObj =
+          (Array.isArray(akten) ? akten : []).find((a) => String(a.id) === String(mdRpcMatch.akte_id)) || null;
+
+        // Falls akten beim App-Start noch im Hintergrund lädt, getroffene Bestandsakte direkt aus Supabase nachladen
+        if (!rpcAkteObj) {
+          try {
+            const { data: fetchedAkte } = await supabase
+              .from('akten')
+              .select('*, akten_historie (*)')
+              .eq('id', mdRpcMatch.akte_id)
+              .eq('user_id', session.user.id)
+              .maybeSingle();
+            if (importSeq !== latestImportSeqRef.current) return null;
+            if (fetchedAkte) {
+              rpcAkteObj = fetchedAkte;
+            }
+          } catch (_fetchAkteErr) {}
         }
 
-        if (!fallbackGegnerFax && matchedAkte.gegner_name) {
-          const crmGegner = gegnerListe.find((g) => fuzzyMatch(g.name, matchedAkte.gegner_name));
+        if (rpcAkteObj) {
+          const sameAkte = finalMatchedAkte && String(finalMatchedAkte.id) === String(rpcAkteObj.id);
+          const rpcScore = Number(mdRpcMatch.match_score || 0);
+
+          if (!finalMatchedAkte || sameAkte || rpcScore >= 85) {
+            finalMatchedAkte = rpcAkteObj;
+            finalMatchReason = mdRpcMatch.matched_md_name
+              ? `${mdRpcMatch.match_reason || '.md-Volltext'} – Treffer in ${mdRpcMatch.matched_md_name}`
+              : mdRpcMatch.match_reason || '.md-Volltext-Abgleich';
+          }
+        }
+      }
+
+      let matchedSummaryToast = '';
+
+      if (finalMatchedAkte) {
+        setModus('bestehend');
+        setSelectedAkteId(finalMatchedAkte.id);
+
+        if (!fallbackUnserZeichen && finalMatchedAkte.unser_zeichen) {
+          setUnserZeichen(finalMatchedAkte.unser_zeichen);
+        }
+        if (!fallbackAktenzeichen && finalMatchedAkte.aktenzeichen) {
+          setAktenzeichen(finalMatchedAkte.aktenzeichen);
+        }
+        if (!fallbackUnsereFirma && finalMatchedAkte.unsere_firma) {
+          setUnsereFirma(finalMatchedAkte.unsere_firma);
+        }
+        if (!fallbackGegnerEmail && finalMatchedAkte.gegner_email) {
+          setGegnerEmail(finalMatchedAkte.gegner_email);
+        }
+        if (!fallbackGegnerTelefon && finalMatchedAkte.gegner_telefon) {
+          setGegnerTelefon(formatRufnummer(finalMatchedAkte.gegner_telefon));
+        }
+
+        if (!fallbackGegnerFax && finalMatchedAkte.gegner_name) {
+          const crmGegner = gegnerListe.find((g) => fuzzyMatch(g.name, finalMatchedAkte.gegner_name));
           if (crmGegner && crmGegner.fax) setGegnerFax(formatRufnummer(crmGegner.fax));
         }
 
-        const autoBezugId = findSmartBezugInAkte(matchedAkte, obj);
-        if (autoBezugId) {
-          setBezugId(autoBezugId);
-          showToast(
-            `Bestandsakte [${matchedAkte.unser_zeichen || '---'}] (${matchResult.reason}) & Vorläufer-Vorgang automatisch verknüpft!`,
-            'success'
-          );
-        } else if (fallbackTyp !== 'Eingang' && matchedAkte.akten_historie && matchedAkte.akten_historie.length > 0) {
-          const sortedHist = [...matchedAkte.akten_historie].sort(
+        // Vorgänger-Schreiben (z. B. unseren Einspruch) exakt als Bezug ermitteln
+        const enrichedObjForBezug = {
+          ...obj,
+          raw_text: effectiveRawText
+        };
+
+        const rpcHistValid =
+          mdRpcMatch?.historie_id &&
+          String(mdRpcMatch.akte_id) === String(finalMatchedAkte.id) &&
+          Array.isArray(finalMatchedAkte.akten_historie) &&
+          finalMatchedAkte.akten_historie.some((h) => String(h.id) === String(mdRpcMatch.historie_id));
+
+        const localBezugId = findSmartBezugInAkte(finalMatchedAkte, enrichedObjForBezug);
+        let resolvedBezugId = rpcHistValid ? mdRpcMatch.historie_id : localBezugId;
+
+        // Sicherer Fallback: Bei Behörden-Antwort (Eingang) auf eine Akte mit offenem Wiedervorlage-Ausgang
+        // automatisch auf unseren letzten Ausgang beziehen (ohne fremde behördliche Eingangsfristen anzutasten!)
+        if (!resolvedBezugId && Array.isArray(finalMatchedAkte.akten_historie) && finalMatchedAkte.akten_historie.length > 0) {
+          const sortedHist = [...finalMatchedAkte.akten_historie].sort(
             (a, b) => new Date(b.datum || 0) - new Date(a.datum || 0)
           );
-          const latestEingang = sortedHist.find((h) => h.typ === 'Eingang') || sortedHist[0];
-          if (latestEingang) {
-            setBezugId(latestEingang.id);
-            showToast(
-              `Bestandsakte [${matchedAkte.unser_zeichen || '---'}] erkannt & auf letzten Vorgang bezogen!`,
-              'success'
-            );
+          if (fallbackTyp === 'Eingang') {
+            const openOutgoing = sortedHist.find((h) => h.typ === 'Ausgang' && h.wiedervorlage && !h.frist_extern);
+            if (openOutgoing) {
+              resolvedBezugId = openOutgoing.id;
+            }
           } else {
-            setBezugId('');
+            const latestEingang = sortedHist.find((h) => h.typ === 'Eingang') || sortedHist[0];
+            if (latestEingang) {
+              resolvedBezugId = latestEingang.id;
+            }
           }
+        }
+
+        if (resolvedBezugId) {
+          setBezugId(resolvedBezugId);
+          const bezugRow = (finalMatchedAkte.akten_historie || []).find(
+            (h) => String(h.id) === String(resolvedBezugId)
+          );
+          const bezugLabel =
+            (rpcHistValid && mdRpcMatch?.matched_aktion) ||
+            bezugRow?.aktion ||
+            bezugRow?.typ ||
+            'Vorläufer-Schreiben';
+          matchedSummaryToast = `Bestandsakte [${finalMatchedAkte.unser_zeichen || '---'}] über .md-Abgleich erkannt & mit Vorgänger „${bezugLabel}“ verknüpft!`;
+          showToast(matchedSummaryToast, 'success');
         } else {
           setBezugId('');
-          showToast(
-            `Bestandsakte [${matchedAkte.unser_zeichen || '---'}] (${matchResult.reason}) automatisch ausgewählt!`,
-            'success'
-          );
+          matchedSummaryToast = `Bestandsakte [${finalMatchedAkte.unser_zeichen || '---'}] (${finalMatchReason}) automatisch ausgewählt!`;
+          showToast(matchedSummaryToast, 'success');
         }
       } else {
         setModus('neu');
@@ -545,8 +816,9 @@ export function useAktenScannerImport({
         setBezugId('');
       }
 
-      // Intelligente Tresor-Prüfung (strikt ohne Gegner-Ansprechpartner-Fallback)
-      if (fallbackUnsereFirma) {
+      // Intelligente Tresor-Prüfung (strikt ohne Gegner-Ansprechpartner-Fallback; kein unnötiges Banner bei bereits erkannter Bestandsakte)
+      const effectiveFirmaForTresor = fallbackUnsereFirma || finalMatchedAkte?.unsere_firma || '';
+      if (effectiveFirmaForTresor) {
         const rawOwnAp =
           cleanVal(obj.unser_ansprechpartner) ||
           (obj.absender ? cleanVal(obj.absender.ansprechpartner || obj.absender.name) : '') ||
@@ -563,14 +835,17 @@ export function useAktenScannerImport({
           (obj.absender ? `${obj.absender.strasse || ''}, ${obj.absender.plz_ort || ''}` : '') ||
           '';
 
-        const fuzzyMandanten = mandanten.filter((m) => fuzzyMatch(m.firmenname, fallbackUnsereFirma));
+        const fuzzyMandanten = mandanten.filter((m) => fuzzyMatch(m.firmenname, effectiveFirmaForTresor));
 
-        setUnsereFirma(fallbackUnsereFirma);
+        setUnsereFirma(effectiveFirmaForTresor);
         setUnserAnsprechpartner(parsedAnsprechpartner);
         setUnserTelefon(parsedTelefon);
         setUnserEmail(parsedEmail);
 
-        if (fuzzyMandanten.length === 1 && cleanOrgName(fuzzyMandanten[0].firmenname) === cleanOrgName(fallbackUnsereFirma)) {
+        if (
+          fuzzyMandanten.length === 1 &&
+          (cleanOrgName(fuzzyMandanten[0].firmenname) === cleanOrgName(effectiveFirmaForTresor) || Boolean(finalMatchedAkte))
+        ) {
           setUnsereFirma(fuzzyMandanten[0].firmenname);
           setUnserAnsprechpartner(
             parsedAnsprechpartner ||
@@ -583,12 +858,12 @@ export function useAktenScannerImport({
           setUnserTelefon(parsedTelefon || cleanVal(fuzzyMandanten[0].telefon) || '');
           setUnserEmail(parsedEmail || cleanVal(fuzzyMandanten[0].email) || '');
           setTresorPrompt(null);
-        } else {
+        } else if (!finalMatchedAkte) {
           setTresorPrompt({
             typ: 'auswahl',
             obj: {
               ...obj,
-              unsere_firma: fallbackUnsereFirma,
+              unsere_firma: effectiveFirmaForTresor,
               unser_ansprechpartner: parsedAnsprechpartner,
               unser_telefon: parsedTelefon,
               unser_email: parsedEmail,
@@ -596,8 +871,15 @@ export function useAktenScannerImport({
             },
             vorschlaege: fuzzyMandanten
           });
+        } else {
+          setTresorPrompt(null);
         }
       }
+
+      return {
+        matchedAkte: finalMatchedAkte,
+        matchedSummaryToast
+      };
     } catch (err) {
       console.error('JSON Error:', err);
     }
@@ -843,10 +1125,11 @@ export function useAktenScannerImport({
       }
 
       const finalJsonString = JSON.stringify(parsedData);
+      let importResult = null;
       if (handleJsonImportRef.current) {
-        handleJsonImportRef.current({ target: { value: finalJsonString } });
+        importResult = await handleJsonImportRef.current({ target: { value: finalJsonString } });
       } else {
-        handleJsonImport({ target: { value: finalJsonString } });
+        importResult = await handleJsonImport({ target: { value: finalJsonString } });
       }
 
       const remainingFiles = targetList.filter((f) => f !== primaryFile);
@@ -856,7 +1139,9 @@ export function useAktenScannerImport({
       }
 
       showToast(
-        `Web-Scan datenschutzkonform abgeschlossen!\nTwin-Storage angelegt: ${finalPdfName}\nAlle Felder wurden automatisch befüllt.`,
+        importResult?.matchedSummaryToast
+          ? `Web-Scan abgeschlossen (${finalPdfName})!\n${importResult.matchedSummaryToast}`
+          : `Web-Scan datenschutzkonform abgeschlossen!\nTwin-Storage angelegt: ${finalPdfName}\nAlle Felder wurden automatisch befüllt.`,
         'success'
       );
     } catch (err) {
@@ -1113,6 +1398,38 @@ export function useAktenScannerImport({
   useEffect(() => {
     if (!session?.user?.id) return;
 
+    const processQueueRecord = async (record, fallbackToastLabel) => {
+      if (!record || !record.id) return;
+      const recKey = String(record.id);
+      if (processedQueueIdsRef.current.has(recKey)) return;
+      processedQueueIdsRef.current.add(recKey);
+
+      try {
+        // Beim Kaltstart kurz warten, falls Bestandsakten & Mandanten gerade noch geladen werden
+        if (!aktenReadyRef.current) {
+          await new Promise((resolve) => setTimeout(resolve, 650));
+        }
+
+        if (record.payload) {
+          const jsonString = JSON.stringify(record.payload);
+          let importResult = null;
+          if (handleJsonImportRef.current) {
+            importResult = await handleJsonImportRef.current({ target: { value: jsonString } });
+          }
+          showToast(
+            importResult?.matchedSummaryToast
+              ? `${fallbackToastLabel}\n${importResult.matchedSummaryToast}`
+              : fallbackToastLabel,
+            'success'
+          );
+        }
+        await supabase.from('import_queue').delete().eq('id', record.id);
+      } catch (qErr) {
+        processedQueueIdsRef.current.delete(recKey);
+        console.error('Fehler beim Verarbeiten von import_queue:', qErr);
+      }
+    };
+
     const fetchMissedImports = async () => {
       const { data, error } = await supabase
         .from('import_queue')
@@ -1122,14 +1439,7 @@ export function useAktenScannerImport({
 
       if (!error && data && data.length > 0) {
         for (const record of data) {
-          if (record.payload) {
-            const jsonString = JSON.stringify(record.payload);
-            if (handleJsonImportRef.current) {
-              handleJsonImportRef.current({ target: { value: jsonString } });
-            }
-            showToast('Verpassten Auto-Import nachgeladen!', 'success');
-            await supabase.from('import_queue').delete().eq('id', record.id);
-          }
+          await processQueueRecord(record, 'Verpassten Auto-Import nachgeladen!');
         }
       }
     };
@@ -1157,12 +1467,7 @@ export function useAktenScannerImport({
         async (payload) => {
           const newRecord = payload.new;
           if (newRecord && newRecord.payload) {
-            const jsonString = JSON.stringify(newRecord.payload);
-            if (handleJsonImportRef.current) {
-              handleJsonImportRef.current({ target: { value: jsonString } });
-            }
-            showToast('Auto-Import empfangen und eingefügt!', 'success');
-            await supabase.from('import_queue').delete().eq('id', newRecord.id);
+            await processQueueRecord(newRecord, 'Auto-Import empfangen!');
           }
         }
       )
