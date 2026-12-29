@@ -1,7 +1,8 @@
 // src/hooks/useAktenScannerImport.js
 // KAPSELT KI-WEB-SCANNER, MAGIC-/JSON-IMPORT, IMPORT_QUEUE-REALTIME & TRESOR-/GEGNER-CRM-ABGLEICH
 // 100 % verlustfreie Auslagerung aus AktenCockpit.jsx inkl. Fehler-/Kontingentschranke,
-// 32k-Kopf/Schluss-Textextraktion, kollisionssicherem Twin-Storage & Firmen-Slot-Prüfung (max_companies).
+// 32k-Kopf/Schluss-Textextraktion, kollisionssicherem Twin-Storage, Firmen-Slot-Prüfung (max_companies)
+// sowie Stufe 1.2f Akten-Hygiene-, Streitgegenstands- & Fristenschutz-Weiche (-U01).
 
 import { useEffect, useRef } from 'react';
 import { supabase } from '../supabaseClient';
@@ -142,6 +143,366 @@ const GERMAN_MONTH_MAP = {
   dezember: '12',
   dez: '12'
 };
+
+// Allgemeingültige, rechtsgebietsübergreifende Streitgegenstands-Kategorien (keine Einzelfall-Regeln!)
+// Deckt Steuer-, Sozial-/Abgaben-, Verwaltungs-, Versicherungs-, Miet-, Bau-, Arbeits-, Gesellschafts- & Zivilrecht ab.
+const GENERAL_SUBJECT_TAXONOMY = [
+  // Steuer- & Abgabenarten
+  { key: 'ust', label: 'Umsatzsteuer', rx: /\b(umsatzsteuer[a-zäöüß]*|ust[-\s]?(?:voranmeldung|bescheid|erklaerung|erklärung|pruefung|prüfung|sonderpruefung|sonderprüfung|20\d{2})|vorsteuer[a-zäöüß]*)\b/i },
+  { key: 'kst', label: 'Körperschaftsteuer', rx: /\b(koerperschaftsteuer[a-zäöüß]*|körperschaftsteuer[a-zäöüß]*|kst[-\s]?(?:bescheid|erklaerung|erklärung|20\d{2}))\b/i },
+  { key: 'gewst', label: 'Gewerbesteuer', rx: /\b(gewerbesteuer[a-zäöüß]*|gewst[-\s]?(?:messbescheid|meßbescheid|bescheid|erklaerung|erklärung|20\d{2}))\b/i },
+  { key: 'est', label: 'Einkommensteuer', rx: /\b(einkommensteuer[a-zäöüß]*|est[-\s]?(?:bescheid|erklaerung|erklärung|vorauszahlung|20\d{2}))\b/i },
+  { key: 'lst', label: 'Lohnsteuer', rx: /\b(lohnsteuer[a-zäöüß]*|lst[-\s]?(?:anmeldung|aussenpruefung|außenprüfung|haftung|20\d{2}))\b/i },
+  { key: 'kapest', label: 'Kapitalertragsteuer', rx: /\b(kapitalertragsteuer[a-zäöüß]*|kapest)\b/i },
+  { key: 'grst', label: 'Grundsteuer / Grunderwerbsteuer', rx: /\b(grundsteuer[a-zäöüß]*|grunderwerbsteuer[a-zäöüß]*)\b/i },
+  { key: 'kfzst', label: 'Kraftfahrzeugsteuer', rx: /\b(kraftfahrzeugsteuer[a-zäöüß]*|kfz[-\s]?steuer)\b/i },
+  { key: 'bp', label: 'Betriebsprüfung / Außenprüfung', rx: /\b(betriebspruefung[a-zäöüß]*|betriebsprüfung[a-zäöüß]*|aussenpruefung[a-zäöüß]*|außenprüfung[a-zäöüß]*|pruefungsanordnung|prüfungsanordnung)\b/i },
+  { key: 'vollstreckung', label: 'Vollstreckung / Pfändung', rx: /\b(vollstreckungsank[üu]ndigung|pf[äa]ndungs[-\s]?und\s*[üu]berweisungsbeschluss|konto[-\s]?pf[äa]ndung|zwangsvollstreckung|gerichtsvollzieher)\b/i },
+  // Sozialversicherung, Beiträge & Kammerabgaben
+  { key: 'sv_beitrag', label: 'Sozialversicherungs- / Krankenkassenbeiträge', rx: /\b(gesamtsozialversicherungsbeitr[äa]g[a-z]*|beitragsbescheid|beitragsnachweis|betriebspr[üu]fung\s+rentenversicherung|umlage\s+u[12])\b/i },
+  { key: 'bg_unfall', label: 'Berufsgenossenschaft / Unfallversicherung', rx: /\b(berufsgenossenschaft[a-z]*|gefahrtarif[a-z]*|entgeltnachweis|unfallversicherung[a-z]*)\b/i },
+  { key: 'kammer_rundfunk', label: 'Kammer- / Rundfunkbeitrag', rx: /\b(ihk[-\s]?beitrag|handwerkskammer[-\s]?beitrag|rundfunkbeitrag[a-z]*)\b/i },
+  // Miet-, Immobilien- & Nachbarrecht
+  { key: 'betriebskosten', label: 'Betriebs- / Nebenkostenabrechnung', rx: /\b(betriebskostenabrechnung[a-z]*|nebenkostenabrechnung[a-z]*|heizkostenabrechnung[a-z]*)\b/i },
+  { key: 'mieterhoehung', label: 'Mieterhöhung / Mietanpassung', rx: /\b(mieterh[öo]hung[a-z]*|indexmiete[a-z]*|staffelmiete[a-z]*|orts[üu]bliche\s+vergleichsmiete)\b/i },
+  { key: 'mietmaengel', label: 'Mietmängel / Mietminderung', rx: /\b(mietminderung[a-z]*|mietmangel|mietm[äa]ngel|m[äa]ngelanzeige)\b/i },
+  { key: 'kuendigung_raeumung', label: 'Kündigung / Räumung', rx: /\b(r[äa]umungsklage|mietk[üu]ndigung|fristlose\s+k[üu]ndigung|ordentliche\s+k[üu]ndigung)\b/i },
+  // Arbeitsrecht
+  { key: 'arbeits_kuendigung', label: 'Arbeitsrechtliche Kündigung / Kündigungsschutz', rx: /\b(k[üu]ndigungsschutzklage|arbeitsgericht[a-z]*|abmahnung|aufhebungsvertrag|arbeitszeugnis)\b/i },
+  { key: 'lohn_gehalt', label: 'Vergütung / Lohn- & Gehaltsansprüche', rx: /\b(lohnabrechnung|gehaltsabrechnung|[üu]berstundenverg[üu]tung|urlaubsabgeltung)\b/i },
+  // Bau-, Werk- & Kaufvertragsrecht
+  { key: 'bau_werk_mangel', label: 'Baumängel / Gewährleistung / Abnahme', rx: /\b(baum[äa]ngel|gew[äa]hrleistung[a-z]*|m[äa]ngelr[üu]ge|abnahmeprotokoll|selbst[äa]ndiges\s+beweisverfahren|vob\/b)\b/i },
+  { key: 'schlussrechnung_nachtrag', label: 'Abschlags- / Schlussrechnung / Nachtrag', rx: /\b(schlussrechnung[a-z]*|abschlagsrechnung[a-z]*|nachtragsangebot|werklohnforderung)\b/i },
+  // Versicherungs-, Verkehrs- & Schadensrecht
+  { key: 'versicherung_schaden', label: 'Versicherungsschaden / Deckung', rx: /\b(schadennummer|schadensmeldung|deckungszusage|deckungsablehnung|versicherungsschein|haftpflichtschaden|kaskoschaden)\b/i },
+  { key: 'owig_bussgeld', label: 'Bußgeld- / Ordnungswidrigkeitenverfahren', rx: /\b(bussgeldbescheid|bußgeldbescheid|anh[öo]rungsbogen|ordnungswidrigkeit[a-z]*|verwarnungsgeld)\b/i },
+  // Bank-, Kredit-, Datenschutz-, Gewerbe- & Markenrecht
+  { key: 'darlehen_bank', label: 'Darlehen / Kredit / Bürgschaft', rx: /\b(darlehensvertrag|kreditk[üu]ndigung|vorf[äa]lligkeitsentsch[äa]digung|b[üu]rgschaft[a-z]*)\b/i },
+  { key: 'ip_uwg_dsgvo', label: 'Wettbewerbs- / Marken- / Datenschutzrecht', rx: /\b(unterlassungserkl[äa]rung|wettbewerbsverstoss|wettbewerbsverstoß|markenverletzung|auskunftsanspruch\s+art\.\s*15|dsgvo)\b/i },
+  { key: 'gesellschaft_register', label: 'Gesellschafts- / Handelsregisterrecht', rx: /\b(handelsregister[a-z]*|gesellschafterbeschluss|kaduzierung[a-z]*|stammkapital|jahresabschluss)\b/i },
+  { key: 'foerder_zuwendung', label: 'Fördermittel / Zuwendungsbescheid', rx: /\b(zuwendungsbescheid|verwendungsnachweis|r[üu]ckforderungsbescheid|bafa|sab|kfw)\b/i }
+];
+
+function extractSubjectCategories(text) {
+  const src = String(text || '');
+  if (!src.trim()) return [];
+  const found = [];
+  for (const item of GENERAL_SUBJECT_TAXONOMY) {
+    if (item.rx.test(src)) {
+      found.push(item);
+    }
+  }
+  return found;
+}
+
+// Extrahiert explizit genannte Veranlagungs-, Abrechnungs- oder Beitragszeiträume (Jahre 2015–2035)
+function extractSubjectPeriodYears(primaryText, rawTextExcerpt = '') {
+  const years = new Set();
+  const p = String(primaryText || '');
+
+  // Im Betreff / Thema genannte Jahreszahlen sind fast immer der relevante Veranlagungs-/Abrechnungszeitraum
+  const topicMatches = p.match(/\b(201[5-9]|202\d|203[0-5])\b/g) || [];
+  topicMatches.forEach((y) => years.add(y));
+
+  // Im Volltext nur kontextgebundene Zeitraum-Jahre ziehen (nicht das bloße Briefdatum!)
+  const ctxSrc = String(rawTextExcerpt || '').slice(0, 6000);
+  const periodRx =
+    /\b(?:veranlagungszeitraum|kalenderjahr|abrechnungszeitraum|abrechnungsjahr|wirtschaftsjahr|beitragsjahr|steuerjahr|pr[üu]fungszeitraum|f[üu]r\s+das\s+jahr|bescheid\s+f[üu]r|abrechnung\s+f[üu]r)\s+(201[5-9]|202\d|203[0-5])\b/gi;
+  let m;
+  while ((m = periodRx.exec(ctxSrc)) !== null) {
+    years.add(m[1]);
+  }
+  return Array.from(years).sort();
+}
+
+// Entfernt ein vorhandenes -U01..-U9999 Suffix, um das Stammakten-Zeichen sauber zu bestimmen
+function stripUnterakteSuffixLocal(zeichen) {
+  return String(zeichen || '')
+    .trim()
+    .replace(/-[uU]\d{1,4}$/, '');
+}
+
+// Berechnet im Frontend als schnellen Fallback das nächste freie -Uxx-Zeichen, falls der RPC-Snapshot nicht erreichbar wäre
+function computeFallbackNextUnterakteZeichen(targetAkte, allAkten = []) {
+  const baseZeichen =
+    stripUnterakteSuffixLocal(targetAkte?.unser_zeichen) ||
+    `AKTE-${String(targetAkte?.id || '').slice(0, 8)}`;
+  const rootId = targetAkte?.parent_akte_id || targetAkte?.id || null;
+
+  let maxIdx = 0;
+  let existingCnt = 0;
+  (Array.isArray(allAkten) ? allAkten : []).forEach((a) => {
+    if (!a || a.is_demo_showcase) return;
+    if (rootId && String(a.id) === String(rootId)) return;
+    const uz = String(a.unser_zeichen || '').trim();
+    const isChildByParent = rootId && String(a.parent_akte_id || '') === String(rootId);
+    const isChildByPrefix =
+      /-[uU]\d{1,4}$/.test(uz) &&
+      stripUnterakteSuffixLocal(uz).toLowerCase() === baseZeichen.toLowerCase();
+
+    if (isChildByParent || isChildByPrefix) {
+      existingCnt += 1;
+      const m = uz.match(/-[uU](\d{1,4})$/);
+      if (m) {
+        const n = Number(m[1]);
+        if (Number.isFinite(n) && n > maxIdx) maxIdx = n;
+      }
+    }
+  });
+
+  const nextIdx = Math.max(maxIdx, existingCnt) + 1;
+  const suffix = `U${nextIdx < 100 ? String(nextIdx).padStart(2, '0') : String(nextIdx)}`;
+  return {
+    rootAkteId: rootId,
+    rootUnserZeichen: baseZeichen,
+    existingSubaktenCount: existingCnt,
+    nextSuffix: suffix,
+    nextUnserZeichen: `${baseZeichen}-${suffix}`
+  };
+}
+
+// Vergleicht externes Geschäfts-/Akten-/Schaden-/Vertragszeichen rechtsgebietsunabhängig
+// (ignoriert reine Behörden-Stellenzeichen bei identischem 11-stelligem Steuernummer-Stamm, erkennt aber echte abweichende Az./Vertrags-/Schadennummern)
+function detectExternalReferenceDivergence(existingAzRaw, incomingAzRaw) {
+  const ex = String(existingAzRaw || '').trim();
+  const inc = String(incomingAzRaw || '').trim();
+  if (!ex || !inc || ex.length < 4 || inc.length < 4) return null;
+
+  const normAz = (v) => v.toLowerCase().replace(/[\s\-_.:]+/g, '');
+  if (normAz(ex) === normAz(inc)) return null;
+  if (normAz(ex).includes(normAz(inc)) || normAz(inc).includes(normAz(ex))) return null;
+
+  const exStnr = extractSteuernummerStem(ex);
+  const incStnr = extractSteuernummerStem(inc);
+  if (exStnr && incStnr) {
+    if (exStnr === incStnr) {
+      // Gleiche Steuernummer (ggf. anderes Stellenzeichen): kein abweichendes Fremd-Aktenzeichen,
+      // hier entscheidet präzise die Steuerart-/Zeitraum-Prüfung!
+      return null;
+    }
+    return `Abweichende Steuernummer (${inc} statt ${ex})`;
+  }
+
+  return `Abweichendes Geschäfts-/Aktenzeichen (${inc} statt ${ex})`;
+}
+
+// STUFE 1.2f: Allgemeingültige Akten-Hygiene-, Streitgegenstands- & Fristenschutz-Bewertung
+function evaluateAkteHygieneAndSubjectWeiche({
+  matchedAkte,
+  hygieneSnapshot,
+  allAkten = [],
+  incomingThema = '',
+  incomingAktion = '',
+  incomingAktenzeichen = '',
+  incomingBriefEntwurf = '',
+  incomingRawText = '',
+  incomingTyp = 'Eingang',
+  hasDirectReferenceToMatchedStep = false,
+  isExplicitUnserZeichenMatch = false
+}) {
+  if (!matchedAkte || matchedAkte.is_demo_showcase) return null;
+
+  const fallbackNext = computeFallbackNextUnterakteZeichen(matchedAkte, allAkten);
+  const rootAkteId = hygieneSnapshot?.root_akte_id || fallbackNext.rootAkteId;
+  const rootUnserZeichen = hygieneSnapshot?.root_unser_zeichen || fallbackNext.rootUnserZeichen;
+  const nextUnterakteZeichen = hygieneSnapshot?.next_unterakte_zeichen || fallbackNext.nextUnserZeichen;
+  const nextUnterakteSuffix = hygieneSnapshot?.next_unterakte_suffix || fallbackNext.nextSuffix;
+  const existingSubaktenCount = Number(
+    hygieneSnapshot?.existing_subakten_count ?? fallbackNext.existingSubaktenCount ?? 0
+  );
+
+  const localHist = Array.isArray(matchedAkte.akten_historie) ? matchedAkte.akten_historie : [];
+  const vorgaengeCount = Number(hygieneSnapshot?.vorgaenge_count ?? localHist.length ?? 0);
+  const umfangAb12 = Boolean(hygieneSnapshot?.umfang_warnung_ab_12 || vorgaengeCount >= 12);
+  const sammelBetreffIndiz = Boolean(
+    hygieneSnapshot?.sammel_betreff_indiz ||
+      String(matchedAkte.thema || '').trim().length <= 12 ||
+      /^(allgemein|schriftverkehr|korrespondenz|laufend|diverse|sammelakte|finanzamt|steuern|krankenkasse|versicherung|bank|vermieter|behörde)\b/i.test(
+        String(matchedAkte.thema || '').trim()
+      )
+  );
+
+  const snapshotOpenFristen = Array.isArray(hygieneSnapshot?.offene_fristen)
+    ? hygieneSnapshot.offene_fristen
+    : localHist
+        .filter((h) => Boolean(h?.frist_extern) && matchedAkte.status !== 'Erledigt')
+        .map((h) => ({
+          historie_id: h.id,
+          frist_extern: h.frist_extern,
+          aktion: h.aktion || '',
+          typ: h.typ || 'Eingang'
+        }));
+  const offeneFristenCount = Number(hygieneSnapshot?.offene_fristen_count ?? snapshotOpenFristen.length ?? 0);
+  const naechsteOffeneFrist =
+    hygieneSnapshot?.naechste_offene_frist || snapshotOpenFristen[0]?.frist_extern || null;
+
+  // 1. Streitgegenstand der Bestandsakte (Thema + jüngste 4 Vorgangs-Betreffs) vs. neues Dokument vergleichen
+  const recentAkteSummary = [
+    matchedAkte.thema || '',
+    ...localHist.slice(0, 4).map((h) => h?.aktion || '')
+  ].join(' | ');
+  const incomingPrimaryText = `${incomingThema || ''} | ${incomingAktion || ''}`;
+  const incomingExtendedText = `${incomingPrimaryText}\n${String(incomingBriefEntwurf || '').slice(0, 1500)}\n${String(
+    incomingRawText || ''
+  ).slice(0, 4500)}`;
+
+  const existingCats = extractSubjectCategories(recentAkteSummary);
+  const incomingPrimaryCats = extractSubjectCategories(incomingPrimaryText);
+  const incomingCats =
+    incomingPrimaryCats.length > 0 ? incomingPrimaryCats : extractSubjectCategories(incomingExtendedText);
+
+  let hasSubjectDivergence = false;
+  let subjectDivergenceReason = '';
+
+  if (existingCats.length > 0 && incomingCats.length > 0) {
+    const existingKeys = new Set(existingCats.map((c) => c.key));
+    const hasOverlap = incomingCats.some((c) => existingKeys.has(c.key));
+    // Wenn die Bestandsakte klar einem bestimmten Gegenstand gewidmet ist (<= 2 Kategorien) und der neue Eingang einen anderen Gegenstand betrifft:
+    if (!hasOverlap && existingCats.length <= 2) {
+      hasSubjectDivergence = true;
+      subjectDivergenceReason = `Neuer Streitgegenstand erkannt (${incomingCats
+        .map((c) => c.label)
+        .slice(0, 2)
+        .join(' / ')} statt bisher ${existingCats
+        .map((c) => c.label)
+        .slice(0, 2)
+        .join(' / ')})`;
+    }
+  }
+
+  // 2. Abweichender Veranlagungs- / Abrechnungszeitraum (z. B. 2024 vs. 2023)
+  const existingYears = extractSubjectPeriodYears(matchedAkte.thema || '');
+  const incomingYears = extractSubjectPeriodYears(incomingThema || '', incomingRawText || incomingBriefEntwurf || '');
+  let hasPeriodDivergence = false;
+  let periodDivergenceReason = '';
+
+  if (existingYears.length > 0 && incomingYears.length > 0) {
+    const exYearSet = new Set(existingYears);
+    const sharesYear = incomingYears.some((y) => exYearSet.has(y));
+    if (!sharesYear) {
+      hasPeriodDivergence = true;
+      periodDivergenceReason = `Abweichender Zeitraum (${incomingYears.join(', ')} statt ${existingYears.join(', ')})`;
+    }
+  }
+
+  // 3. Abweichendes externes Akten-/Geschäfts-/Vertrags-/Schadenzeichen
+  const azDivergenceReason = detectExternalReferenceDivergence(
+    matchedAkte.aktenzeichen,
+    incomingAktenzeichen
+  );
+  const hasAzDivergence = Boolean(azDivergenceReason);
+
+  // 4. Prüfen, ob in der Aktenfamilie bereits eine exakt passende -Uxx-Unterakte für diesen neuen Gegenstand existiert!
+  const familyAkten = Array.isArray(hygieneSnapshot?.family_akten) ? hygieneSnapshot.family_akten : [];
+  let matchingSiblingSubakte = null;
+  if ((hasSubjectDivergence || hasPeriodDivergence || hasAzDivergence) && familyAkten.length > 1) {
+    matchingSiblingSubakte =
+      familyAkten.find((fam) => {
+        if (!fam || String(fam.id) === String(matchedAkte.id) || fam.status === 'Erledigt') return false;
+        const famCats = extractSubjectCategories(fam.thema || '');
+        const famYears = extractSubjectPeriodYears(fam.thema || '');
+        const catHit =
+          incomingCats.length > 0 &&
+          famCats.length > 0 &&
+          incomingCats.some((ic) => famCats.some((fc) => fc.key === ic.key));
+        const yearHit =
+          incomingYears.length === 0 ||
+          famYears.length === 0 ||
+          incomingYears.some((iy) => famYears.includes(iy));
+        const azHit =
+          incomingAktenzeichen &&
+          fam.aktenzeichen &&
+          !detectExternalReferenceDivergence(fam.aktenzeichen, incomingAktenzeichen);
+        return (catHit && yearHit) || Boolean(azHit);
+      }) || null;
+  }
+
+  // 5. Gründe & Fristenschutz-Logik bündeln
+  const reasons = [];
+  if (hasSubjectDivergence) reasons.push(subjectDivergenceReason);
+  if (hasPeriodDivergence) reasons.push(periodDivergenceReason);
+  if (hasAzDivergence) reasons.push(azDivergenceReason);
+  if (umfangAb12) {
+    reasons.push(
+      `Groß-/Sammelakte mit bereits ${vorgaengeCount} Vorgängen (ab 12 Vorgängen leidet die Einzel-Fristen- & Abschlussfähigkeit)`
+    );
+  } else if (sammelBetreffIndiz && vorgaengeCount >= 6 && !hasDirectReferenceToMatchedStep) {
+    reasons.push(`Allgemeiner Sammelbetreff („${matchedAkte.thema || 'Ohne Gegenstand'}“) bei Dauer-Kontakt`);
+  }
+
+  // Fristenschutz gegen blindes clearOldFristen:
+  // Wenn die Bestandsakte offene Behörden-/Gerichtsfristen führt UND entweder ein anderer Gegenstand/Zeitraum/Az.,
+  // eine Großakte (>= 12) oder ein neuer Eingang ohne direkten Rückbezug vorliegt, darf clearOldFristen NICHT still aktiv bleiben!
+  const hasForeignDeadlineCollisionRisk =
+    offeneFristenCount > 0 &&
+    (hasSubjectDivergence ||
+      hasPeriodDivergence ||
+      hasAzDivergence ||
+      umfangAb12 ||
+      (incomingTyp === 'Eingang' && !hasDirectReferenceToMatchedStep));
+
+  if (hasForeignDeadlineCollisionRisk) {
+    reasons.push(
+      `Fristenschutz: In [${matchedAkte.unser_zeichen || 'Bestandsakte'}] ${
+        offeneFristenCount === 1 ? 'läuft noch 1 offene Frist' : `laufen noch ${offeneFristenCount} offene Fristen`
+      }${naechsteOffeneFrist ? ` (nächste am ${new Date(naechsteOffeneFrist).toLocaleDateString('de-DE')})` : ''} – eine Trennung verhindert versehentliches Überschreiben`
+    );
+  }
+
+  // Fehlalarm-Schutz:
+  // Wenn der Nutzer explizit das eigene Zeichen im JSON übergeben hat UND weder Gegenstands-/Zeitraum-Abweichung noch Großakte (>= 12) vorliegt -> kein Banner.
+  // Ebenso kein Banner bei kompakter Einzelakte (< 12 Vorgänge), wenn derselbe Gegenstand fortgeführt wird und kein Fremdfristen-Konflikt besteht.
+  const hasHardTrigger =
+    hasSubjectDivergence ||
+    hasPeriodDivergence ||
+    hasAzDivergence ||
+    umfangAb12 ||
+    (sammelBetreffIndiz && vorgaengeCount >= 8 && !hasDirectReferenceToMatchedStep) ||
+    (offeneFristenCount > 0 && incomingTyp === 'Eingang' && !hasDirectReferenceToMatchedStep && vorgaengeCount >= 5);
+
+  if (!hasHardTrigger) {
+    return null;
+  }
+
+  if (isExplicitUnserZeichenMatch && !hasSubjectDivergence && !hasPeriodDivergence && !umfangAb12) {
+    return null;
+  }
+
+  // Vorgeschlagenes präzises Thema für die neue Unterakte (-U01) oder neue Hauptakte
+  const suggestedCleanThema =
+    String(incomingThema || '').trim() ||
+    (incomingCats.length > 0
+      ? `${incomingCats[0].label}${incomingYears.length > 0 ? ` ${incomingYears.join('/')}` : ''}`
+      : String(matchedAkte.thema || 'Neuer Einzelvorgang').trim());
+
+  return {
+    recommendedChoice: matchingSiblingSubakte ? 'bestehende_unterakte' : 'unterakte',
+    targetAkteId: matchedAkte.id,
+    targetUnserZeichen: matchedAkte.unser_zeichen || '',
+    targetThema: matchedAkte.thema || '',
+    targetAktenzeichen: matchedAkte.aktenzeichen || '',
+    rootAkteId,
+    rootUnserZeichen,
+    nextUnterakteZeichen,
+    nextUnterakteSuffix,
+    existingSubaktenCount,
+    vorgaengeCount,
+    umfangAb12,
+    sammelBetreffIndiz,
+    offeneFristenCount,
+    naechsteOffeneFrist,
+    offeneFristen: snapshotOpenFristen,
+    protectExistingDeadlines: hasForeignDeadlineCollisionRisk || offeneFristenCount > 0,
+    hasSubjectDivergence,
+    hasPeriodDivergence,
+    hasAzDivergence,
+    reasons,
+    suggestedThema: suggestedCleanThema,
+    suggestedAktenzeichen: incomingAktenzeichen || matchedAkte.aktenzeichen || '',
+    matchingSiblingSubakte,
+    familyAkten
+  };
+}
 
 function normForMdCompare(s) {
   return String(s || '')
@@ -628,7 +989,11 @@ export function useAktenScannerImport({
   tresorPrompt,
   setTresorPrompt,
   gegnerPrompt,
-  setGegnerPrompt
+  setGegnerPrompt,
+  // Stufe 1.2f: Optionale Setter für 3-Wege-Unterakten-Weiche (-U01), parent_akte_id & Fristenschutz
+  setParentAkteId,
+  setSubakteWeichePrompt,
+  setClearOldFristen
 }) {
   const latestImportSeqRef = useRef(0);
   const processedQueueIdsRef = useRef(new Set());
@@ -831,6 +1196,14 @@ export function useAktenScannerImport({
       const parsedDocDatum = normalizeDateForInput(obj.datum || '') || new Date().toISOString().split('T')[0];
 
       const importSeq = ++latestImportSeqRef.current;
+
+      // Vor jedem neuen Import eine evtl. alte Unterakten-Weiche & parent_akte_id sauber zurücksetzen
+      if (typeof setParentAkteId === 'function') {
+        setParentAkteId(null);
+      }
+      if (typeof setSubakteWeichePrompt === 'function') {
+        setSubakteWeichePrompt(null);
+      }
 
       const fallbackBriefEntwurf = obj.brief_entwurf || obj.textentwurf || obj.nachricht || '';
       let effectiveRawText =
@@ -1108,6 +1481,75 @@ export function useAktenScannerImport({
       }
 
       let matchedSummaryToast = '';
+      let hygieneRecommendation = null;
+
+      if (finalMatchedAkte) {
+        // Exaktes Vorgänger-Schreiben (z. B. unseren Einspruch vom 05.11.2026) als Bezug prüfen
+        const storageHistValid =
+          storageMdWinner?.chosenHist?.id &&
+          String(storageMdWinner.akte.id) === String(finalMatchedAkte.id);
+
+        const rpcHistValid =
+          mdRpcMatch?.historie_id &&
+          String(mdRpcMatch.akte_id) === String(finalMatchedAkte.id) &&
+          Array.isArray(finalMatchedAkte.akten_historie) &&
+          finalMatchedAkte.akten_historie.some((h) => String(h.id) === String(mdRpcMatch.historie_id));
+
+        const localBezugId = findSmartBezugInAkte(finalMatchedAkte, {
+          ...obj,
+          raw_text: effectiveRawText
+        });
+
+        const hasDirectStepReference = Boolean(
+          (storageHistValid && storageMdWinner?.anyDateHit) ||
+            rpcHistValid ||
+            localBezugId
+        );
+
+        // STUFE 1.2f: Serverseitigen Akten-Hygiene-Snapshot (Vorgangszahl, offene Fristen, -U01-Vorschlag & Aktenfamilie) abrufen
+        let hygieneSnapshot = null;
+        if (session?.user?.id && !finalMatchedAkte.is_demo_showcase) {
+          try {
+            const { data: snapData, error: snapErr } = await supabase.rpc('get_akte_hygiene_snapshot', {
+              p_akte_id: finalMatchedAkte.id
+            });
+            if (importSeq !== latestImportSeqRef.current) return null;
+            if (!snapErr && snapData && typeof snapData === 'object') {
+              hygieneSnapshot = snapData;
+            }
+          } catch (hygieneErr) {
+            console.warn('Hinweis bei get_akte_hygiene_snapshot (nutze lokalen Fallback):', hygieneErr);
+          }
+        }
+
+        hygieneRecommendation = evaluateAkteHygieneAndSubjectWeiche({
+          matchedAkte: finalMatchedAkte,
+          hygieneSnapshot,
+          allAkten: effectiveAktenList,
+          incomingThema: fallbackThema,
+          incomingAktion: fallbackAktion,
+          incomingAktenzeichen: fallbackAktenzeichen,
+          incomingBriefEntwurf: fallbackBriefEntwurf,
+          incomingRawText: effectiveRawText,
+          incomingTyp: fallbackTyp,
+          hasDirectReferenceToMatchedStep: hasDirectStepReference,
+          isExplicitUnserZeichenMatch: isExplicitUzMatch
+        });
+
+        // Falls in der Aktenfamilie bereits eine passende -Uxx-Unterakte für diesen neuen Streitgegenstand existiert,
+        // direkt diese spezifische Unterakte vorselektieren (keine Endlos-Unterakten für denselben Nebenvorgang!)
+        if (hygieneRecommendation?.matchingSiblingSubakte?.id) {
+          const siblingObj =
+            effectiveAktenList.find(
+              (a) => String(a.id) === String(hygieneRecommendation.matchingSiblingSubakte.id)
+            ) || null;
+          if (siblingObj) {
+            finalMatchedAkte = siblingObj;
+            finalMatchReason = `Passende Unterakte [${siblingObj.unser_zeichen}] erkannt`;
+            hygieneRecommendation = null;
+          }
+        }
+      }
 
       if (finalMatchedAkte) {
         setModus('bestehend');
@@ -1156,7 +1598,19 @@ export function useAktenScannerImport({
             ? mdRpcMatch.historie_id
             : localBezugId;
 
-        if (!resolvedBezugId && Array.isArray(finalMatchedAkte.akten_historie) && finalMatchedAkte.akten_historie.length > 0) {
+        // Bei erkanntem fremdem Streitgegenstand KEIN künstliches Fallback-Bezugsschreiben erzwingen
+        const hasSubjectOrPeriodSplit = Boolean(
+          hygieneRecommendation?.hasSubjectDivergence ||
+            hygieneRecommendation?.hasPeriodDivergence ||
+            hygieneRecommendation?.hasAzDivergence
+        );
+
+        if (
+          !resolvedBezugId &&
+          !hasSubjectOrPeriodSplit &&
+          Array.isArray(finalMatchedAkte.akten_historie) &&
+          finalMatchedAkte.akten_historie.length > 0
+        ) {
           const sortedHist = [...finalMatchedAkte.akten_historie].sort(
             (a, b) => new Date(b.datum || 0) - new Date(a.datum || 0)
           );
@@ -1173,7 +1627,26 @@ export function useAktenScannerImport({
           }
         }
 
-        if (resolvedBezugId) {
+        // STUFE 1.2f: Fristenschutz & 3-Wege-Unterakten-Empfehlung aktivieren (ohne Zwang!)
+        if (hygieneRecommendation) {
+          if (hygieneRecommendation.protectExistingDeadlines && typeof setClearOldFristen === 'function') {
+            // Schützt laufende Fremdfristen in der Bestandsakte sofort vor versehentlichem Löschen,
+            // selbst wenn sich der Nutzer für Weg 3 ("-> Trotzdem in bestehende Akte legen") entscheidet!
+            setClearOldFristen(false);
+          }
+
+          if (typeof setSubakteWeichePrompt === 'function') {
+            setSubakteWeichePrompt({
+              ...hygieneRecommendation,
+              activeChoice: 'bestehend',
+              originalMatchedBezugId: resolvedBezugId || ''
+            });
+          }
+        } else if (typeof setClearOldFristen === 'function') {
+          setClearOldFristen(true);
+        }
+
+        if (resolvedBezugId && !hasSubjectOrPeriodSplit) {
           setBezugId(resolvedBezugId);
           const bezugRow = (finalMatchedAkte.akten_historie || []).find(
             (h) => String(h.id) === String(resolvedBezugId)
@@ -1184,17 +1657,30 @@ export function useAktenScannerImport({
             (rpcHistValid && mdRpcMatch?.matched_aktion) ||
             bezugRow?.typ ||
             'Vorläufer-Schreiben';
-          matchedSummaryToast = `Bestandsakte [${finalMatchedAkte.unser_zeichen || '---'}] über .md-Abgleich erkannt & auf Vorgänger${bezugDatumDe ? ` vom ${bezugDatumDe}` : ''} („${bezugLabel}“) bezogen!`;
+          matchedSummaryToast = hygieneRecommendation
+            ? `Bestandsakte [${finalMatchedAkte.unser_zeichen || '---'}] erkannt – Akten-Hygiene empfiehlt Unterakte [${hygieneRecommendation.nextUnterakteZeichen}] (3-Wege-Auswahl in der Maske).`
+            : `Bestandsakte [${finalMatchedAkte.unser_zeichen || '---'}] über .md-Abgleich erkannt & auf Vorgänger${bezugDatumDe ? ` vom ${bezugDatumDe}` : ''} („${bezugLabel}“) bezogen!`;
           showToast(matchedSummaryToast, 'success');
         } else {
           setBezugId('');
-          matchedSummaryToast = `Bestandsakte [${finalMatchedAkte.unser_zeichen || '---'}] (${finalMatchReason}) automatisch ausgewählt!`;
+          matchedSummaryToast = hygieneRecommendation
+            ? `Dauer-Kontakt [${finalMatchedAkte.unser_zeichen || '---'}] erkannt – 3-Wege-Empfehlung (Unterakte ${hygieneRecommendation.nextUnterakteZeichen}) bereit!`
+            : `Bestandsakte [${finalMatchedAkte.unser_zeichen || '---'}] (${finalMatchReason}) automatisch ausgewählt!`;
           showToast(matchedSummaryToast, 'success');
         }
       } else {
         setModus('neu');
         setSelectedAkteId(null);
         setBezugId('');
+        if (typeof setParentAkteId === 'function') {
+          setParentAkteId(null);
+        }
+        if (typeof setSubakteWeichePrompt === 'function') {
+          setSubakteWeichePrompt(null);
+        }
+        if (typeof setClearOldFristen === 'function') {
+          setClearOldFristen(true);
+        }
       }
 
       // Intelligente Tresor-Prüfung (strikt ohne Gegner-Ansprechpartner-Fallback; kein unnötiges Banner bei bereits erkannter Bestandsakte)
@@ -1259,7 +1745,8 @@ export function useAktenScannerImport({
 
       return {
         matchedAkte: finalMatchedAkte,
-        matchedSummaryToast
+        matchedSummaryToast,
+        hygieneRecommendation
       };
     } catch (err) {
       console.error('JSON Error:', err);
