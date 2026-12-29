@@ -1088,6 +1088,82 @@ export default function AktenCockpit({
     pendingInboundSaveRef.current = null;
   };
 
+  // Garantiert vor dem Öffnen des War-Rooms aus dem Formular, dass ein noch ungespeicherter Scan/Eingang
+  // zuerst verlustfrei im Akteneingang (DB + Storage + Fallakte) gesichert wird (keine doppelte Anlage bei geladenem bezugId).
+  const pendingFormWarRoomDossierRef = useRef(null);
+
+  const handlePrepareWarRoomDossierFromForm = (dossierObj) => {
+    pendingFormWarRoomDossierRef.current = dossierObj;
+    setActiveWarRoomDossier(dossierObj);
+  };
+
+  const handleOpenWarRoomFromForm = async (shouldOpen) => {
+    if (!shouldOpen) {
+      setIsWarRoomOpen(false);
+      return;
+    }
+
+    const baseDossier = pendingFormWarRoomDossierRef.current || activeWarRoomDossier;
+    const hasUnsavedIncomingScan = Boolean(
+      typ === 'Eingang' &&
+      !bezugId &&
+      (
+        (Array.isArray(dateien) && dateien.length > 0) ||
+        Boolean(versandPdfUrl) ||
+        (!selectedAkteId && Boolean(thema.trim() || briefEntwurf.trim() || rawText.trim()))
+      )
+    );
+
+    if (hasUnsavedIncomingScan && typeof speichereEintragLogik === 'function') {
+      try {
+        const saved = await speichereEintragLogik({
+          overrideTyp: 'Eingang',
+          preventWarRoom: true,
+          deferReset: true
+        });
+
+        if (!saved || !saved.akteId) {
+          setLaedt(false);
+          return;
+        }
+
+        setModus('bestehend');
+        setSelectedAkteId(saved.akteId);
+        if (saved.historieId) {
+          setBezugId(saved.historieId);
+        }
+        // Gesicherten Eingangs-Scan aus den Zwischen-States entfernen, damit er später nie fälschlich als Ausgangs-PDF auftaucht
+        setDateien([]);
+        setVersandPdfUrl('');
+
+        if (typeof ladeDaten === 'function') {
+          await ladeDaten();
+        }
+        setLaedt(false);
+
+        if (baseDossier && typeof baseDossier === 'object') {
+          const enrichedDossier = {
+            ...baseDossier,
+            akte_id: saved.akteId
+          };
+          pendingFormWarRoomDossierRef.current = enrichedDossier;
+          setActiveWarRoomDossier(enrichedDossier);
+        }
+      } catch (saveBeforeWarRoomErr) {
+        console.error('Fehler beim automatischen Sichern des Akteneingangs vor War-Room:', saveBeforeWarRoomErr);
+        setLaedt(false);
+        showToast(
+          'Eingang konnte vor dem War-Room-Start nicht automatisch gesichert werden: ' +
+            (saveBeforeWarRoomErr?.message || saveBeforeWarRoomErr),
+          'error'
+        );
+        return;
+      }
+    }
+
+    setIsWarRoomOpen(true);
+  };
+
   // Übernimmt eine geprüfte E-Mail aus dem Inbound-Posteingang samt Bestandsakten-Abgleich & Anhängen in die Maske & wechselt zu AKTEN
   const handleImportInboundPayload = (parsedPayload, emailRow, extraFiles = []) => {
     if (!parsedPayload) return;
@@ -2802,8 +2878,8 @@ export default function AktenCockpit({
                 setFaxZhd={setFaxZhd}
                 setShowVersandHistorie={setShowVersandHistorie}
                 handleResendVersand={handleResendVersand}
-                setActiveWarRoomDossier={setActiveWarRoomDossier}
-                setIsWarRoomOpen={setIsWarRoomOpen}
+                setActiveWarRoomDossier={handlePrepareWarRoomDossierFromForm}
+                setIsWarRoomOpen={handleOpenWarRoomFromForm}
                 onOpenFallakte={(akteId) => setFallakteModalAkteId(akteId)}
                 emailAnhaenge={emailAnhaenge}
                 setEmailAnhaenge={setEmailAnhaenge}
@@ -2954,6 +3030,10 @@ export default function AktenCockpit({
         onApplySchriftsatz={(ausgangsJson) => {
           setIsFormOpen(true);
           goToAktenTab();
+          // Alte Eingangs-Scan-PDF / Roh-Uploads konsequent leeren, damit im Ausgang kein falsches Versand-PDF hängt
+          setVersandPdfUrl('');
+          setDateien([]);
+
           if (activeWarRoomDossier && activeWarRoomDossier.akte_id) {
             setModus('bestehend');
             setSelectedAkteId(activeWarRoomDossier.akte_id);
