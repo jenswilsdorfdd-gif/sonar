@@ -115,31 +115,140 @@ const MD_MATCH_STOPWORDS = new Set([
   'telefax'
 ]);
 
-// Extrahiert priorisierte Fachbegriffe & Jahreszahlen für die serverseitige .md-Volltext-RPC (match_akte_by_md_fulltext)
-function buildMdSearchTokensAndYears({ thema = '', aktion = '', briefEntwurf = '', rawText = '' }) {
+const GERMAN_MONTH_MAP = {
+  januar: '01',
+  jan: '01',
+  februar: '02',
+  feb: '02',
+  maerz: '03',
+  'märz': '03',
+  mrz: '03',
+  april: '04',
+  apr: '04',
+  mai: '05',
+  juni: '06',
+  jun: '06',
+  juli: '07',
+  jul: '07',
+  august: '08',
+  aug: '08',
+  september: '09',
+  sep: '09',
+  sept: '09',
+  oktober: '10',
+  okt: '10',
+  november: '11',
+  nov: '11',
+  dezember: '12',
+  dez: '12'
+};
+
+function normForMdCompare(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/ä/g, 'ae')
+    .replace(/ö/g, 'oe')
+    .replace(/ü/g, 'ue')
+    .replace(/ß/g, 'ss')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// Extrahiert den 10- bis 11-stelligen Steuernummer-Stamm unabhängig von Stellenzeichen (K03b, RB06, RB02, EH3)
+function extractSteuernummerStem(text) {
+  const m = String(text || '').match(/(\d{2,4}\s*\/\s*\d{3}\s*\/\s*\d{4,6})/);
+  if (!m) return '';
+  let digits = m[1].replace(/\D/g, '');
+  if (digits.length === 12 && digits.startsWith('3')) {
+    digits = digits.slice(1);
+  }
+  return digits.length >= 10 ? digits : '';
+}
+
+// Extrahiert alle im Schreiben zitierten Vorgangsdaten (z. B. "05.11.2026" UND "5. November 2026" -> "2026-11-05")
+function extractReferencedIsoDates(text, excludeDocDateIso = '') {
+  const src = String(text || '').slice(0, 10000);
+  const found = [];
+  const addIso = (y, m, d) => {
+    const mm = String(m).padStart(2, '0');
+    const dd = String(d).padStart(2, '0');
+    if (Number(mm) < 1 || Number(mm) > 12 || Number(dd) < 1 || Number(dd) > 31) return;
+    const iso = `${y}-${mm}-${dd}`;
+    if (iso !== excludeDocDateIso && !found.includes(iso)) {
+      found.push(iso);
+    }
+  };
+
+  let match;
+  const numRx = /\b([0-3]?\d)\.([0-1]?\d)\.(20[1-3]\d)\b/g;
+  while ((match = numRx.exec(src)) !== null) {
+    addIso(match[3], match[2], match[1]);
+  }
+
+  const wordRx = /\b([0-3]?\d)\.\s*([A-Za-zÄäÖöÜüß]+)\s+(20[1-3]\d)\b/g;
+  while ((match = wordRx.exec(src)) !== null) {
+    const monthNum = GERMAN_MONTH_MAP[match[2].toLowerCase()];
+    if (monthNum) {
+      addIso(match[3], monthNum, match[1]);
+    }
+  }
+  return found;
+}
+
+// Lädt einen .md-Zwilling aus Supabase Storage (Public-URL mit SDK-Download-Fallback & Timeout)
+async function fetchTwinMdFromStorage(urlOrPath, timeoutMs = 3200) {
+  const cleanUrl = String(urlOrPath || '').trim();
+  if (!cleanUrl) return '';
+
+  const mdUrl = /\.pdf(\?.*)?$/i.test(cleanUrl)
+    ? cleanUrl.replace(/\.pdf(\?.*)?$/i, '.md')
+    : cleanUrl;
+
+  try {
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    const resp = await fetch(mdUrl, ctrl ? { signal: ctrl.signal } : undefined);
+    if (timer) clearTimeout(timer);
+    if (resp.ok) {
+      const txt = await resp.text();
+      if (txt && txt.trim().length >= 30 && !txt.trim().startsWith('<!DOCTYPE')) {
+        return txt.trim();
+      }
+    }
+  } catch (_e) {}
+
+  // Fallback über Supabase Storage SDK anhand des Objektnamens im Bucket 'dokumente'
+  try {
+    const marker = '/dokumente/';
+    const idx = mdUrl.indexOf(marker);
+    const rawKey = idx !== -1 ? decodeURIComponent(mdUrl.slice(idx + marker.length).split('?')[0]) : '';
+    if (rawKey && rawKey.toLowerCase().endsWith('.md')) {
+      const { data, error } = await supabase.storage.from('dokumente').download(rawKey);
+      if (!error && data) {
+        const txt = await data.text();
+        if (txt && txt.trim().length >= 30) return txt.trim();
+      }
+    }
+  } catch (_e2) {}
+
+  return '';
+}
+
+// Extrahiert priorisierte Fachbegriffe, Jahreszahlen & Referenzdaten für .md-Volltext-Matching
+function buildMdSearchTokensAndYears({ thema = '', aktion = '', briefEntwurf = '', rawText = '', docDatumIso = '' }) {
   const prioritySource = `${thema || ''} ${aktion || ''} ${briefEntwurf || ''}`;
   const fullSource = `${prioritySource} ${String(rawText || '').slice(0, 10000)}`;
-
-  const norm = (s) =>
-    String(s || '')
-      .toLowerCase()
-      .replace(/ä/g, 'ae')
-      .replace(/ö/g, 'oe')
-      .replace(/ü/g, 'ue')
-      .replace(/ß/g, 'ss')
-      .replace(/[^a-z0-9\s]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
 
   const tokens = [];
   const seen = new Set();
 
   const collectFrom = (txt, limit) => {
-    const n = norm(txt);
+    const n = normForMdCompare(txt);
     if (!n) return;
     for (const w of n.split(' ')) {
       if (w.length < 4 || MD_MATCH_STOPWORDS.has(w)) continue;
-      if (/^\d+$/.test(w)) continue; // Jahreszahlen werden separat in years übergeben
+      if (/^\d+$/.test(w)) continue;
       if (!seen.has(w)) {
         seen.add(w);
         tokens.push(w);
@@ -148,14 +257,190 @@ function buildMdSearchTokensAndYears({ thema = '', aktion = '', briefEntwurf = '
     }
   };
 
-  // Zuerst Kernbegriffe aus Thema, Aktion & Zusammenfassung, danach Vertiefung aus dem .md-Volltext
   collectFrom(prioritySource, 25);
   collectFrom(rawText ? String(rawText).slice(0, 10000) : '', 45);
 
   const yearMatches = fullSource.match(/\b(20[1-3]\d)\b/g) || [];
   const years = Array.from(new Set(yearMatches));
+  const refDates = extractReferencedIsoDates(fullSource, docDatumIso);
 
-  return { tokens, years };
+  return { tokens, years, refDates };
+}
+
+// STUFE C: Direkter Volltext-Abgleich gegen die echten .md-Zwillinge der Kandidaten-Akten in Supabase Storage
+// (überbrückt auch ältere Vorgänge, deren wissensdatenbank-Eintrag historisch ohne user_id angelegt wurde)
+async function matchDirectAgainstStorageMdTwins({
+  candidateAkten = [],
+  tokens = [],
+  years = [],
+  refDates = [],
+  apName = '',
+  stnrStem = ''
+}) {
+  if (!Array.isArray(candidateAkten) || candidateAkten.length === 0) return null;
+
+  const apClean = normForMdCompare(apName)
+    .split(' ')
+    .filter((w) => w.length >= 3 && !['frau', 'herr', 'herrn', 'sachbearbeiter', 'sachbearbeiterin', 'zentrale', 'poststelle'].includes(w));
+  const apSurname = apClean.length > 0 ? apClean[apClean.length - 1] : '';
+
+  // Deutsche Kurzschreibweisen der Referenzdaten (z. B. "05.11.2026" und "5.11.2026") für Texttreffer in .md-Dateien
+  const refDatePatterns = [];
+  refDates.forEach((iso) => {
+    const [y, m, d] = String(iso).split('-');
+    if (y && m && d) {
+      refDatePatterns.push({ iso, dePadded: `${d}.${m}.${y}`, deShort: `${Number(d)}.${Number(m)}.${y}` });
+    }
+  });
+
+  const topCandidates = candidateAkten.slice(0, 6);
+
+  const evaluated = await Promise.all(
+    topCandidates.map(async (akte) => {
+      const histList = [...(Array.isArray(akte.akten_historie) ? akte.akten_historie : [])].sort(
+        (a, b) => new Date(b.datum || b.created_at || 0) - new Date(a.datum || a.created_at || 0)
+      );
+
+      // Für die neuesten bis zu 8 Vorgänge der Akte parallel die echten .md-Zwillinge aus Storage ziehen
+      const recentSteps = histList.slice(0, 8);
+      const stepEvaluations = await Promise.all(
+        recentSteps.map(async (h) => {
+          const urls = String(h.dokument_url || '')
+            .split(',')
+            .map((u) => u.trim())
+            .filter(Boolean);
+          const primaryDocUrl =
+            urls.find((u) => /\.md(\?.*)?$/i.test(u)) ||
+            urls.find((u) => /\.pdf(\?.*)?$/i.test(u)) ||
+            '';
+
+          let mdTwinText = '';
+          if (primaryDocUrl) {
+            mdTwinText = await fetchTwinMdFromStorage(primaryDocUrl, 2800);
+          }
+
+          const combinedStepRaw = `${h.aktion || ''} ${h.brief_entwurf || ''} ${mdTwinText}`;
+          const stepNorm = ` ${normForMdCompare(combinedStepRaw)} `;
+
+          let stepScore = 0;
+          let stepWordHits = 0;
+          let exactDateHit = false;
+
+          // 1. Exakter Datums-Treffer auf das Vorgangsdatum (z. B. Antwort auf unseren Einspruch vom 05.11.2026!)
+          const hDatumIso = normalizeDateForInput(h.datum || '');
+          if (hDatumIso && refDates.includes(hDatumIso)) {
+            stepScore += 75;
+            exactDateHit = true;
+          } else if (
+            refDatePatterns.some(
+              (p) => combinedStepRaw.includes(p.dePadded) || combinedStepRaw.includes(p.deShort)
+            )
+          ) {
+            stepScore += 35;
+            exactDateHit = true;
+          }
+
+          // 2. Sachbearbeiterin im .md-Volltext erwähnt (z. B. Weiterleitung an Frau Wenzlawski)
+          if (apSurname && stepNorm.includes(` ${apSurname} `)) {
+            stepScore += 40;
+          }
+
+          // 3. Fachbegriffe aus dem neuen Schreiben im .md-Zwilling des Vorgänger-Schreibens
+          let wordPts = 0;
+          tokens.forEach((tok) => {
+            if (stepNorm.includes(tok)) {
+              stepWordHits += 1;
+              wordPts += tok.length >= 8 ? 18 : 9;
+            }
+          });
+          stepScore += Math.min(wordPts, 120);
+
+          // 4. Jahreszahlen (z. B. 2024)
+          years.forEach((yr) => {
+            if (stepNorm.includes(` ${yr} `)) {
+              stepScore += 18;
+            }
+          });
+
+          // 5. Steuernummer-Stamm im .md-Text
+          if (stnrStem && combinedStepRaw.replace(/\D/g, '').includes(stnrStem)) {
+            stepScore += 30;
+          }
+
+          // 6. Eingehende Behördenpost antwortet bevorzugt auf unseren Ausgang (Einspruch / Antrag)
+          if (String(h.typ || '').toLowerCase() === 'ausgang') {
+            stepScore += exactDateHit ? 30 : 15;
+          }
+
+          const mdName = primaryDocUrl
+            ? decodeURIComponent(primaryDocUrl.split('/').pop().split('?')[0]).replace(/\.pdf$/i, '.md')
+            : '';
+
+          return {
+            hist: h,
+            stepScore,
+            stepWordHits,
+            exactDateHit,
+            mdName
+          };
+        })
+      );
+
+      let bestStepForOutgoing = null;
+      let bestAnyStep = null;
+      let akteTotalBest = 0;
+      let maxWordHits = 0;
+      let anyDateHit = false;
+
+      stepEvaluations.forEach((ev) => {
+        if (ev.stepWordHits > maxWordHits) maxWordHits = ev.stepWordHits;
+        if (ev.exactDateHit) anyDateHit = true;
+        if (!bestAnyStep || ev.stepScore > bestAnyStep.stepScore) {
+          bestAnyStep = ev;
+        }
+        if (
+          String(ev.hist?.typ || '').toLowerCase() === 'ausgang' &&
+          (!bestStepForOutgoing || ev.stepScore > bestStepForOutgoing.stepScore)
+        ) {
+          bestStepForOutgoing = ev;
+        }
+      });
+
+      // Wenn ein Ausgang (z. B. unser Einspruch vom 05.11.2026) fast genauso stark oder stärker ist als ein Zwischen-Eingang,
+      // wähle bevorzugt unseren Ausgang als Bezugs-Schritt!
+      const chosenStep =
+        bestStepForOutgoing &&
+        bestAnyStep &&
+        bestStepForOutgoing.stepScore >= bestAnyStep.stepScore - 20 &&
+        bestStepForOutgoing.stepScore >= 45
+          ? bestStepForOutgoing
+          : bestAnyStep;
+
+      akteTotalBest = (chosenStep?.stepScore || 0) + (akte.status !== 'Erledigt' ? 12 : 0);
+
+      // Bonus, wenn ein zweiter Schritt derselben Akte (z. B. Weiterleitungs-Schreiben vom 09.11./12.11.) ebenfalls stark matcht
+      const strongSupportingSteps = stepEvaluations.filter((e) => e !== chosenStep && e.stepScore >= 55).length;
+      if (strongSupportingSteps > 0) {
+        akteTotalBest += Math.min(strongSupportingSteps * 20, 40);
+      }
+
+      return {
+        akte,
+        score: akteTotalBest,
+        wordHits: maxWordHits,
+        anyDateHit,
+        chosenHist: chosenStep && chosenStep.stepScore >= 35 ? chosenStep.hist : null,
+        matchedMdName: chosenStep?.mdName || `${akte.unser_zeichen || 'Akte'}.md`
+      };
+    })
+  );
+
+  evaluated.sort((a, b) => b.score - a.score);
+  const winner = evaluated[0] || null;
+  if (winner && winner.score >= 70 && (winner.wordHits >= 2 || winner.anyDateHit)) {
+    return winner;
+  }
+  return null;
 }
 
 
@@ -442,7 +727,11 @@ export function useAktenScannerImport({
         .replace(/\s*```$/i, '')
         .trim();
       const rawParsed = JSON.parse(cleanedVal);
-      const obj = normalizeImportedJsonPayload(rawParsed);
+      const unwrappedRaw =
+        rawParsed && typeof rawParsed === 'object' && !rawParsed.thema && !rawParsed.kontakt && !rawParsed.akte
+          ? rawParsed.payload || rawParsed.json_data || rawParsed.data || rawParsed
+          : rawParsed;
+      const obj = normalizeImportedJsonPayload(unwrappedRaw);
 
       if (obj.typ === 'Bulk-Gegner' && Array.isArray(obj.daten)) {
         setLaedt(true);
@@ -524,11 +813,13 @@ export function useAktenScannerImport({
       }
 
       const fallbackUnserZeichen = obj.unser_zeichen || '';
-      const fallbackAktenzeichen = obj.aktenzeichen || '';
+      let fallbackAktenzeichen =
+        obj.aktenzeichen || obj.steuernummer || obj.stnr || obj.geschaeftszeichen || obj.kassenzeichen || '';
       const fallbackThema = obj.thema || obj.betreff || obj.gegenstand || '';
-      const fallbackGegnerName = obj.kontakt || (obj.empfaenger ? obj.empfaenger.name : '') || '';
+      const fallbackGegnerName =
+        obj.kontakt || obj.gegner_name || obj.gegner || obj.behoerde || (obj.empfaenger ? obj.empfaenger.name : '') || '';
       const fallbackGegnerAnsprechpartner =
-        obj.ansprechpartner || (obj.empfaenger ? obj.empfaenger.abteilung : '') || '';
+        obj.ansprechpartner || obj.gegner_ansprechpartner || (obj.empfaenger ? obj.empfaenger.abteilung : '') || '';
       const fallbackGegnerTelefon = obj.gegner_telefon || '';
       const fallbackGegnerFax =
         obj.gegner_fax || obj.versand_faxnummer_gegner || (obj.empfaenger ? obj.empfaenger.fax : '') || '';
@@ -552,11 +843,11 @@ export function useAktenScannerImport({
       const fallbackAktion = obj.aktion || obj.status || '';
       const fallbackKanal = obj.kanal || obj.versandweg || 'Post / Fax / E-Mail';
       const fallbackTyp = obj.typ || obj.dokumententyp || 'Eingang';
-      const fallbackUnsereFirma = obj.unsere_firma || (obj.absender ? obj.absender.name : '') || '';
+      let fallbackUnsereFirma =
+        obj.unsere_firma || obj.mandant || (obj.absender ? obj.absender.name : '') || '';
       const incomingPdfUrl = obj.pdf_url || obj.dokument_url || '';
 
-      // Falls der Python-Scanner / Ingest-Worker nur die PDF-URL (ohne kompletten raw_text) in import_queue gelegt hat:
-      // den zugehörigen .md-Zwilling aus dem Twin-Storage sofort nachladen, damit Volltext-Abgleich & War-Room 100 % Kontext haben!
+      // 1. Zugehörigen .md-Zwilling aus Supabase Storage nachladen (mit Public-URL + Storage-SDK-Fallback)
       const candidateMdUrl =
         obj.md_url ||
         obj.twin_md_url ||
@@ -565,18 +856,43 @@ export function useAktenScannerImport({
           : '');
 
       if ((!effectiveRawText || effectiveRawText.trim().length < 150) && candidateMdUrl) {
-        try {
-          const mdResp = await fetch(candidateMdUrl);
-          if (mdResp.ok) {
-            const fetchedMd = await mdResp.text();
-            if (fetchedMd && fetchedMd.trim().length > effectiveRawText.trim().length) {
-              effectiveRawText = fetchedMd.trim();
-            }
-          }
-        } catch (_mdFetchErr) {
-          // Stilles Fallback auf mitgelieferte JSON-Felder
-        }
+        const fetchedMd = await fetchTwinMdFromStorage(candidateMdUrl, 4000);
         if (importSeq !== latestImportSeqRef.current) return null;
+        if (fetchedMd && fetchedMd.length > effectiveRawText.trim().length) {
+          effectiveRawText = fetchedMd;
+        }
+      }
+
+      // 2. Steuernummer-Stamm & Mandanten-Identität gegen Reiter WIR (mandanten) verifizieren
+      //    Korrigiert zuverlässig OCR-Dreher ("Walsdorf & Sommer") und "c/o Jens Wilsdorf"-Zusätze!
+      const detectedStnrStem = extractSteuernummerStem(`${fallbackAktenzeichen} ${effectiveRawText}`);
+      if (!fallbackAktenzeichen && detectedStnrStem.length === 11) {
+        fallbackAktenzeichen = `${detectedStnrStem.slice(0, 3)}/${detectedStnrStem.slice(3, 6)}/${detectedStnrStem.slice(6)}`;
+      }
+
+      if (Array.isArray(mandanten) && mandanten.length > 0) {
+        if (detectedStnrStem) {
+          const stnrMandant = mandanten.find((m) =>
+            String(m?.steuernummer || '').replace(/\D/g, '').includes(detectedStnrStem)
+          );
+          if (stnrMandant?.firmenname) {
+            fallbackUnsereFirma = stnrMandant.firmenname;
+          }
+        }
+        if (
+          (/w[ia1]lsdorf\s*(&|und)\s*sommer/i.test(effectiveRawText) ||
+            /w[ia1]lsdorf\s*(&|und)\s*sommer/i.test(fallbackUnsereFirma)) &&
+          (!fallbackUnsereFirma || !/sommer/i.test(fallbackUnsereFirma) || /walsdorf/i.test(fallbackUnsereFirma))
+        ) {
+          const wusMandant = mandanten.find(
+            (m) => /sommer/i.test(String(m?.firmenname || ''))
+          );
+          if (wusMandant?.firmenname) {
+            fallbackUnsereFirma = wusMandant.firmenname;
+          } else {
+            fallbackUnsereFirma = 'Wilsdorf & Sommer GmbH';
+          }
+        }
       }
 
       if (fallbackUnserZeichen) setUnserZeichen(fallbackUnserZeichen);
@@ -639,9 +955,36 @@ export function useAktenScannerImport({
         setGegnerPrompt(null);
       }
 
-      // STUFE A: Schneller lokaler Bestandsakten-Abgleich (jetzt inkl. Ansprechpartner & vollem .md-OCR-Text)
+      // 3. Sicherstellen, dass eine vollständige Bestandsakten-Liste inkl. akten_historie vorliegt (auch bei Tab-Kaltstart)
+      let effectiveAktenList = Array.isArray(akten) ? akten : [];
+      if (effectiveAktenList.length === 0 && session?.user?.id) {
+        try {
+          const { data: liveAkten } = await supabase
+            .from('akten')
+            .select('*, akten_historie (*)')
+            .eq('user_id', session.user.id);
+          if (importSeq !== latestImportSeqRef.current) return null;
+          if (Array.isArray(liveAkten) && liveAkten.length > 0) {
+            effectiveAktenList = liveAkten;
+          }
+        } catch (_liveAktenErr) {}
+      }
+
+      const {
+        tokens: mdSearchTokens,
+        years: mdSearchYears,
+        refDates: mdRefDates
+      } = buildMdSearchTokensAndYears({
+        thema: fallbackThema,
+        aktion: fallbackAktion,
+        briefEntwurf: fallbackBriefEntwurf,
+        rawText: effectiveRawText,
+        docDatumIso: parsedDocDatum
+      });
+
+      // STUFE A: Schneller lokaler Bestandsakten-Abgleich
       const localMatchResult = findBestMatchingAkteInList(
-        akten,
+        effectiveAktenList,
         fallbackUnserZeichen,
         fallbackAktenzeichen,
         fallbackGegnerName,
@@ -652,21 +995,13 @@ export function useAktenScannerImport({
         effectiveRawText
       );
 
-      // STUFE B: Serverseitiger .md-Volltext-Abgleich gegen alle vorhandenen .md-Zwillinge
-      // (akte_document_chunks, wissensdatenbank, Fallakte.md & akten_historie)
-      let mdRpcMatch = null;
       const isExplicitUzMatch = Boolean(
         localMatchResult?.akte && String(localMatchResult.reason || '').startsWith('Unser Zeichen')
       );
 
+      // STUFE B: Serverseitiger .md-Volltext- & Datums-Abgleich in Supabase (match_akte_by_md_fulltext V2 inkl. p_ref_dates)
+      let mdRpcMatch = null;
       if (session?.user?.id && !isExplicitUzMatch) {
-        const { tokens: mdSearchTokens, years: mdSearchYears } = buildMdSearchTokensAndYears({
-          thema: fallbackThema,
-          aktion: fallbackAktion,
-          briefEntwurf: fallbackBriefEntwurf,
-          rawText: effectiveRawText
-        });
-
         if (
           mdSearchTokens.length > 0 ||
           fallbackAktenzeichen.trim().length >= 5 ||
@@ -681,7 +1016,8 @@ export function useAktenScannerImport({
               p_firma: fallbackUnsereFirma || '',
               p_ansprechpartner: fallbackGegnerAnsprechpartner || '',
               p_years: mdSearchYears,
-              p_raw_excerpt: String(effectiveRawText || fallbackBriefEntwurf || '').slice(0, 12000)
+              p_raw_excerpt: String(effectiveRawText || fallbackBriefEntwurf || '').slice(0, 12000),
+              p_ref_dates: mdRefDates
             });
 
             if (importSeq !== latestImportSeqRef.current) return null;
@@ -695,16 +1031,47 @@ export function useAktenScannerImport({
         }
       }
 
-      // Ergebnisse aus lokalem Abgleich & .md-Volltext-RPC zusammenführen
+      // STUFE C: Direkter Volltext-Abgleich gegen die echten .md-Zwillinge der Kandidaten-Akten in Supabase Storage
+      //          (greift insbesondere, wenn mehrere Akten dieselbe Steuernummer / Behörde teilen, z. B. Finanzamt Dresden-Süd)
+      let storageMdWinner = null;
+      if (!isExplicitUzMatch && effectiveAktenList.length > 0) {
+        const candidatePool = effectiveAktenList.filter((a) => {
+          if (!a || a.is_demo_showcase) return false;
+          if (detectedStnrStem && extractSteuernummerStem(a.aktenzeichen || '') === detectedStnrStem) {
+            return true;
+          }
+          if (fallbackGegnerName && fuzzyMatch(a.gegner_name, fallbackGegnerName)) {
+            if (!fallbackUnsereFirma || !a.unsere_firma || fuzzyMatch(a.unsere_firma, fallbackUnsereFirma)) {
+              return true;
+            }
+          }
+          if (mdRpcMatch?.akte_id && String(a.id) === String(mdRpcMatch.akte_id)) return true;
+          if (localMatchResult?.akte && String(a.id) === String(localMatchResult.akte.id)) return true;
+          return false;
+        });
+
+        if (candidatePool.length > 0) {
+          storageMdWinner = await matchDirectAgainstStorageMdTwins({
+            candidateAkten: candidatePool,
+            tokens: mdSearchTokens,
+            years: mdSearchYears,
+            refDates: mdRefDates,
+            apName: fallbackGegnerAnsprechpartner,
+            stnrStem: detectedStnrStem
+          });
+          if (importSeq !== latestImportSeqRef.current) return null;
+        }
+      }
+
+      // Ergebnisse aus Stufe A (Lokal), Stufe B (SQL-RPC) und Stufe C (Direkter Storage-.md-Abgleich) zusammenführen
       let finalMatchedAkte = localMatchResult?.akte || null;
       let finalMatchReason = localMatchResult?.reason || '';
 
       if (mdRpcMatch?.akte_id) {
         let rpcAkteObj =
-          (Array.isArray(akten) ? akten : []).find((a) => String(a.id) === String(mdRpcMatch.akte_id)) || null;
+          effectiveAktenList.find((a) => String(a.id) === String(mdRpcMatch.akte_id)) || null;
 
-        // Falls akten beim App-Start noch im Hintergrund lädt, getroffene Bestandsakte direkt aus Supabase nachladen
-        if (!rpcAkteObj) {
+        if (!rpcAkteObj && session?.user?.id) {
           try {
             const { data: fetchedAkte } = await supabase
               .from('akten')
@@ -722,13 +1089,21 @@ export function useAktenScannerImport({
         if (rpcAkteObj) {
           const sameAkte = finalMatchedAkte && String(finalMatchedAkte.id) === String(rpcAkteObj.id);
           const rpcScore = Number(mdRpcMatch.match_score || 0);
-
-          if (!finalMatchedAkte || sameAkte || rpcScore >= 85) {
+          if (!finalMatchedAkte || sameAkte || rpcScore >= 75) {
             finalMatchedAkte = rpcAkteObj;
             finalMatchReason = mdRpcMatch.matched_md_name
-              ? `${mdRpcMatch.match_reason || '.md-Volltext'} – Treffer in ${mdRpcMatch.matched_md_name}`
+              ? `${mdRpcMatch.match_reason || '.md-Volltext'} – ${mdRpcMatch.matched_md_name}`
               : mdRpcMatch.match_reason || '.md-Volltext-Abgleich';
           }
+        }
+      }
+
+      // Stufe C (echter Storage-.md-Volltext + Datums-Treffer auf Vorgänger-Schreiben) hat Vorrang bei höherem Detail-Score
+      if (storageMdWinner?.akte) {
+        const rpcScore = Number(mdRpcMatch?.match_score || 0);
+        if (!finalMatchedAkte || storageMdWinner.anyDateHit || storageMdWinner.score >= rpcScore) {
+          finalMatchedAkte = storageMdWinner.akte;
+          finalMatchReason = `Storage-.md-Abgleich (${storageMdWinner.matchedMdName})`;
         }
       }
 
@@ -759,11 +1134,10 @@ export function useAktenScannerImport({
           if (crmGegner && crmGegner.fax) setGegnerFax(formatRufnummer(crmGegner.fax));
         }
 
-        // Vorgänger-Schreiben (z. B. unseren Einspruch) exakt als Bezug ermitteln
-        const enrichedObjForBezug = {
-          ...obj,
-          raw_text: effectiveRawText
-        };
+        // Exaktes Vorgänger-Schreiben (z. B. unseren Einspruch vom 05.11.2026) als Bezug setzen
+        const storageHistValid =
+          storageMdWinner?.chosenHist?.id &&
+          String(storageMdWinner.akte.id) === String(finalMatchedAkte.id);
 
         const rpcHistValid =
           mdRpcMatch?.historie_id &&
@@ -771,11 +1145,17 @@ export function useAktenScannerImport({
           Array.isArray(finalMatchedAkte.akten_historie) &&
           finalMatchedAkte.akten_historie.some((h) => String(h.id) === String(mdRpcMatch.historie_id));
 
-        const localBezugId = findSmartBezugInAkte(finalMatchedAkte, enrichedObjForBezug);
-        let resolvedBezugId = rpcHistValid ? mdRpcMatch.historie_id : localBezugId;
+        const localBezugId = findSmartBezugInAkte(finalMatchedAkte, {
+          ...obj,
+          raw_text: effectiveRawText
+        });
 
-        // Sicherer Fallback: Bei Behörden-Antwort (Eingang) auf eine Akte mit offenem Wiedervorlage-Ausgang
-        // automatisch auf unseren letzten Ausgang beziehen (ohne fremde behördliche Eingangsfristen anzutasten!)
+        let resolvedBezugId = storageHistValid
+          ? storageMdWinner.chosenHist.id
+          : rpcHistValid
+            ? mdRpcMatch.historie_id
+            : localBezugId;
+
         if (!resolvedBezugId && Array.isArray(finalMatchedAkte.akten_historie) && finalMatchedAkte.akten_historie.length > 0) {
           const sortedHist = [...finalMatchedAkte.akten_historie].sort(
             (a, b) => new Date(b.datum || 0) - new Date(a.datum || 0)
@@ -798,12 +1178,13 @@ export function useAktenScannerImport({
           const bezugRow = (finalMatchedAkte.akten_historie || []).find(
             (h) => String(h.id) === String(resolvedBezugId)
           );
+          const bezugDatumDe = bezugRow?.datum ? new Date(bezugRow.datum).toLocaleDateString('de-DE') : '';
           const bezugLabel =
-            (rpcHistValid && mdRpcMatch?.matched_aktion) ||
             bezugRow?.aktion ||
+            (rpcHistValid && mdRpcMatch?.matched_aktion) ||
             bezugRow?.typ ||
             'Vorläufer-Schreiben';
-          matchedSummaryToast = `Bestandsakte [${finalMatchedAkte.unser_zeichen || '---'}] über .md-Abgleich erkannt & mit Vorgänger „${bezugLabel}“ verknüpft!`;
+          matchedSummaryToast = `Bestandsakte [${finalMatchedAkte.unser_zeichen || '---'}] über .md-Abgleich erkannt & auf Vorgänger${bezugDatumDe ? ` vom ${bezugDatumDe}` : ''} („${bezugLabel}“) bezogen!`;
           showToast(matchedSummaryToast, 'success');
         } else {
           setBezugId('');
