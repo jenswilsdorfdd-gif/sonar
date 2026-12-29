@@ -51,10 +51,53 @@ export async function loadFullDecisionTextForWarroom(row, supabaseClient = supab
   return isCaptchaOrPaywallText(fallback) ? "" : fallback.substring(0, 85000);
 }
 
-// Hebt [Dokumentname, S. X]-Quellenanker aus dem SONAR AKTEN-RADAR als dezente Beleg-Badges hervor (0 Emojis, 3-Farben-System)
+// Ordnet den Frist-Status aus dem Stufe-0-Audit (1.2e) strikt dem SONAR-3-Farben-System zu (Rot nur bei echter Verfristung, 0 Emojis)
+function getStage0DeadlineBadgeConfig(rawStatus, palette) {
+  const st = String(rawStatus || "").trim().toUpperCase();
+  if (st.includes("VERFRISTET")) {
+    return {
+      label: "HAUPTFRIST VERFRISTET – FLANKENWECHSEL PRÜFEN",
+      bg: palette.dangerSoftBg,
+      text: palette.dangerText,
+      border: palette.dangerRed
+    };
+  }
+  if (st.includes("KRITISCH")) {
+    return {
+      label: "FRIST KRITISCH / KURZ VOR ABLAUF",
+      bg: palette.orangeSoftBg,
+      text: palette.orangeAccent,
+      border: palette.orangeBorder
+    };
+  }
+  if (st.includes("UNKLAR") || st.includes("BELEG_FEHLT")) {
+    return {
+      label: "ZUGANG / FRIST OFFEN FÜR BELEGPRÜFUNG",
+      bg: palette.orangeSoftBg,
+      text: palette.orangeAccent,
+      border: palette.orangeBorder
+    };
+  }
+  if (st.includes("KEINE")) {
+    return {
+      label: "KEINE LAUFENDE NOTFRIST",
+      bg: palette.softBlueBg,
+      text: palette.accentBlue,
+      border: palette.softBlueBorder
+    };
+  }
+  return {
+    label: "FRIST OFFEN & GEPRÜFT",
+    bg: palette.softBlueBg,
+    text: palette.accentBlue,
+    border: palette.softBlueBorder
+  };
+}
+
+// Hebt [Dokumentname, S. X]-, [Akte #NN]- und [Parallelakte ...]-Quellenanker als dezente Beleg-Badges hervor (0 Emojis, 3-Farben-System)
 function renderTextWithCitationBadges(rawText, palette) {
   if (!rawText || typeof rawText !== "string") return rawText || "";
-  const citationRegex = /(\[[^\]\n]{2,120}(?:,\s*S\.\s*\d+(?:[–-]\d+)?|\.(?:pdf|md)|Akte\s*#\d+)[^\]\n]*\])/gi;
+  const citationRegex = /(\[[^\]\n]{2,140}(?:,\s*S\.\s*\d+(?:[–-]\d+)?|\.(?:pdf|md)|Akte\s*#\d+|Parallelakte\s+|Stammakte\s+|Unterakte\s+)[^\]\n]*\])/gi;
   const parts = rawText.split(citationRegex);
   if (parts.length <= 1) return rawText;
   return parts.map((part, i) => {
@@ -294,6 +337,10 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
   const [radarSearchQuery, setRadarSearchQuery] = useState("");
   const [radarSearchResults, setRadarSearchResults] = useState([]);
   const [isRadarSearching, setIsRadarSearching] = useState(false);
+  const [forensicContextMeta, setForensicContextMeta] = useState(null);
+  const [hygieneSnapshot, setHygieneSnapshot] = useState(null);
+  const [clarificationAnswers, setClarificationAnswers] = useState({});
+  const [stage0Expanded, setStage0Expanded] = useState(true);
   const autoIngestAkteRef = useRef(null);
 
   const scrollContainerRef = useRef(null);
@@ -410,10 +457,11 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
     if (!akteId) {
       setRadarDossierRow(null);
       setRadarChunksCount(0);
+      setHygieneSnapshot(null);
       return { dossierRow: null, chunksCount: 0 };
     }
     try {
-      const [dossierRes, chunksRes] = await Promise.all([
+      const [dossierSettled, chunksSettled, hygieneSettled] = await Promise.allSettled([
         supabase
           .from("akte_radar_dossiers")
           .select(
@@ -424,8 +472,13 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
         supabase
           .from("akte_document_chunks")
           .select("id", { count: "exact", head: true })
-          .eq("akte_id", akteId)
+          .eq("akte_id", akteId),
+        supabase.rpc("get_akte_hygiene_snapshot", { p_akte_id: akteId })
       ]);
+
+      const dossierRes = dossierSettled.status === "fulfilled" ? dossierSettled.value : { data: null, error: true };
+      const chunksRes = chunksSettled.status === "fulfilled" ? chunksSettled.value : { count: null };
+      const hygieneRes = hygieneSettled.status === "fulfilled" ? hygieneSettled.value : { data: null, error: true };
 
       const dRow = !dossierRes.error && dossierRes.data ? dossierRes.data : null;
       const cCount =
@@ -435,6 +488,9 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
 
       setRadarDossierRow(dRow);
       setRadarChunksCount(cCount);
+      if (!hygieneRes?.error && hygieneRes?.data && typeof hygieneRes.data === "object") {
+        setHygieneSnapshot(hygieneRes.data);
+      }
 
       // Falls eine Bestandsakte noch 0 Chunks hat, einmalig nicht-blockierend im Hintergrund aus Storage synchronisieren
       if (allowSilentAutoIngest && cCount === 0 && autoIngestAkteRef.current !== akteId) {
@@ -638,6 +694,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
       mode: payload?.mode,
       engine: payload?.engine,
       akte_id: payload?.akte_id ?? dossier?.akte_id ?? null,
+      akte_label: payload?.akte_label ?? dossier?.unser_zeichen ?? null,
       round_number: payload?.round_number,
       warroom_session_active: payload?.warroom_session_active,
       skip_quota_consume: payload?.skip_quota_consume
@@ -717,6 +774,9 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
         const unmaskedData = activePrivacy ? activePrivacy.unmaskDeep(data) : data;
         if (unmaskedData?.radar_rag && typeof unmaskedData.radar_rag === "object") {
           setRadarRagMeta(unmaskedData.radar_rag);
+        }
+        if (unmaskedData?.forensic_context && typeof unmaskedData.forensic_context === "object") {
+          setForensicContextMeta(unmaskedData.forensic_context);
         }
         return { data: unmaskedData, error: null };
       } catch (err) {
@@ -897,6 +957,9 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
   };
 
   // Lädt die komplette Fallakte (Master-Index #01..#NN + ALLE bisherigen Vorgänge & echte .md-Volltext-Zwillinge)
+  // Stufe 1.2e Härtung: Deterministische Chronologie-Sortierung (datum + created_at + id), harte Trennung
+  // versendeter Ausgänge vs. [ENTWURF – NICHT VERSENDET] (inkl. geerbter Vor-6.5f-Eingangs-URLs & Outbound-Queue)
+  // sowie deduplizierter Parallel-Abruf der .md-Zwillinge für Großakten (wie 37+ Vorgänge).
   const fetchFullAkteContext = async (akteId, fallbackBestText) => {
     if (!akteId) return { fullContextText: fallbackBestText, docsCount: 1 };
 
@@ -904,13 +967,53 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
     let combinedHistoryText = "";
     let masterFallakteHeader = "";
 
+    const stripQueryUrl = (u) => String(u || "").trim().split("?")[0];
+
     try {
-      const [{ data: akteMetaRow }, { data: histList, error }] = await Promise.all([
+      const [akteMetaSettled, histSettled, queueSettled] = await Promise.allSettled([
         supabase.from("akten").select("*").eq("id", akteId).single(),
-        supabase.from("akten_historie").select("*").eq("akte_id", akteId).order("datum", { ascending: true })
+        supabase
+          .from("akten_historie")
+          .select("*")
+          .eq("akte_id", akteId)
+          .order("datum", { ascending: true })
+          .order("created_at", { ascending: true }),
+        supabase
+          .from("outbound_queue")
+          .select("historie_id, status, channel, scheduled_for, sent_at")
+          .eq("akte_id", String(akteId))
       ]);
 
-      if (!error && histList && histList.length > 0) {
+      const akteMetaRow = akteMetaSettled.status === "fulfilled" ? akteMetaSettled.value?.data : null;
+      const histError = histSettled.status === "fulfilled" ? histSettled.value?.error : true;
+      const rawHistList =
+        histSettled.status === "fulfilled" && Array.isArray(histSettled.value?.data)
+          ? histSettled.value.data
+          : [];
+      const queueRows =
+        queueSettled.status === "fulfilled" && Array.isArray(queueSettled.value?.data)
+          ? queueSettled.value.data
+          : [];
+
+      const queueByHistorieId = new Map();
+      for (const q of queueRows) {
+        if (q?.historie_id && !queueByHistorieId.has(String(q.historie_id))) {
+          queueByHistorieId.set(String(q.historie_id), q);
+        }
+      }
+
+      // Deterministische Sekundär-Sortierung synchron zur PostgreSQL-Forensik-RPC
+      const histList = [...rawHistList].sort((a, b) => {
+        const dA = String(a?.datum || (a?.created_at ? String(a.created_at).slice(0, 10) : "") || "");
+        const dB = String(b?.datum || (b?.created_at ? String(b.created_at).slice(0, 10) : "") || "");
+        if (dA !== dB) return dA.localeCompare(dB);
+        const cA = String(a?.created_at || "");
+        const cB = String(b?.created_at || "");
+        if (cA !== cB) return cA.localeCompare(cB);
+        return String(a?.id || "").localeCompare(String(b?.id || ""));
+      });
+
+      if (!histError && histList.length > 0) {
         const effectiveAkteMeta = akteMetaRow || {
           id: akteId,
           unser_zeichen: dossier?.unser_zeichen || "",
@@ -925,23 +1028,74 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
         };
         masterFallakteHeader = buildCompactWarRoomIndex(effectiveAkteMeta, histList) + "\n";
 
+        // 1. Forensische Schritt-Klassifikation & Sammlung eindeutiger .md-Zwillings-URLs
+        const seenEingangDocUrls = new Set();
+        const stepDescriptors = [];
+        const uniqueMdUrlsToFetch = [];
+        const seenMdFetchSet = new Set();
+
         for (let i = 0; i < histList.length; i++) {
           const h = histList[i];
-          const stepCode = `#${String(i + 1).padStart(2, "0")}`;
-          const hDatum = h.datum ? new Date(h.datum).toLocaleDateString("de-DE") : "Unbekanntes Datum";
-          let docTwinText = "";
+          const typStr = String(h?.typ || "Vorgang").trim();
+          const kanalStr = String(h?.kanal || "").trim();
+          const aktionStr = String(h?.aktion || "").trim();
+          const cleanDocKey = h?.dokument_url ? stripQueryUrl(h.dokument_url) : "";
+          const oq = h?.id ? queueByHistorieId.get(String(h.id)) : null;
 
-          if (h.dokument_url) {
-            const briefLen = String(h.brief_entwurf || "").trim().length;
-            const isEingangItem = String(h.typ || "Eingang").toLowerCase() === "eingang";
-            // Eingangsschreiben haben in brief_entwurf oft nur eine 250-Zeichen-Zusammenfassung -> .md-Volltext immer nachladen!
+          const isInheritedEingangDoc =
+            typStr === "Ausgang" && Boolean(cleanDocKey) && seenEingangDocUrls.has(cleanDocKey);
+
+          if (typStr === "Eingang" && cleanDocKey) {
+            seenEingangDocUrls.add(cleanDocKey);
+          }
+
+          let forensikTag = "[VORGANG]";
+          let isUnsentDraft = false;
+
+          if (typStr === "Eingang") {
+            forensikTag = "[EINGANG]";
+          } else if (typStr === "Intern") {
+            const hasDraftOrWv = Boolean(String(h?.brief_entwurf || "").trim() || h?.wiedervorlage);
+            forensikTag = hasDraftOrWv
+              ? "[INTERNER VERMERK / WV-ENTWURF – NICHT VERSENDET]"
+              : "[INTERNER VERMERK]";
+            isUnsentDraft = hasDraftOrWv;
+          } else if (typStr === "Ausgang") {
+            const isConfirmedSent =
+              oq?.status === "sent" ||
+              Boolean(oq?.sent_at) ||
+              /resend|simple-fax/i.test(kanalStr) ||
+              /(versendet|verschickt|gesendet|übermittelt|zugestellt)/i.test(aktionStr);
+
+            if (isConfirmedSent) {
+              forensikTag = "[AUSGANG – VERSENDET]";
+            } else if (oq?.status && ["scheduled", "paused", "processing"].includes(oq.status)) {
+              forensikTag = `[ENTWURF IN VERSAND-QUEUE (${String(oq.status).toUpperCase()}) – NOCH NICHT VERSENDET]`;
+              isUnsentDraft = true;
+            } else if (oq?.status && ["failed", "cancelled"].includes(oq.status)) {
+              forensikTag = `[VERSAND ${String(oq.status).toUpperCase()} – NICHT ZUGESTELLT]`;
+              isUnsentDraft = true;
+            } else if (
+              !cleanDocKey ||
+              isInheritedEingangDoc ||
+              /(entwurf|wiedervorlage|noch nicht versendet|ungeprüft)/i.test(aktionStr)
+            ) {
+              forensikTag = "[ENTWURF – NICHT VERSENDET]";
+              isUnsentDraft = true;
+            } else {
+              forensikTag = `[AUSGANG – MANUELL ABGELEGT (${kanalStr || "ohne Kanalangabe"})]`;
+            }
+          }
+
+          const stepMdUrls = [];
+          if (h?.dokument_url && !isInheritedEingangDoc) {
+            const briefLen = String(h?.brief_entwurf || "").trim().length;
+            const isEingangItem = typStr.toLowerCase() === "eingang";
             const shouldLoadPdfTwin = isEingangItem || briefLen < 2500;
 
-            const urls = h.dokument_url.split(",");
-            for (const rawUrl of urls) {
+            for (const rawUrl of String(h.dokument_url).split(",")) {
               const cleanUrl = rawUrl.trim();
               if (!cleanUrl) continue;
-
               const lowerUrl = cleanUrl.toLowerCase();
               let targetMdUrl = null;
               if (lowerUrl.endsWith(".md")) {
@@ -949,31 +1103,85 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
               } else if (lowerUrl.endsWith(".pdf") && shouldLoadPdfTwin) {
                 targetMdUrl = cleanUrl.replace(/\.[^/.]+$/, "") + ".md";
               }
-
               if (targetMdUrl) {
-                try {
-                  const res = await fetch(targetMdUrl);
-                  if (res.ok) {
-                    const txt = await res.text();
-                    const trimmedTwin = (txt || "").trim();
-                    const trimmedBrief = String(h.brief_entwurf || "").trim();
-                    if (trimmedTwin && trimmedTwin !== trimmedBrief) {
-                      docTwinText += `\n(VOLLTEXT AUS ZWILLINGS-DATEI ${targetMdUrl.split("/").pop()}):\n${trimmedTwin}\n`;
-                      docsCount++;
-                    }
-                  }
-                } catch (_fetchErr) {
-                  // Stilles Ignorieren
+                stepMdUrls.push(targetMdUrl);
+                if (!seenMdFetchSet.has(targetMdUrl)) {
+                  seenMdFetchSet.add(targetMdUrl);
+                  uniqueMdUrlsToFetch.push(targetMdUrl);
                 }
               }
             }
           }
 
+          stepDescriptors.push({
+            h,
+            stepCode: `#${String(i + 1).padStart(2, "0")}`,
+            hDatum: h?.datum ? new Date(h.datum).toLocaleDateString("de-DE") : "Unbekanntes Datum",
+            forensikTag,
+            isUnsentDraft,
+            isInheritedEingangDoc,
+            stepMdUrls
+          });
+        }
+
+        // 2. Paralleler Batch-Abruf (6 gleichzeitig, 5s Timeout) für schnelle Großakten-Auswertung
+        const mdContentByUrl = new Map();
+        const BATCH_SIZE = 6;
+        for (let b = 0; b < uniqueMdUrlsToFetch.length; b += BATCH_SIZE) {
+          const batch = uniqueMdUrlsToFetch.slice(b, b + BATCH_SIZE);
+          await Promise.all(
+            batch.map(async (mdUrl) => {
+              const ctrl = new AbortController();
+              const timer = setTimeout(() => ctrl.abort(), 5000);
+              try {
+                const res = await fetch(mdUrl, { signal: ctrl.signal });
+                if (res.ok) {
+                  const txt = await res.text();
+                  const trimmed = String(txt || "").trim();
+                  if (trimmed) {
+                    mdContentByUrl.set(mdUrl, trimmed);
+                  }
+                }
+              } catch (_fetchErr) {
+                // Stilles Ignorieren einzelner fehlender Zwillinge
+              } finally {
+                clearTimeout(timer);
+              }
+            })
+          );
+        }
+
+        // 3. Chronologischer Aufbau mit einmaliger Zwillings-Einbettung je URL
+        const embeddedTwinUrls = new Set();
+        for (const desc of stepDescriptors) {
+          const { h, stepCode, hDatum, forensikTag, isUnsentDraft, isInheritedEingangDoc, stepMdUrls } = desc;
+          let docTwinText = "";
+          const trimmedBrief = String(h?.brief_entwurf || "").trim();
+
+          for (const mdUrl of stepMdUrls) {
+            if (embeddedTwinUrls.has(mdUrl)) continue;
+            const twinTxt = mdContentByUrl.get(mdUrl);
+            if (twinTxt && twinTxt !== trimmedBrief) {
+              embeddedTwinUrls.add(mdUrl);
+              docTwinText += `\n(VOLLTEXT AUS ZWILLINGS-DATEI ${mdUrl.split("/").pop()}):\n${twinTxt}\n`;
+              docsCount++;
+            }
+          }
+
           combinedHistoryText += `\n========================================\n`;
-          combinedHistoryText += `FALLAKTE VORGANG ${stepCode} VOM ${hDatum} | TYP: ${h.typ || "Vorgang"} | KANAL: ${h.kanal || "-"} | AKTION: ${h.aktion || "-"}\n`;
+          combinedHistoryText += `FALLAKTE VORGANG ${stepCode} VOM ${hDatum} | STATUS: ${forensikTag} | TYP: ${h.typ || "Vorgang"} | KANAL: ${h.kanal || "-"} | AKTION: ${h.aktion || "-"}\n`;
+          if (isInheritedEingangDoc) {
+            combinedHistoryText += `FORENSIK-HINWEIS: Dieser Eintrag ist ein UNVERSENDETER ENTWURF ohne Versandnachweis (vererbte Eingangs-URL) – NICHT beim Empfänger eingegangen!\n`;
+          }
           if (h.frist_extern) combinedHistoryText += `AKTIVE BEHÖRDLICHE FRIST: ${h.frist_extern}\n`;
           if (h.wiedervorlage) combinedHistoryText += `AKTIVE WIEDERVORLAGE: ${h.wiedervorlage}\n`;
-          if (h.brief_entwurf) combinedHistoryText += `ZUSAMMENFASSUNG / SCHREIBENTEXT:\n${h.brief_entwurf}\n`;
+          if (trimmedBrief) {
+            const label = isUnsentDraft
+              ? "UNVERSENDETER ENTWURF / ARBEITSTEXT (NICHT VERSENDET!)"
+              : "ZUSAMMENFASSUNG / SCHREIBENTEXT";
+            const prefixedText = isUnsentDraft ? `[ENTWURF – NICHT VERSENDET] ${trimmedBrief}` : trimmedBrief;
+            combinedHistoryText += `${label}:\n${prefixedText}\n`;
+          }
           if (docTwinText) combinedHistoryText += docTwinText;
         }
       }
@@ -1167,6 +1375,8 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
     setStrategyBriefing(null);
     setSelectedOptionIds([]);
     setBriefingCustomNote("");
+    setClarificationAnswers({});
+    setStage0Expanded(true);
     setLiveStage(1);
     setLiveRound(1);
     setLiveLogEntries([]);
@@ -1263,7 +1473,7 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
       `Unser Unternehmen / Absender: ${mandantFirma} (${mandantAP})${mandantFax ? ` | Unser Telefax: ${mandantFax}` : ""}`,
       `Heutiges Datum: ${today}`,
       "",
-      "Erstelle jetzt die strukturierte Entscheidungsvorlage nach dem SCQA-Framework (inkl. Prüfung auf etwaige Berufsträger-/Vertretungspflicht mandatory_counsel_required / counsel_type / counsel_reason sowie 4 klar abgegrenzten Einzel-Handlungsoptionen mit Kosten/Aufwand, Dauer, Erfolgs-/Zielbewertung, Widerspruchs-Check und Wirtschaftlichkeits-Abwägung) als reines JSON ohne Markdown-Backticks!",
+      "Erstelle jetzt die strukturierte Entscheidungsvorlage nach dem SCQA-Framework und der allgemeingültigen Anwalts-Vertreter-Doktrin (inkl. Stufe-0-Rückwärts-Zeitstrahl, Abgrenzung unversendeter [ENTWURF – NICHT VERSENDET]-Einträge, kritischem Eigen-Konsistenz-Audit, Mandanten-Querschnitts-Abgleich, Prozessökonomie-/Flankenwechsel-Weiche, etwaigen Klärungsfragen clarification_questions bei fehlenden Primärbelegen, Berufsträger-Prüfung mandatory_counsel_required sowie 4 klar abgegrenzten Einzel-Handlungsoptionen) als reines JSON ohne Markdown-Backticks!",
       PRIVACY_TOKEN_AI_INSTRUCTION
     ].join("\n");
 
@@ -1365,9 +1575,40 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
     const chosenTitles = `• ${chosenOption.title}${chosenOption.subtitle ? ` (${chosenOption.subtitle})` : ""}`;
     const chosenInstructions = `(Anweisung zu ${chosenOption.title}): ${chosenOption.draft_instruction}`;
 
+    // Beantwortete Klärungsfragen aus Stufe 1.2e strukturiert bündeln
+    const rawQuestions = Array.isArray(strategyBriefing?.clarification_questions)
+      ? strategyBriefing.clarification_questions
+      : [];
+    const answeredClarifications = rawQuestions
+      .map((qText, qIdx) => {
+        const ans = String(clarificationAnswers?.[qIdx] || "").trim();
+        if (!ans) return null;
+        return `- Frage: "${qText}" -> Antwort des Mandanten: "${ans}"`;
+      })
+      .filter(Boolean);
+
+    const stage0 = strategyBriefing?.stage0_audit && typeof strategyBriefing.stage0_audit === "object"
+      ? strategyBriefing.stage0_audit
+      : null;
+    const stage0GuardrailBlock = stage0
+      ? [
+          "VERBINDLICHE FORENSIK-, KONSISTENZ- & PROZESSÖKONOMIE-LEITPLANKEN AUS STUFE 0 (ZWINGEND BEACHTEN):",
+          stage0.backward_timeline_check ? `- Rückwärts-Zeitstrahl & Friststatus (${stage0.deadline_status || "GEPRÜFT"}): ${stage0.backward_timeline_check}` : "",
+          stage0.self_consistency_check ? `- Eigen-Konsistenz-Audit: ${stage0.self_consistency_check}` : "",
+          stage0.cross_akte_findings ? `- Mandanten-Querschnitt (Haupt-/Unter-/Parallelakten): ${stage0.cross_akte_findings}` : "",
+          stage0.process_economics ? `- Prozessökonomie & Verfahrensweg: ${stage0.process_economics}` : "",
+          "- PHANTOM-SPERRE: Zitiere NIEMALS einen als [ENTWURF – NICHT VERSENDET] markierten Entwurf als bereits versendetes Schreiben!"
+        ]
+          .filter(Boolean)
+          .join("\n")
+      : "";
+
     const userDecisionDisplay = [
       "GEWÄHLTE STRATEGIE-OPTION:",
       chosenTitles,
+      answeredClarifications.length > 0
+        ? `\nBeantwortete Sachverhalts-/Belegfragen:\n${answeredClarifications.join("\n")}`
+        : "",
       briefingCustomNote.trim() ? `\nErgänzende Vorgabe: "${briefingCustomNote.trim()}"` : ""
     ]
       .filter(Boolean)
@@ -1386,6 +1627,10 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
       "",
       "DETAILLIERTE AUSARBEITUNGS-VORGABEN FÜR DIESE WAHL:",
       chosenInstructions,
+      stage0GuardrailBlock ? `\n${stage0GuardrailBlock}` : "",
+      answeredClarifications.length > 0
+        ? `\nMANDANTEN-ANTWORTEN AUF DIE KLÄRUNGSFRAGEN (ZWINGEND SACHGERECHT BERÜCKSICHTIGEN):\n${answeredClarifications.join("\n")}`
+        : "",
       briefingCustomNote.trim()
         ? `\nZUSÄTZLICHE VORGABE (ZWINGEND EINARBEITEN): "${briefingCustomNote.trim()}"`
         : "",
@@ -1435,6 +1680,10 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
         setStrategyBriefing(null);
         setSelectedOptionIds([]);
         setBriefingCustomNote("");
+        setClarificationAnswers({});
+        setStage0Expanded(true);
+        setForensicContextMeta(null);
+        setHygieneSnapshot(null);
         setRadarDossierRow(null);
         setRadarChunksCount(0);
         setRadarRagMeta(null);
@@ -1584,6 +1833,10 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
         setApprovedCleanDraft("");
         setStrategyBriefing(null);
         setSelectedOptionIds([]);
+        setClarificationAnswers({});
+        setStage0Expanded(true);
+        setForensicContextMeta(null);
+        setHygieneSnapshot(null);
         setRadarDossierRow(null);
         setRadarChunksCount(0);
         setRadarRagMeta(null);
@@ -1919,6 +2172,8 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
     setStrategyBriefing(null);
     setSelectedOptionIds([]);
     setBriefingCustomNote("");
+    setClarificationAnswers({});
+    setStage0Expanded(true);
     setMessages([]);
     setErrorMsg(null);
   };
@@ -2124,7 +2379,12 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                   textOverflow: "ellipsis"
                 }}
               >
-                Akte aktiv | AZ/Ref: {dossier?.aktenzeichen || "Neu"} | Kontakt: {dossier?.kontakt || "Kontakt"} | Absender: {displayMandantName}
+                Akte aktiv{dossier?.unser_zeichen ? ` (${dossier.unser_zeichen})` : ""} | AZ/Ref: {dossier?.aktenzeichen || "Neu"} | Kontakt: {dossier?.kontakt || "Kontakt"} | Absender: {displayMandantName}
+                {hygieneSnapshot?.is_unterakte && hygieneSnapshot?.root_unser_zeichen
+                  ? ` | Unterakte zu ${hygieneSnapshot.root_unser_zeichen}`
+                  : (hygieneSnapshot?.existing_subakten_count || 0) > 0
+                  ? ` | Stammakte (+${hygieneSnapshot.existing_subakten_count} Unterakte${hygieneSnapshot.existing_subakten_count === 1 ? "" : "n"})`
+                  : ""}
                 {radarDossierRow && radarDossierRow.status !== "stale"
                   ? ` | Vorprüfung: ${radarDossierRow.documents_covered || 0} Dokument(e) geprüft`
                   : ""}
@@ -3092,6 +3352,469 @@ export default function MegaLegalModal({ isOpen, onClose, dossier, onApplySchrif
                   </p>
                 </div>
               )}
+
+              {/* STUFE 1.2e/1.2f: FORENSIK-, VOLL-CHRONOLOGIE- & QUERSCHNITTS-KENNZAHLEN */}
+              {(forensicContextMeta?.active || hygieneSnapshot) && (
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "8px",
+                    padding: "10px 12px",
+                    borderRadius: "8px",
+                    border: `1px solid ${palette.softBlueBorder}`,
+                    backgroundColor: palette.surfaceBg
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                    <span
+                      style={{
+                        fontSize: "11px",
+                        fontWeight: 800,
+                        textTransform: "uppercase",
+                        color: palette.accentBlue,
+                        marginRight: "2px"
+                      }}
+                    >
+                      Akten-Forensik &amp; Querschnitt:
+                    </span>
+
+                    <span
+                      style={{
+                        padding: "2px 8px",
+                        borderRadius: "5px",
+                        fontSize: "11px",
+                        fontWeight: 700,
+                        backgroundColor: palette.softBlueBg,
+                        color: palette.accentBlue,
+                        border: `1px solid ${palette.softBlueBorder}`
+                      }}
+                    >
+                      Voll-Chronologie:{" "}
+                      {forensicContextMeta?.vorgaenge_gesamt ?? hygieneSnapshot?.vorgaenge_count ?? 0} Vorgänge
+                    </span>
+
+                    {typeof forensicContextMeta?.versendete_ausgaenge_anzahl === "number" && (
+                      <span
+                        style={{
+                          padding: "2px 8px",
+                          borderRadius: "5px",
+                          fontSize: "11px",
+                          fontWeight: 700,
+                          backgroundColor: palette.cardBg,
+                          color: palette.textMain,
+                          border: `1px solid ${palette.border}`
+                        }}
+                      >
+                        Versendet: {forensicContextMeta.versendete_ausgaenge_anzahl}
+                      </span>
+                    )}
+
+                    {(forensicContextMeta?.unversendete_entwuerfe_anzahl || 0) > 0 && (
+                      <span
+                        style={{
+                          padding: "2px 8px",
+                          borderRadius: "5px",
+                          fontSize: "11px",
+                          fontWeight: 800,
+                          backgroundColor: palette.orangeSoftBg,
+                          color: palette.orangeAccent,
+                          border: `1px solid ${palette.orangeBorder}`
+                        }}
+                        title="Diese Entwürfe oder Wiedervorlagen sind in der Akte gespeichert, wurden aber nachweislich noch nicht an die Gegenseite versendet."
+                      >
+                        Unversendete Entwürfe/WV: {forensicContextMeta.unversendete_entwuerfe_anzahl} (nicht beim Empfänger)
+                      </span>
+                    )}
+
+                    {(forensicContextMeta?.is_unterakte || hygieneSnapshot?.is_unterakte) && (
+                      <span
+                        style={{
+                          padding: "2px 8px",
+                          borderRadius: "5px",
+                          fontSize: "11px",
+                          fontWeight: 700,
+                          backgroundColor: palette.softBlueBg,
+                          color: palette.accentBlue,
+                          border: `1px solid ${palette.softBlueBorder}`
+                        }}
+                      >
+                        Unterakte zu {forensicContextMeta?.root_unser_zeichen || hygieneSnapshot?.root_unser_zeichen || "Stammakte"}
+                      </span>
+                    )}
+
+                    {!(forensicContextMeta?.is_unterakte || hygieneSnapshot?.is_unterakte) &&
+                      ((forensicContextMeta?.family_count || 0) > 1 || (hygieneSnapshot?.existing_subakten_count || 0) > 0) && (
+                        <span
+                          style={{
+                            padding: "2px 8px",
+                            borderRadius: "5px",
+                            fontSize: "11px",
+                            fontWeight: 700,
+                            backgroundColor: palette.softBlueBg,
+                            color: palette.accentBlue,
+                            border: `1px solid ${palette.softBlueBorder}`
+                          }}
+                        >
+                          Aktenfamilie:{" "}
+                          {forensicContextMeta?.family_count
+                            ? `${forensicContextMeta.family_count} Teilakten`
+                            : `Stammakte + ${hygieneSnapshot?.existing_subakten_count} Unterakte(n)`}
+                        </span>
+                      )}
+
+                    {(forensicContextMeta?.related_akten_count || 0) > 0 && (
+                      <span
+                        style={{
+                          padding: "2px 8px",
+                          borderRadius: "5px",
+                          fontSize: "11px",
+                          fontWeight: 700,
+                          backgroundColor: palette.softBlueBg,
+                          color: palette.accentBlue,
+                          border: `1px solid ${palette.softBlueBorder}`
+                        }}
+                      >
+                        Mandanten-Querschnitt: {forensicContextMeta.related_akten_count} Parallelakte(n) abgeglichen
+                      </span>
+                    )}
+
+                    {forensicContextMeta?.sync_ingest_completed && (
+                      <span
+                        style={{
+                          padding: "2px 8px",
+                          borderRadius: "5px",
+                          fontSize: "11px",
+                          fontWeight: 700,
+                          backgroundColor: palette.softBlueBg,
+                          color: palette.accentBlue,
+                          border: `1px solid ${palette.softBlueBorder}`
+                        }}
+                      >
+                        Frische Scans synchron eingelesen
+                      </span>
+                    )}
+                  </div>
+
+                  {Array.isArray(forensicContextMeta?.related_akten_badges) &&
+                    forensicContextMeta.related_akten_badges.length > 0 && (
+                      <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                        <span style={{ fontSize: "11px", fontWeight: 700, color: palette.textMuted }}>
+                          Geprüfte Parallel-/Schwesterakten:
+                        </span>
+                        {forensicContextMeta.related_akten_badges.slice(0, 5).map((rel, rIdx) => (
+                          <span
+                            key={`rel-akte-${rIdx}`}
+                            title={`${rel.thema || "Parallelakte"}${rel.aktenzeichen ? ` | Az.: ${rel.aktenzeichen}` : ""}`}
+                            style={{
+                              padding: "1px 7px",
+                              borderRadius: "5px",
+                              fontSize: "11px",
+                              fontWeight: 700,
+                              backgroundColor: palette.cardBg,
+                              color: palette.textMain,
+                              border: `1px solid ${palette.border}`
+                            }}
+                          >
+                            {rel.unser_zeichen}
+                            {rel.status === "Erledigt" ? " (Erledigt)" : ""}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                  {(forensicContextMeta?.akten_umfang_warnung || hygieneSnapshot?.umfang_warnung_ab_12) && (
+                    <div
+                      style={{
+                        fontSize: "11.5px",
+                        lineHeight: 1.45,
+                        color: palette.orangeAccent,
+                        fontWeight: 700
+                      }}
+                    >
+                      Akten-Hygiene-Hinweis: Diese Akte umfasst bereits{" "}
+                      {forensicContextMeta?.vorgaenge_gesamt ?? hygieneSnapshot?.vorgaenge_count} Vorgänge. Die Auswertung trennt strikt nach dem aktuellen Streitgegenstand; für neue getrennte Bescheide/Streitgegenstände empfiehlt sich beim nächsten Eingang eine Unterakte ({forensicContextMeta?.next_unterakte_zeichen || hygieneSnapshot?.next_unterakte_zeichen || "-U01"}).
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* STUFE 1.2e: STUFE-0-RÜCKWÄRTS-ZEITSTRAHL, EIGEN-KONSISTENZ-AUDIT & PROZESSÖKONOMIE */}
+              {strategyBriefing.stage0_audit && typeof strategyBriefing.stage0_audit === "object" && (() => {
+                const s0 = strategyBriefing.stage0_audit;
+                const dlBadge = getStage0DeadlineBadgeConfig(s0.deadline_status, palette);
+                return (
+                  <div
+                    data-help="warroom_stage0_audit"
+                    style={{
+                      width: "100%",
+                      padding: "12px 14px",
+                      borderRadius: "9px",
+                      border: `1px solid ${palette.softBlueBorder}`,
+                      backgroundColor: palette.surfaceBg,
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "10px"
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: "8px",
+                        flexWrap: "wrap"
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                        <span
+                          style={{
+                            fontSize: "12px",
+                            fontWeight: 800,
+                            textTransform: "uppercase",
+                            letterSpacing: "0.02em",
+                            color: palette.accentBlue
+                          }}
+                        >
+                          Stufe-0-Vorabprüfung (Zeitstrahl, Akten-Konsistenz &amp; Wirtschaftlichkeit)
+                        </span>
+                        <span
+                          style={{
+                            padding: "2px 8px",
+                            borderRadius: "5px",
+                            fontSize: "10.5px",
+                            fontWeight: 800,
+                            backgroundColor: dlBadge.bg,
+                            color: dlBadge.text,
+                            border: `1px solid ${dlBadge.border}`,
+                            textTransform: "uppercase"
+                          }}
+                        >
+                          {dlBadge.label}
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setStage0Expanded(!stage0Expanded)}
+                        style={{
+                          padding: "3px 9px",
+                          borderRadius: "6px",
+                          fontSize: "11px",
+                          fontWeight: 700,
+                          backgroundColor: palette.cardBg,
+                          color: palette.textMain,
+                          border: `1px solid ${palette.border}`,
+                          cursor: "pointer"
+                        }}
+                      >
+                        {stage0Expanded ? "Einklappen ▲" : "Details anzeigen ▼"}
+                      </button>
+                    </div>
+
+                    {stage0Expanded && (
+                      <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: isMobileScreen ? "1fr" : "repeat(2, minmax(0, 1fr))",
+                          gap: "10px"
+                        }}
+                      >
+                        {s0.backward_timeline_check && (
+                          <div
+                            style={{
+                              padding: "10px 12px",
+                              borderRadius: "7px",
+                              border: `1px solid ${palette.border}`,
+                              backgroundColor: palette.cardBg,
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: "4px"
+                            }}
+                          >
+                            <span style={{ fontSize: "11px", fontWeight: 800, textTransform: "uppercase", color: palette.accentBlue }}>
+                              Rückwärts-Zeitstrahl &amp; Fristenrechnung
+                            </span>
+                            <span style={{ fontSize: "12.5px", lineHeight: 1.5, color: palette.textMain }}>
+                              {renderTextWithCitationBadges(String(s0.backward_timeline_check), palette)}
+                            </span>
+                          </div>
+                        )}
+
+                        {s0.self_consistency_check && (
+                          <div
+                            style={{
+                              padding: "10px 12px",
+                              borderRadius: "7px",
+                              border: `1px solid ${palette.border}`,
+                              backgroundColor: palette.cardBg,
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: "4px"
+                            }}
+                          >
+                            <span style={{ fontSize: "11px", fontWeight: 800, textTransform: "uppercase", color: palette.accentBlue }}>
+                              Eigen-Konsistenz &amp; Entwurfs-Prüfung
+                            </span>
+                            <span style={{ fontSize: "12.5px", lineHeight: 1.5, color: palette.textMain }}>
+                              {renderTextWithCitationBadges(String(s0.self_consistency_check), palette)}
+                            </span>
+                          </div>
+                        )}
+
+                        {s0.cross_akte_findings && (
+                          <div
+                            style={{
+                              padding: "10px 12px",
+                              borderRadius: "7px",
+                              border: `1px solid ${palette.border}`,
+                              backgroundColor: palette.cardBg,
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: "4px"
+                            }}
+                          >
+                            <span style={{ fontSize: "11px", fontWeight: 800, textTransform: "uppercase", color: palette.accentBlue }}>
+                              Mandanten-Querschnitt (Haupt-/Unter-/Parallelakten)
+                            </span>
+                            <span style={{ fontSize: "12.5px", lineHeight: 1.5, color: palette.textMain }}>
+                              {renderTextWithCitationBadges(String(s0.cross_akte_findings), palette)}
+                            </span>
+                          </div>
+                        )}
+
+                        {s0.process_economics && (
+                          <div
+                            style={{
+                              padding: "10px 12px",
+                              borderRadius: "7px",
+                              border: `1px solid ${palette.orangeBorder}`,
+                              backgroundColor: palette.orangeSoftBg,
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: "4px"
+                            }}
+                          >
+                            <span style={{ fontSize: "11px", fontWeight: 800, textTransform: "uppercase", color: palette.orangeAccent }}>
+                              Prozessökonomie &amp; Streitwert-Kosten-Relation
+                            </span>
+                            <span style={{ fontSize: "12.5px", lineHeight: 1.5, color: palette.textMain }}>
+                              {renderTextWithCitationBadges(String(s0.process_economics), palette)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* STUFE 1.2e: GEZIELTE MANDANTEN-KLÄRUNGSFRAGEN BEI SACHVERHALTS-/BEWEISLÜCKEN */}
+              {Array.isArray(strategyBriefing.clarification_questions) &&
+                strategyBriefing.clarification_questions.length > 0 && (
+                  <div
+                    data-help="warroom_clarification_questions"
+                    style={{
+                      width: "100%",
+                      padding: "12px 14px",
+                      borderRadius: "9px",
+                      border: `1px solid ${palette.orangeBorder}`,
+                      borderLeft: `4px solid ${palette.orangeAccent}`,
+                      backgroundColor: palette.orangeSoftBg,
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "10px"
+                    }}
+                  >
+                    <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                      <span
+                        style={{
+                          fontSize: "12px",
+                          fontWeight: 800,
+                          textTransform: "uppercase",
+                          color: palette.orangeAccent
+                        }}
+                      >
+                        Offene Sachverhalts- &amp; Belegfragen vor Ausarbeitung (optional kurz beantworten)
+                      </span>
+                      <span style={{ fontSize: "11.5px", color: palette.textMuted }}>
+                        Falls Ihnen zu diesen Punkten Informationen oder Belege vorliegen, fließen Ihre Antworten direkt in das gewählte Schreiben ein (unbelegte Annahmen werden sonst bewusst vermieden).
+                      </span>
+                    </div>
+
+                    <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                      {strategyBriefing.clarification_questions.map((qText, qIdx) => {
+                        const currentVal = String(clarificationAnswers?.[qIdx] || "");
+                        return (
+                          <div
+                            key={`clar-q-${qIdx}`}
+                            style={{
+                              padding: "10px 12px",
+                              borderRadius: "7px",
+                              border: `1px solid ${palette.border}`,
+                              backgroundColor: palette.cardBg,
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: "7px"
+                            }}
+                          >
+                            <div style={{ fontSize: "12.5px", fontWeight: 700, lineHeight: 1.45, color: palette.textMain }}>
+                              {qIdx + 1}. {renderTextWithCitationBadges(String(qText || ""), palette)}
+                            </div>
+                            <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
+                              <input
+                                type="text"
+                                value={currentVal}
+                                disabled={isLoading}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setClarificationAnswers((prev) => ({ ...prev, [qIdx]: val }));
+                                }}
+                                placeholder="Kurze Antwort oder Beleg-Hinweis eingeben (optional)..."
+                                style={{
+                                  flex: 1,
+                                  minWidth: "200px",
+                                  height: "34px",
+                                  padding: "0 10px",
+                                  borderRadius: "6px",
+                                  fontSize: "12.5px",
+                                  border: `1px solid ${palette.border}`,
+                                  backgroundColor: palette.surfaceBg,
+                                  color: palette.textMain,
+                                  outline: "none"
+                                }}
+                              />
+                              <button
+                                type="button"
+                                disabled={isLoading}
+                                onClick={() =>
+                                  setClarificationAnswers((prev) => ({
+                                    ...prev,
+                                    [qIdx]: "Beleg liegt nicht vor – bitte ohne unbelegte Behauptung argumentieren."
+                                  }))
+                                }
+                                style={{
+                                  height: "34px",
+                                  padding: "0 10px",
+                                  borderRadius: "6px",
+                                  fontSize: "11px",
+                                  fontWeight: 700,
+                                  backgroundColor: palette.surfaceBg,
+                                  color: palette.textMuted,
+                                  border: `1px solid ${palette.border}`,
+                                  cursor: isLoading ? "not-allowed" : "pointer",
+                                  whiteSpace: "nowrap"
+                                }}
+                              >
+                                Liegt nicht vor
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
               <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
                 <div
