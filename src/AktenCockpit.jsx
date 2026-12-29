@@ -34,6 +34,11 @@ import InboundPosteingang from './InboundPosteingang';
 import LocalScannerBridge from './LocalScannerBridge';
 import { supabase } from './supabaseClient';
 
+function isUnterakteRecord(akte) {
+  if (!akte) return false;
+  return Boolean(akte.parent_akte_id) || /-[uU]\d{1,4}$/.test(String(akte.unser_zeichen || '').trim());
+}
+
 export default function AktenCockpit({
   session,
   theme,
@@ -86,6 +91,10 @@ export default function AktenCockpit({
   const [webScanLaedt, setWebScanLaedt] = useState(false);
   const [webScanStatus, setWebScanStatus] = useState('');
   const [selectedAkteId, setSelectedAkteId] = useState(null);
+
+  // Stufe 1.2f: Unterakten-Verknüpfung (parent_akte_id) & 3-Wege-Streitgegenstands-Weiche (-U01)
+  const [parentAkteId, setParentAkteId] = useState(null);
+  const [subakteWeichePrompt, setSubakteWeichePrompt] = useState(null);
 
   const [modus, setModus] = useState('neu');
   const [jsonImport, setJsonImport] = useState('');
@@ -147,7 +156,7 @@ export default function AktenCockpit({
   const effectiveStartPanel =
     typeof setActiveStartPanel === 'function' ? activeStartPanel : localStartPanel;
   const setStartPanel = (nextVal) => {
-    if (typeof setActiveStartPanel === 'function') {
+    if (typeof setActiveStartPanel === 'function' ) {
       setActiveStartPanel(nextVal);
     } else {
       setLocalStartPanel(nextVal);
@@ -512,6 +521,7 @@ export default function AktenCockpit({
 
     setActiveWarRoomDossier({
       akte_id: targetAkteId,
+      parent_akte_id: matchedExisting?.parent_akte_id || null,
       auto_start_analysis: true,
       is_demo_showcase: false,
       unser_zeichen: zeichenVal,
@@ -725,6 +735,9 @@ export default function AktenCockpit({
   // Öffnet die Akten-Maske automatisch, sobald Daten per KI-Scanner, Python-Import-Queue, Klick in der Liste, Alarm oder Prüf-Center geladen werden
   const hasActiveFormPayload = Boolean(
     (modus === 'bestehend' && selectedAkteId) ||
+    parentAkteId ||
+    subakteWeichePrompt ||
+    unserZeichen.trim() ||
     thema.trim() ||
     briefEntwurf.trim() ||
     rawText.trim() ||
@@ -823,8 +836,9 @@ export default function AktenCockpit({
     return isPrimaryOwner ? OWNER_DEFAULT_SIGNATUR_URL : null;
   })();
 
+  // Automatische Aktenzeichen-Generierung für neue Hauptakten (überschreibt NIEMALS ein aktives -U01-Unterakten-Zeichen)
   useEffect(() => {
-    if (modus === 'neu' && unsereFirma && gegnerName) {
+    if (modus === 'neu' && !parentAkteId && unsereFirma && gegnerName) {
       const isBamFirma =
         /\bbam\b/i.test(unsereFirma) ||
         (/market/i.test(unsereFirma) && /(brand|brenn)/i.test(unsereFirma));
@@ -843,6 +857,9 @@ export default function AktenCockpit({
       const newZeichen = `${nextNum}-${mPrefix}-${gPrefix}`;
 
       setUnserZeichen((prev) => {
+        if (/-[uU]\d{1,4}$/.test(String(prev || '').trim())) {
+          return prev;
+        }
         if (!prev || prev === autoGenRef.current) {
           autoGenRef.current = newZeichen;
           return newZeichen;
@@ -850,7 +867,7 @@ export default function AktenCockpit({
         return prev;
       });
     }
-  }, [unsereFirma, gegnerName, modus, akten, isPrimaryOwner]);
+  }, [unsereFirma, gegnerName, modus, parentAkteId, akten, isPrimaryOwner]);
 
   const {
     handleWebScannerIngest,
@@ -905,7 +922,10 @@ export default function AktenCockpit({
     tresorPrompt,
     setTresorPrompt,
     gegnerPrompt,
-    setGegnerPrompt
+    setGegnerPrompt,
+    setParentAkteId,
+    setSubakteWeichePrompt,
+    setClearOldFristen
   });
 
   const {
@@ -925,6 +945,7 @@ export default function AktenCockpit({
     loescheHistorieEintrag,
     loescheDateiAusHistorie,
     mergeAkte,
+    splitHistorieIntoUnterakte,
     handleNachtragUploadAkte,
     speichereEintragLogik,
     proceedToSaveOrTriage,
@@ -1019,7 +1040,10 @@ export default function AktenCockpit({
     setOpenMenuId,
     setActiveWarRoomDossier,
     setIsWarRoomOpen,
-    autoGenRef
+    autoGenRef,
+    parentAkteId,
+    setParentAkteId,
+    setSubakteWeichePrompt
   });
 
   // Stellt sicher, dass Klicks auf "Laden", "Nachhaken" oder aus der Fallakte in AKTEN wechseln, das Formular öffnen & nach oben scrollen
@@ -1059,6 +1083,8 @@ export default function AktenCockpit({
   const handleCloseFormMaske = () => {
     setIsFormOpen(false);
     setSelectedAkteId(null);
+    setParentAkteId(null);
+    setSubakteWeichePrompt(null);
     setModus('neu');
     setBezugId('');
     setUnserZeichen('');
@@ -1076,6 +1102,7 @@ export default function AktenCockpit({
     setUnserEmail('');
     setFristExtern('');
     setWiedervorlage('');
+    setClearOldFristen(true);
     setAktion('');
     setBriefEntwurf('');
     setRawText('');
@@ -1089,7 +1116,7 @@ export default function AktenCockpit({
   };
 
   // Garantiert vor dem Öffnen des War-Rooms aus dem Formular, dass ein noch ungespeicherter Scan/Eingang
-  // zuerst verlustfrei im Akteneingang (DB + Storage + Fallakte) gesichert wird (keine doppelte Anlage bei geladenem bezugId).
+  // (auch bei gewählter Unterakte -U01!) zuerst verlustfrei im Akteneingang (DB + Storage + Fallakte) gesichert wird.
   const pendingFormWarRoomDossierRef = useRef(null);
 
   const handlePrepareWarRoomDossierFromForm = (dossierObj) => {
@@ -1110,7 +1137,7 @@ export default function AktenCockpit({
       (
         (Array.isArray(dateien) && dateien.length > 0) ||
         Boolean(versandPdfUrl) ||
-        (!selectedAkteId && Boolean(thema.trim() || briefEntwurf.trim() || rawText.trim()))
+        ((modus === 'neu' || !selectedAkteId) && Boolean(thema.trim() || briefEntwurf.trim() || rawText.trim()))
       )
     );
 
@@ -1129,6 +1156,8 @@ export default function AktenCockpit({
 
         setModus('bestehend');
         setSelectedAkteId(saved.akteId);
+        setParentAkteId(null);
+        setSubakteWeichePrompt(null);
         if (saved.historieId) {
           setBezugId(saved.historieId);
         }
@@ -1144,7 +1173,8 @@ export default function AktenCockpit({
         if (baseDossier && typeof baseDossier === 'object') {
           const enrichedDossier = {
             ...baseDossier,
-            akte_id: saved.akteId
+            akte_id: saved.akteId,
+            unser_zeichen: unserZeichen || baseDossier.unser_zeichen || ''
           };
           pendingFormWarRoomDossierRef.current = enrichedDossier;
           setActiveWarRoomDossier(enrichedDossier);
@@ -1222,6 +1252,7 @@ export default function AktenCockpit({
 
     setActiveWarRoomDossier({
       akte_id: targetAkte.id,
+      parent_akte_id: targetAkte.parent_akte_id || null,
       auto_start_analysis: false,
       is_demo_showcase: Boolean(targetAkte.is_demo_showcase),
       unser_zeichen: targetAkte.unser_zeichen || '',
@@ -1243,10 +1274,10 @@ export default function AktenCockpit({
     setIsWarRoomOpen(true);
   };
 
-  // Doppelte Alt-Aktennummern ermitteln (ohne Umhängen) + Filter & Sortierung
+  // Doppelte Alt-Aktennummern ermitteln (Unterakten -U01 teilen sich regulär die Stammnummer und gelten NICHT als Alt-Duplikat!)
   const aktenNummernGruppen = {};
   akten.forEach((a) => {
-    if (a.is_demo_showcase) return;
+    if (a.is_demo_showcase || isUnterakteRecord(a)) return;
     const num = parseAktenNummer(a.unser_zeichen);
     if (num !== null) {
       const paddedKey = String(num).padStart(4, '0');
@@ -1263,6 +1294,10 @@ export default function AktenCockpit({
     const numB = parseAktenNummer(b.unser_zeichen);
     if (numA !== null && numB !== null) {
       if (numA !== numB) return numB - numA;
+      // Innerhalb derselben Stammnummer (z. B. 0002): Stammakte zuerst, danach -U01, -U02 ...
+      const aSub = isUnterakteRecord(a) ? 1 : 0;
+      const bSub = isUnterakteRecord(b) ? 1 : 0;
+      if (aSub !== bSub) return aSub - bSub;
       return (a.unser_zeichen || '').localeCompare(b.unser_zeichen || '', 'de', { numeric: true, sensitivity: 'base' });
     }
     if (numA !== null && numB === null) return -1;
@@ -1276,7 +1311,7 @@ export default function AktenCockpit({
   const gefilterteAkten = akten
     .filter((akte) => {
       if (duplikatNummerFilter) {
-        if (akte.is_demo_showcase) return false;
+        if (akte.is_demo_showcase || isUnterakteRecord(akte)) return false;
         const num = parseAktenNummer(akte.unser_zeichen);
         return num !== null && String(num).padStart(4, '0') === duplikatNummerFilter;
       }
@@ -1307,7 +1342,9 @@ export default function AktenCockpit({
   const sortedAktenForDropdown = [...akten].sort(sortByAktenNummerDesc);
 
   const getAkteDropdownText = (akte) =>
-    `${akte.unser_zeichen ? `[${akte.unser_zeichen}]` : '[---]'} ${akte.gegner_name || 'Unbekannter Kontakt'} | ${akte.thema || 'Ohne Gegenstand'}`;
+    `${isUnterakteRecord(akte) ? '↳ ' : ''}${akte.unser_zeichen ? `[${akte.unser_zeichen}]` : '[---]'} ${
+      akte.gegner_name || 'Unbekannter Kontakt'
+    } | ${akte.thema || 'Ohne Gegenstand'}`;
 
   const alleAusgaenge = [];
   akten.forEach((a) => {
@@ -1338,9 +1375,15 @@ export default function AktenCockpit({
   const activeAkteObj = modus === 'bestehend' && selectedAkteId ? akten.find((a) => a.id === selectedAkteId) : null;
   const fallakteModalObj = fallakteModalAkteId ? akten.find((a) => a.id === fallakteModalAkteId) || null : null;
 
-  // Strikt kontextbezogener Zwillings-Hinweis (Checkliste 1.4c):
+  // Strikt kontextbezogener Zwillings-Hinweis (Checkliste 1.4c – ignoriert reguläre -U01-Unterakten):
   const activeFormDuplikatEntry = (() => {
-    if (!isFormOpen || modus !== 'bestehend' || !activeAkteObj || activeAkteObj.is_demo_showcase) {
+    if (
+      !isFormOpen ||
+      modus !== 'bestehend' ||
+      !activeAkteObj ||
+      activeAkteObj.is_demo_showcase ||
+      isUnterakteRecord(activeAkteObj)
+    ) {
       return null;
     }
     const activeNum = parseAktenNummer(activeAkteObj.unser_zeichen);
@@ -2202,9 +2245,6 @@ export default function AktenCockpit({
                         target: {
                           value: JSON.stringify({
                             ...quickResult.parsed,
-                            ...(quickResult.matchedAkte?.unser_zeichen
-                              ? { unser_zeichen: quickResult.matchedAkte.unser_zeichen }
-                              : {}),
                             wiedervorlage: quickResult.parsed.frist_extern ? '' : wvIn7Days,
                             raw_text: quickResult.rawText
                           })
@@ -2244,9 +2284,6 @@ export default function AktenCockpit({
                         target: {
                           value: JSON.stringify({
                             ...quickResult.parsed,
-                            ...(quickResult.matchedAkte?.unser_zeichen
-                              ? { unser_zeichen: quickResult.matchedAkte.unser_zeichen }
-                              : {}),
                             raw_text: quickResult.rawText
                           })
                         }
@@ -2737,7 +2774,9 @@ export default function AktenCockpit({
                 <span style={{ fontSize: '12px', fontWeight: 800, color: theme.accent, textTransform: 'uppercase', letterSpacing: '0.4px' }}>
                   {modus === 'bestehend' && activeAkteObj
                     ? `Aktive Akten-Bearbeitung: [${activeAkteObj.unser_zeichen || '---'}] ${activeAkteObj.gegner_name || ''}`
-                    : 'Akten- & Vorgangsbearbeitung geöffnet'}
+                    : modus === 'neu' && (parentAkteId || /-[uU]\d{1,4}$/.test(String(unserZeichen || '').trim()))
+                      ? `Neue Unterakte anlegen: [${unserZeichen || '-U01'}] ${gegnerName || ''}`
+                      : 'Akten- & Vorgangsbearbeitung geöffnet'}
                 </span>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
@@ -2824,6 +2863,7 @@ export default function AktenCockpit({
                 modus={modus}
                 setModus={setModus}
                 selectedAkteId={selectedAkteId}
+                setSelectedAkteId={setSelectedAkteId}
                 handleAkteAuswahl={handleAkteAuswahl}
                 sortedAktenForDropdown={sortedAktenForDropdown}
                 getAkteDropdownText={getAkteDropdownText}
@@ -2907,6 +2947,11 @@ export default function AktenCockpit({
                 session={session}
                 ladeDaten={ladeDaten}
                 showToast={showToast}
+                parentAkteId={parentAkteId}
+                setParentAkteId={setParentAkteId}
+                subakteWeichePrompt={subakteWeichePrompt}
+                setSubakteWeichePrompt={setSubakteWeichePrompt}
+                splitHistorieIntoUnterakte={splitHistorieIntoUnterakte}
               />
             </div>
           )}
@@ -3033,6 +3078,8 @@ export default function AktenCockpit({
           // Alte Eingangs-Scan-PDF / Roh-Uploads konsequent leeren, damit im Ausgang kein falsches Versand-PDF hängt
           setVersandPdfUrl('');
           setDateien([]);
+          setParentAkteId(null);
+          setSubakteWeichePrompt(null);
 
           if (activeWarRoomDossier && activeWarRoomDossier.akte_id) {
             setModus('bestehend');
